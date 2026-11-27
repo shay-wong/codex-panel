@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sendInjectorControlRequest } from './codex-injector-control.mjs';
+import { downloadCommunityPet, listCommunityPets } from './community-pets.mjs';
 
 const states = new Set(['idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']);
 const imageLimit = 32 * 1024 * 1024;
@@ -248,6 +249,42 @@ export async function importPetAnimation(dataDirectory, manifestPath) {
   const sourceDirectory = path.dirname(path.resolve(manifestPath));
   const image = await readImage(sourceDirectory, manifest);
   const audio = await readAudio(sourceDirectory, manifest);
+  return savePetAnimation(dataDirectory, manifest, image, audio);
+}
+
+async function installCommunityPet(dataDirectory, source, id) {
+  const { metadata, image, extension } = await downloadCommunityPet(source, id, imageLimit);
+  const spritesheet = `spritesheet.${extension}`;
+  const [width, height] = imageDimensions(image, spritesheet);
+  const rows = height / 208;
+  if (width !== 1536 || ![9, 11].includes(rows)
+    || metadata.spriteVersionNumber !== undefined && rows !== (metadata.spriteVersionNumber === 2 ? 11 : 9)) {
+    throw new Error('社区宠物图集须为 Codex v1（1536×1872）或 v2（1536×2288）');
+  }
+  // 按 Codex 原生有效帧和时长转换，保留 v2 的视线格并跳过动作行末的空格。
+  const frameDurations = {
+    idle: [1680, 660, 660, 840, 840, 1920],
+    'running-right': [120, 120, 120, 120, 120, 120, 120, 220],
+    'running-left': [120, 120, 120, 120, 120, 120, 120, 220],
+    waving: [140, 140, 140, 280],
+    jumping: [140, 140, 140, 140, 280],
+    failed: [140, 140, 140, 140, 140, 140, 140, 240],
+    waiting: [150, 150, 150, 150, 150, 260],
+    running: [120, 120, 120, 120, 120, 220],
+    review: [150, 150, 150, 150, 150, 280],
+  };
+  const animations = Object.fromEntries(Object.entries(frameDurations).map(([state, durations], row) => [state, {
+    frames: durations.map((duration, column) => [row * 8 + column, duration]),
+  }]));
+  const manifest = validateManifest({
+    version: 1, petId: `community-${source}-${id}`, name: metadata.displayName, spritesheet,
+    columns: 8, rows, animations,
+    lookFrames: rows === 11 ? Array.from({ length: 16 }, (_, index) => 72 + index) : undefined,
+  });
+  return savePetAnimation(dataDirectory, manifest, image, {});
+}
+
+async function savePetAnimation(dataDirectory, manifest, image, audio) {
   const builtin = validateManifest(JSON.parse(await readFile(path.join(lumiDirectory, 'animation.json'), 'utf8')));
   const builtinImage = await readImage(lumiDirectory, builtin);
   const builtinKeys = new Set([animationKey(builtin, builtinImage, await readAudio(lumiDirectory, builtin)), animationKey(builtin, builtinImage)]);
@@ -291,10 +328,10 @@ export async function removePetAnimation(dataDirectory, petId) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    const [operation, dataDirectory, value] = process.argv.slice(2);
-    if (!dataDirectory || !['list', 'import', 'remove', 'pet-selection', 'use-lumi', 'cancel-lumi', 'use-pet', 'cancel-pet'].includes(operation)
-      || ['import', 'remove', 'use-pet', 'cancel-pet'].includes(operation) && !value) {
-      throw new Error('用法：pet-animations.mjs list|pet-selection|use-lumi|cancel-lumi <数据目录> | import <数据目录> <清单路径> | remove|use-pet|cancel-pet <数据目录> <宠物 ID>');
+    const [operation, dataDirectory, value, extra, page] = process.argv.slice(2);
+    if (!dataDirectory || !['list', 'import', 'remove', 'pet-selection', 'use-lumi', 'cancel-lumi', 'use-pet', 'cancel-pet', 'list-community', 'install-community'].includes(operation)
+      || ['import', 'remove', 'use-pet', 'cancel-pet', 'list-community', 'install-community'].includes(operation) && !value) {
+      throw new Error('用法：pet-animations.mjs <操作> <数据目录> [清单路径 | 宠物 ID | 平台 [关键词 页码 | 宠物 ID]]');
     }
     const result = ['pet-selection', 'use-lumi', 'cancel-lumi', 'use-pet', 'cancel-pet'].includes(operation)
       ? await sendInjectorControlRequest({
@@ -303,7 +340,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
         ownership: { nodePath: process.execPath, injectorPath: fileURLToPath(new URL('./codex-injector.mjs', import.meta.url)) },
       })
       : operation === 'list' ? await listPetAnimations(dataDirectory)
-        : operation === 'import' ? await importPetAnimation(dataDirectory, value) : await removePetAnimation(dataDirectory, value);
+        : operation === 'list-community' ? await listCommunityPets(value, extra, Number(page))
+          : operation === 'install-community' ? await installCommunityPet(dataDirectory, value, extra)
+            : operation === 'import' ? await importPetAnimation(dataDirectory, value) : await removePetAnimation(dataDirectory, value);
     console.log(JSON.stringify(result));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

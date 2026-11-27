@@ -356,6 +356,7 @@ async function copyApplicationResources() {
     "codex-repository-branch-prefix.mjs",
     "codex-settings-presentation.mjs",
     "pet-animations.mjs",
+    "community-pets.mjs",
     "codex-provider-quota.mjs",
     "codex-provider-ultrafast.mjs",
     "codex-provider-ultrafast-catalog.mjs",
