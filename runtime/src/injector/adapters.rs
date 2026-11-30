@@ -103,20 +103,30 @@ fn cache_valid(plan: &Value, pets_only: bool) -> bool {
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.is_empty())
-        && plan["patches"].as_object().is_some_and(|patches| {
-            patches.values().all(|variants| {
-                variants.as_array().is_some_and(|variants| {
-                    variants.iter().all(|variant| {
-                        variant["before"].is_string()
-                            && variant["after"].is_string()
-                            && variant["features"].is_array()
-                    })
+        && cache_plan_shape_valid(plan)
+}
+
+fn cache_plan_shape_valid(plan: &Value) -> bool {
+    plan["patches"].as_object().is_some_and(|patches| {
+        patches.values().all(|variants| {
+            variants.as_array().is_some_and(|variants| {
+                variants.iter().all(|variant| {
+                    variant["before"].is_string()
+                        && variant["after"].is_string()
+                        && variant["features"].is_array()
                 })
             })
         })
+    })
         && plan["chunks"].is_object()
         && plan["nativeServices"].is_object()
         && plan["nativeUpdate"].is_object()
+}
+
+fn has_startup_patches(plan: &Value) -> bool {
+    plan["patches"]
+        .as_object()
+        .is_some_and(|patches| !patches.is_empty())
 }
 
 #[cfg(test)]
@@ -166,15 +176,7 @@ fn cached_plan_revisions(
     let digest = identity(path)?;
     let cache = cache::Cache::new(directory, &digest, &revisions.catalog);
     let selected = selected_features(pets_only);
-    let selected_revisions = selected
-        .iter()
-        .map(|feature| (*feature, &revisions.features[*feature]))
-        .collect::<BTreeMap<_, _>>();
-    let combined_revision = hex::encode(Sha256::digest(
-        json!([revisions.compose, selected_revisions])
-            .to_string()
-            .as_bytes(),
-    ));
+    let combined_revision = combined_revision(&selected, revisions);
     let mut plans = BTreeMap::new();
     let mut missing = Vec::new();
     for &feature in &selected {
@@ -192,9 +194,7 @@ fn cached_plan_revisions(
     progress(
         json!({"phase":"cache","completed":selected.len()-missing.len(),"total":selected.len(),"percent":(selected.len()-missing.len())*100/selected.len()}),
     );
-    let main = cache
-        .main()
-        .filter(|main| main["urlPath"].is_string() && main["source"].is_string());
+    let main = cache.main();
     if missing.is_empty() {
         if let (Some(main), Some(plan)) = (
             &main,
@@ -245,7 +245,7 @@ fn cached_plan_revisions(
         plans.extend(built);
     }
     let plan = compose_plans(&catalog, &selected, &plans, progress)?;
-    if cache_valid(&plan, pets_only) {
+    if cache_valid(&plan, pets_only) || (!pets_only && has_startup_patches(&plan)) {
         progress(json!({"phase":"write","moduleId":"combined","completed":0,"total":1}));
         if let Err(error) = cache.save_combined(&combined_revision, &plan) {
             eprintln!("Panel Rspack cache unavailable: {}", error.message);
@@ -256,6 +256,18 @@ fn cached_plan_revisions(
         json!({"phase":"prepared","completed":selected.len(),"total":selected.len(),"percent":100}),
     );
     Ok(Some((catalog, plan)))
+}
+
+fn combined_revision(selected: &[&str], revisions: &super::revisions::Revisions) -> String {
+    let selected_revisions = selected
+        .iter()
+        .map(|feature| (*feature, &revisions.features[*feature]))
+        .collect::<BTreeMap<_, _>>();
+    hex::encode(Sha256::digest(
+        json!([revisions.compose, selected_revisions])
+            .to_string()
+            .as_bytes(),
+    ))
 }
 
 fn feature_progress(
@@ -367,20 +379,7 @@ fn feature_plan_valid(plan: &Value, feature: &str) -> bool {
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.is_empty())
-        && plan["patches"].as_object().is_some_and(|patches| {
-            patches.values().all(|variants| {
-                variants.as_array().is_some_and(|variants| {
-                    variants.iter().all(|variant| {
-                        variant["before"].is_string()
-                            && variant["after"].is_string()
-                            && variant["features"].is_array()
-                    })
-                })
-            })
-        })
-        && plan["chunks"].is_object()
-        && plan["nativeServices"].is_object()
-        && plan["nativeUpdate"].is_object()
+        && cache_plan_shape_valid(plan)
 }
 
 fn overlapping_plans(plans: &BTreeMap<String, Value>) -> bool {
@@ -1099,7 +1098,7 @@ pub fn browser_source(
     builtin: &Value,
 ) -> String {
     let mut source = format!(
-        "(()=>{{if(window!==window.top)return;const createState={};",
+        "((patches)=>{{if(window!==window.top)return;const createState={};",
         include_str!("assets/preference_runtime.js")
     );
     source.push_str(&format!(
@@ -1154,14 +1153,38 @@ pub fn browser_source(
             include_str!("assets/tabs_runtime.js")
         ));
     }
-    source.push_str(&format!("const plan={plan};if(globalThis.__codexPanelRspack__){{globalThis.__codexPanelRspack__.mergeDescriptors?.(plan);}}else{{globalThis.__codexPanelRspack__=({})(plan);}}}})();",include_str!("assets/rspack_runtime.js")));
+    let metadata = plan
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.as_str() != "patches")
+        .collect::<BTreeMap<_, _>>();
+    source.push_str(&format!(
+        "const plan={};plan.patches=patches;if(globalThis.__codexPanelRspack__){{globalThis.__codexPanelRspack__.mergeDescriptors?.(plan);}}else{{globalThis.__codexPanelRspack__=({})(plan);}}}})({{",
+        json!(metadata),
+        include_str!("assets/rspack_runtime.js")
+    ));
+    // 原生入口的 CSP 禁止字符串编译，函数表达式在适配初始化器的作用域外创建。
+    for (id, variants) in plan["patches"].as_object().into_iter().flatten() {
+        source.push_str(&format!("[{}]:[", json!(id)));
+        for patch in variants.as_array().into_iter().flatten() {
+            source.push_str(&format!(
+                "{{before:{},after:({}),features:{}}},",
+                patch["before"],
+                patch["after"].as_str().unwrap(),
+                patch["features"]
+            ));
+        }
+        source.push_str("],");
+    }
+    source.push_str("});");
     source
 }
 
 fn plan_revision(plan: &Value) -> String {
     let mut sources = vec![
         // 入口初始化方式变化也需要刷新，不能仅依据补丁内容复用旧页面。
-        "entry-bootstrap-v1",
+        "entry-bootstrap-v2",
         include_str!("assets/rspack_runtime.js"),
         include_str!("assets/preference_runtime.js"),
         include_str!("assets/settings_runtime.js"),
@@ -1186,6 +1209,91 @@ pub struct Prepared {
     pub handler: tokio::task::JoinHandle<()>,
     pub status: Value,
     pub revision: String,
+}
+
+pub struct StartupEntry {
+    pub url_path: String,
+    pub source: String,
+    pub(super) main_source: String,
+}
+
+impl StartupEntry {
+    pub fn rewrite(&self, url: &url::Url) -> Result<String, ApiError> {
+        if url.scheme() != "app" || url.path() != self.url_path {
+            return Err(ApiError::new(
+                422,
+                "NATIVE_ENTRY",
+                "Codex main module URL does not match archive",
+            ));
+        }
+        source_ast::rewrite_entry(&self.main_source, url, &self.source)
+    }
+}
+
+fn read_cached_startup_plan(
+    path: &Path,
+    directory: &Path,
+) -> Result<Option<(Catalog, Value)>, ApiError> {
+    if !cache::Cache::has_combined(directory) {
+        return Ok(None);
+    }
+    let digest = identity(path)?;
+    let revisions = super::revisions::revisions();
+    let cache = cache::Cache::new(directory, &digest, &revisions.catalog);
+    let revision = combined_revision(&selected_features(false), &revisions);
+    let Some(plan) = cache.combined(&revision).filter(|plan| {
+        has_startup_patches(plan)
+            && cache_plan_shape_valid(plan)
+            && plan["prepared"].is_object()
+            && plan["errors"].is_object()
+    }) else {
+        return Ok(None);
+    };
+    Ok(cache
+        .main()
+        .map(|main| (catalog_from_main(&main, digest), plan)))
+}
+
+pub async fn cached_startup_entry(
+    app: &Path,
+    environment: &Environment,
+) -> Result<Option<StartupEntry>, ApiError> {
+    let path = archive_path(app);
+    let directory = environment.data_dir.join("codex-adapters");
+    let cached = tokio::task::spawn_blocking(move || read_cached_startup_plan(&path, &directory))
+        .await
+        .map_err(|error| ApiError::new(500, "NATIVE_ADAPTER", error.to_string()))??;
+    let Some((catalog, plan)) = cached else {
+        return Ok(None);
+    };
+    Ok(Some(StartupEntry {
+        url_path: catalog.main_url_path,
+        source: browser_source_for_environment(&plan, environment).await?,
+        main_source: catalog.main_source,
+    }))
+}
+
+async fn browser_source_for_environment(
+    plan: &Value,
+    environment: &Environment,
+) -> Result<String, ApiError> {
+    let preferences = match &environment.preferences_file {
+        Some(path) => tokio::fs::read(path)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    let (pet_packs, builtin) = if plan["prepared"]["pets"] == true {
+        (
+            crate::pets::read(&environment.data_dir, &environment.app_root).await?,
+            crate::pets::read_builtin(&environment.app_root).await?,
+        )
+    } else {
+        (Value::Null, Value::Null)
+    };
+    Ok(browser_source(plan, &preferences, &pet_packs, &builtin))
 }
 
 pub async fn prepare_with_progress(
@@ -1236,23 +1344,7 @@ async fn prepare_mode(
                 "Codex main module URL does not match archive",
             )
         })?;
-    let preferences = match &environment.preferences_file {
-        Some(path) => tokio::fs::read(path)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or(Value::Null),
-        None => Value::Null,
-    };
-    let (pet_packs, builtin) = if plan["prepared"]["pets"] == true {
-        (
-            crate::pets::read(&environment.data_dir, &environment.app_root).await?,
-            crate::pets::read_builtin(&environment.app_root).await?,
-        )
-    } else {
-        (Value::Null, Value::Null)
-    };
-    let source = browser_source(&plan, &preferences, &pet_packs, &builtin);
+    let source = browser_source_for_environment(&plan, environment).await?;
     let rewritten = source_ast::rewrite_entry(&catalog.main_source, &url, &source)?;
     let mut events = cdp.events();
     let connection = cdp.clone();
@@ -1328,11 +1420,10 @@ mod tests {
         for id in ["menu", "sidebar"] {
             plan["patches"][id] = json!([{
                 "before": before,
-                "after": format!("function(m,e,r){{m.exports='adapted';globalThis.__codexPanelRspackTabsV1__.mark('{id}')}}"),
+                "after": format!("function(m,e,r){{m.exports=plan;globalThis.__codexPanelRspackTabsV1__.mark('{id}')}}"),
                 "features": ["tabs"],
             }]);
         }
-        let bootstrap = format!("globalThis.window=globalThis;globalThis.top=globalThis;{}", browser_source(&plan, &json!({}), &json!([]), &Value::Null));
         // 不预先执行文档注入，直接启动入口；同时验证初始模块和后续加载模块。
         let main = format!(r#"
             const table={{menu:{before}}},cache={{}};
@@ -1345,8 +1436,25 @@ mod tests {
             if(!globalThis.__codexPanelRspack__.entryWrapped)throw Error('entry was not wrapped');
             export{{load as __webpack_require__}};
         "#);
+        let bootstrap = browser_source(&plan, &json!({}), &json!([]), &Value::Null);
         let entry = source_ast::rewrite_entry(&main, &url::Url::parse("app://-/assets/main.js").unwrap(), &bootstrap).unwrap();
-        let output = std::process::Command::new("node").args(["--input-type=module", "--eval", &entry]).output().unwrap();
+        let script = format!(
+            r#"const vm = require('node:vm');
+            async function run() {{
+              const context = vm.createContext({{ plan: 'adapted' }}, {{ codeGeneration: {{ strings: false }} }});
+              context.window = context;
+              context.top = context;
+              const entry = new vm.SourceTextModule({}, {{ context }});
+              await entry.link(() => {{ throw Error('unexpected import'); }});
+              await entry.evaluate();
+            }}
+            run().catch(error => {{ console.error(error); process.exitCode = 1; }});"#,
+            json!(entry)
+        );
+        let output = std::process::Command::new("node")
+            .args(["--experimental-vm-modules", "-e", &script])
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 
@@ -1423,12 +1531,17 @@ mod tests {
         let path = fixture_archive(directory.path());
         let caches = directory.path().join("cache");
         let (progress, events) = recorded_progress();
+        assert!(read_cached_startup_plan(&path, &caches).unwrap().is_none());
         let (_, first) = cached_plan_progress(&path, &caches, false, &progress)
             .unwrap()
             .unwrap();
         assert_eq!(first["prepared"]["settingsPresentation"], true);
         assert_eq!(first["prepared"]["nativeServices"], true);
         assert_eq!(first["prepared"]["terminal"], false);
+        let (startup, startup_plan) = read_cached_startup_plan(&path, &caches).unwrap().unwrap();
+        assert!(startup.modules.is_empty());
+        assert_eq!(startup.main_url_path, "/assets/main.js");
+        assert_eq!(startup_plan, first);
         events.lock().unwrap().clear();
         let (_, second) = cached_plan_progress(&path, &caches, false, &progress)
             .unwrap()

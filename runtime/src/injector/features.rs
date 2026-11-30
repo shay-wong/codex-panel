@@ -1515,7 +1515,7 @@ mod tests {
             json!(publication),
             json!(version),
             json!(other),
-            json!(rewritten),
+            format_args!("({rewritten})"),
             include_str!("assets/rspack_runtime.js"),
             &file[scope_start..scope_end],
             harness

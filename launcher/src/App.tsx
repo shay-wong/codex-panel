@@ -105,6 +105,8 @@ export function App() {
   }, [preferences?.usageAnimationMinSpeed, preferences?.usageAnimationMaxSpeed, preferences?.usageAnimationMode]);
   const hasProcess = snapshot.childPid !== null && snapshot.childPid !== undefined;
   const ready = snapshot.phase === "running";
+  const pendingAdapterStartup = ready && snapshot.nativeAdaptersPhase === "pendingStartup";
+  const showThreadTabsRetry = snapshot.threadTabsPhase !== "ready" && snapshot.nativeAdaptersPhase !== "applying";
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
   // 优先选有源码适配记录的版本，同时允许手动选择其他可下载构建。
   const targetCodexBuild = codexUpdateVersions.find(({ build }) => build === selectedCodexBuild)?.build
@@ -345,7 +347,7 @@ export function App() {
     return <Tooltip content={title}><IconButton ref={buttonRef} id={id} aria-label={title} variant={highContrast ? "solid" : "soft"} highContrast={highContrast} size="2" {...actionProps(action, disabled)}>{icon}</IconButton></Tooltip>;
   }
 
-  const threadTabsLabels: Record<string, string> = { waiting: "等待连接", loading: "加载中", prepared: "已准备，等待页面加载", ready: "已加载", failed: "加载失败" };
+  const threadTabsLabels: Record<string, string> = { waiting: "等待连接", loading: "加载中", prepared: "待加载", ready: "已加载", failed: "加载失败" };
 
   const componentStates = [
     { id: "panel", label: "Panel 服务", text: snapshot.phase === "error" ? "启动异常" : hasProcess ? `运行中 · PID ${snapshot.childPid}` : "未启动", tone: snapshot.phase === "error" ? "error" : hasProcess ? "running" : "stopped" },
@@ -402,6 +404,7 @@ export function App() {
                     </Box>
                   </Flex>
                   <Text as="p" id="message" size="2" color="gray" mt="2" aria-live="polite">{snapshot.message}</Text>
+                  {pendingAdapterStartup && <Text as="p" size="2" color="gray" mt="3" role="status">{snapshot.nativeAdaptersMessage}</Text>}
                 </Box>
                 <NativeAdapterGraph
                   enabled={!["error", "restart_required", "stopped"].includes(snapshot.phase)}
@@ -438,9 +441,9 @@ export function App() {
                     <Flex align="center" gap="2"><Text size="2" weight="medium">会话菜单</Text><Badge size="1" color={snapshot.threadTabsPhase === "failed" ? "red" : snapshot.threadTabsPhase === "ready" ? "green" : "gray"}>{threadTabsLabels[snapshot.threadTabsPhase] || "等待连接"}</Badge></Flex>
                     <Text as="p" size="1" color="gray" mt="1">新标签页与并排会话</Text>
                     {snapshot.threadTabsMessage && <Text as="p" size="1" color="gray" mt="2">{snapshot.threadTabsMessage}</Text>}
-                    {snapshot.threadTabsPhase !== "ready" && <Text as="p" size="1" color="gray" mt="1">加载成功时可能刷新一次 Codex 界面。</Text>}
+                    {showThreadTabsRetry && <Text as="p" size="1" color="gray" mt="1">加载成功时可能刷新一次 Codex 界面。</Text>}
                   </div>
-                  {snapshot.threadTabsPhase !== "ready" && <Flex className="card-actions">{cardAction("retryThreadTabs", "retry_thread_tabs", "重试加载", <span className="action-icon" aria-hidden="true">↻</span>, !ready || snapshot.threadTabsPhase === "loading")}</Flex>}
+                  {showThreadTabsRetry && <Flex className="card-actions">{cardAction("retryThreadTabs", "retry_thread_tabs", "重试加载", <span className="action-icon" aria-hidden="true">↻</span>, !ready || snapshot.threadTabsPhase === "loading")}</Flex>}
                 </div>
                 {snapshot.appPath?.endsWith(".app") && <div className="maintenance-card codex-update-card" id="codexUpdateComponent">
                   <Flex align="center" justify="between" gap="4">

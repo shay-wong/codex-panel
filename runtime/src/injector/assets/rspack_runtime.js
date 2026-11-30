@@ -26,9 +26,8 @@ function createCodexRspackRuntime(plan) {
         if (typeof factory !== 'function' || factory.__codexPanelOriginalFactory__ || !plan.patches[id]) return factory;
         const patch = plan.patches[id].find(candidate => candidate.before === originalSource(factory));
         if (!patch) { console.error(`Panel Rspack module changed before loading: ${id}`); return factory; }
-        const replacement = new Function(`return (${patch.after})`)();
         function patchedFactory(...args) {
-          const result = replacement.apply(this, args);
+          const result = patch.after.apply(this, args);
           for (const feature of patch.features) {
             if (feature === 'quota' && !globalThis.__codexPanelProviderQuotaV1__.applied) {
               globalThis.__codexPanelProviderQuotaV1__.applied = true;

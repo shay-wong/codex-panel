@@ -89,8 +89,17 @@ impl Connection {
     }
 
     pub async fn websocket(value: &str, port: u16) -> Result<Self, ApiError> {
-        validate_websocket(value, port)?;
-        let (socket, _) = tokio_tungstenite::connect_async(value)
+        let url = validate_websocket(value, port)?;
+        Self::connect_websocket(url).await
+    }
+
+    pub async fn browser_websocket(value: &str, port: u16) -> Result<Self, ApiError> {
+        let url = validate_websocket_path(value, port, "/devtools/browser/")?;
+        Self::connect_websocket(url).await
+    }
+
+    async fn connect_websocket(url: Url) -> Result<Self, ApiError> {
+        let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
             .await
             .map_err(|e| ApiError::new(502, "CDP_CONNECT", e.to_string()))?;
         let (mut sink, mut stream) = socket.split();
@@ -274,10 +283,14 @@ impl Connection {
         let session = response["sessionId"]
             .as_str()
             .ok_or_else(|| ApiError::new(502, "CDP_SESSION", "Missing CDP session id"))?;
-        Ok(Self {
+        Ok(self.session(session))
+    }
+
+    pub fn session(&self, session: &str) -> Self {
+        Self {
             channel: self.channel.clone(),
             session_id: Some(session.into()),
-        })
+        }
     }
 
     pub async fn detach(&self) {
@@ -294,12 +307,16 @@ impl Connection {
 }
 
 pub fn validate_websocket(value: &str, port: u16) -> Result<Url, ApiError> {
+    validate_websocket_path(value, port, "/devtools/page/")
+}
+
+fn validate_websocket_path(value: &str, port: u16, prefix: &str) -> Result<Url, ApiError> {
     let url = Url::parse(value)
         .map_err(|_| ApiError::new(400, "CDP_URL", "Invalid CDP WebSocket URL"))?;
     if url.scheme() != "ws"
         || url.host_str() != Some("127.0.0.1")
         || url.port() != Some(port)
-        || !url.path().starts_with("/devtools/page/")
+        || !url.path().starts_with(prefix)
         || !url.username().is_empty()
         || url.password().is_some()
     {

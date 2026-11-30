@@ -668,6 +668,14 @@ it("shows adapter progress inside the status panel alongside the independent con
     expect(document.getElementById("message")?.textContent).toBe(snapshot.message);
   }
   await act(async () => { statusListener({ payload: { ...snapshot,
+    nativeAdaptersPhase: "pendingStartup", nativeAdaptersMessage: "原生模块已准备，等待 Codex 加载。",
+    threadTabsPhase: "prepared",
+  } }); });
+  const pending = screen.getByText("原生模块已准备，等待 Codex 加载。");
+  expect(pending.closest(".status-panel")).toBe(document.querySelector(".status-panel"));
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
+  await act(async () => { statusListener({ payload: { ...snapshot,
     phase: "error", message: "连接失败", nativeAdaptersPhase: "adapting",
   } }); });
   expect(document.getElementById("nativeAdaptersComponent")).toBeNull();
