@@ -305,6 +305,7 @@ export async function prepareCodexProviderQuotaFix(cdp, preferencesFile, report 
       report(`Panel custom-provider quota fix unavailable: ${error.message}`);
     }
     onPrepared?.(quotaPrepared);
+    const catalogRuntime = await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8");
     return `(() => {
       if (window !== window.top) return;
       window.__codexPanelQuotaBootstrapPrepared__ = ${quotaPrepared};
@@ -313,6 +314,7 @@ export async function prepareCodexProviderQuotaFix(cdp, preferencesFile, report 
       const runtime = globalThis.__codexPanelProviderQuotaV1__ ??= (${createCodexProviderQuotaRuntime.toString()})(${preferences.customProviderQuotaFix === true});
       runtime.setEnabled(${preferences.customProviderQuotaFix === true});
       const ultrafast = globalThis.__codexPanelProviderUltrafastV1__ ??= (${createCodexProviderQuotaRuntime.toString()})(${preferences.customProviderUltrafast === true});
+      (${catalogRuntime})(ultrafast);
       ultrafast.setEnabled(${preferences.customProviderUltrafast === true});
       const dot = globalThis.__codexPanelDotEntryV1__ ??= (${createCodexProviderQuotaRuntime.toString()})(${preferences.showCustomProviderDot === true});
       dot.setEnabled(${preferences.showCustomProviderDot === true});

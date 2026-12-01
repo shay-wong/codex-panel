@@ -127,6 +127,7 @@ pub struct Environment {
     pub secret: Option<String>,
     pub version: String,
     pub capability: String,
+    pub codex_executable: Option<PathBuf>,
 }
 
 impl Environment {
@@ -178,6 +179,7 @@ impl Environment {
             secret,
             version: setting("VERSION").unwrap_or_else(|| "development".into()),
             capability: uuid::Uuid::new_v4().to_string(),
+            codex_executable: None,
         })
     }
 

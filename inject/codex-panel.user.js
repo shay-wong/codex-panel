@@ -4711,6 +4711,9 @@
     open: openPanel,
     close: leavePanel,
     destroy,
+    prepareUltrafastCatalog: ({ cwd, modelProvider }) => requestHost("prepare-ultrafast-catalog", {
+      cwd, ...(typeof modelProvider === "string" ? { modelProvider } : {}),
+    }, 35_000),
   };
   window[SENTINEL_KEY] = api;
 

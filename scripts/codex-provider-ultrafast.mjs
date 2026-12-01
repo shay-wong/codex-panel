@@ -19,6 +19,29 @@ export function withUltrafastTier(model) {
 }
 
 
+// 公共异步 RPC 入口先准备实际项目的目录，再沿用原生队列发送请求。
+export function rewriteUltrafastCatalogRequests(source, { factory = false } = {}) {
+  if (!source.includes("mcp_request_enqueued")) return null;
+  const ast = sourceAst(source, { factory }), matches = [];
+  for (const fn of ast.all(isFunction)) {
+    if (!fn.async || fn.params[0]?.type !== "Identifier" || fn.params[1]?.type !== "Identifier"
+      || fn.body.type !== "BlockStatement") continue;
+    const methodName = propertyName(ast.parent(fn));
+    if (!methodName) continue;
+    const enqueues = esmOwnNodes(ast, fn, node => node.type === "CallExpression"
+      && propertyName(node.callee) === "enqueueRequest" && node.callee.object?.type === "ThisExpression"
+      && esmSameBinding(ast, node.arguments[0], fn.params[0])
+      && esmSameBinding(ast, node.arguments[1], fn.params[1]));
+    const configReads = esmOwnNodes(ast, fn, node => node.type === "Literal" && node.value === "config/read");
+    if (enqueues.length === 1 && configReads.length) matches.push({ fn, methodName });
+  }
+  if (!matches.length) return null;
+  if (matches.length !== 1) throw new Error("Ambiguous native catalog request entry");
+  const { fn, methodName } = matches[0], method = ast.text(fn.params[0]), params = ast.text(fn.params[1]);
+  return applyEdits(source, [{ start: fn.body.start + 1, end: fn.body.start + 1,
+    text: `${params}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,${method},${params},(method,params)=>this[${JSON.stringify(methodName)}](method,params))??${params};` }]);
+}
+
 function settingsSignature(ast) {
   const results = [];
   for (const output of ast.all(node => node.type === "ObjectExpression" && property(node,"hasManagedNewThreadSettings") && property(node,"serviceTierSettings"))) {
@@ -98,9 +121,10 @@ function rewriteMenu(source) {
 
 function rewriteParts(source) {
   try {
-    const settings=rewriteSettings(source),menu=rewriteMenu(settings??source);
-    return {source:menu??settings,settings:settings!==null,menu:menu!==null};
-  }catch{return {source:null,settings:false,menu:false};}
+    const requests=rewriteUltrafastCatalogRequests(source);
+    const settings=rewriteSettings(requests??source),menu=rewriteMenu(settings??requests??source);
+    return {source:menu??settings??requests,settings:settings!==null,menu:menu!==null,requests:requests!==null};
+  }catch{return {source:null,settings:false,menu:false,requests:false};}
 }
 
 export function rewriteCodexProviderUltrafast(source, sourceUrl) {
@@ -112,10 +136,10 @@ export async function prepareCodexProviderUltrafast(cdp, report = console.error)
   try {
     const sources=await readCodexEsmModules(cdp,[],modules=>{
       const parts=modules.map(module=>rewriteParts(module.source));
-      return parts.filter(part=>part.settings).length===1&&parts.filter(part=>part.menu).length===1;
+      return parts.filter(part=>part.settings).length===1&&parts.filter(part=>part.menu).length===1&&parts.filter(part=>part.requests).length===1;
     });
     const parts=sources.map(module=>({...module,...rewriteParts(module.source)}));
-    if(parts.filter(part=>part.settings).length!==1||parts.filter(part=>part.menu).length!==1)throw Error("unsupported or ambiguous native speed controls");
+    if(parts.filter(part=>part.settings).length!==1||parts.filter(part=>part.menu).length!==1||parts.filter(part=>part.requests).length!==1)throw Error("unsupported or ambiguous native speed controls");
     const modules=parts.filter(part=>part.source!==null).map(({url,source})=>({url,source:absoluteModuleImports(source,url)}));
     report("Panel custom-provider Ultrafast modules prepared for the next renderer load.");
     return modules;

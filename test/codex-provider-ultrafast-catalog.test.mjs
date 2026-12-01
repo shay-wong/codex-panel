@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { test } from "node:test";
 import { parse } from "smol-toml";
 import { CodexAppServer } from "../server/codex-app-server.mjs";
@@ -57,7 +58,7 @@ test("model selection persists across refresh and Ultrafast catalog generation",
   const adapter = createUltrafastCatalogAdapter({ ...options, preferencesFile, report() {} });
   t.after(() => adapter.close());
   await adapter.sync();
-  const combined = JSON.parse(await readFile(catalogPath));
+  const combined = JSON.parse(await readFile(await adapter.prepare({ cwd: root })));
   assert.deepEqual(combined.models.map(model => model.slug), [newcomer.slug, astra.slug]);
   assert.ok(combined.models.every(model => model.service_tiers.some(tier => tier.id === "ultrafast")));
   const before = await readFile(catalogPath, "utf8");
@@ -137,7 +138,7 @@ test("model refresh and context saves preserve enabled Ultrafast catalog metadat
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
   await writeFile(statePath, JSON.stringify({ catalog: { models }, catalogSource: "external", originalCatalog: null,
     contextWindows: {}, selectedModels: models.map(model => model.slug) }));
-  await writeFile(catalogPath, JSON.stringify({ models }));
+  await writeFile(catalogPath, JSON.stringify(withUltrafastCatalog({ models })));
   const config = { model_catalog_json: catalogPath, model_provider: "fixture",
     model_providers: { fixture: { base_url: "http://127.0.0.1:9/v1" } } };
   t.mock.method(CodexAppServer.prototype, "request", async method => {
@@ -154,10 +155,12 @@ test("model refresh and context saves preserve enabled Ultrafast catalog metadat
   const adapter = createUltrafastCatalogAdapter({ ...options, preferencesFile, report() {} });
   t.after(() => adapter.close());
   const assertUltrafast = async () => {
-    const generated = JSON.parse(await readFile(catalogPath));
+    await adapter.sync();
+    const generated = JSON.parse(await readFile(await adapter.prepare({ cwd: root })));
     assert.ok(generated.models.every(model => model.service_tiers.some(tier => tier.id === "ultrafast")));
     return generated;
   };
+  await modelContextSettings(options, {}, {}, {});
   await adapter.sync();
   await assertUltrafast();
   assert.equal((await modelContextSettings({ ...options, refreshCatalog: true })).catalogChanged, false,
@@ -657,7 +660,7 @@ test("resetting a native Sol catalog uses 500K and keeps the corrected catalog a
   t.after(() => adapter.close());
   await adapter.sync();
   assert.equal(JSON.parse(await readFile(catalogPath)).models[0].context_window, 500000);
-  assert.ok(JSON.parse(await readFile(catalogPath)).models[0].service_tiers.some(tier => tier.id === "ultrafast"));
+  assert.ok(JSON.parse(await readFile(await adapter.prepare({ cwd: root }))).models[0].service_tiers.some(tier => tier.id === "ultrafast"));
   await modelContextSettings(options, { "gpt-6.1-sol": 400000 }, {}, {});
   assert.equal(JSON.parse(await readFile(catalogPath)).models[0].context_window, 400000);
 });
@@ -753,198 +756,135 @@ test("catalog preserves native metadata and only adds supported Ultrafast models
   assert.deepEqual(withUltrafastCatalog(patched), patched);
 });
 
-test("provider catalog preserves an existing endpoint and restores only its own config field", async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "panel-catalog-config-"));
+test("Ultrafast keeps provider URL and source file unchanged across sync and toggles", async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-session-catalog-")));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const preferencesFile = path.join(root, "preferences.json");
+  const source = { models: [{ slug: "gpt-6-astra", base_instructions: "keep source", service_tiers: [] }] };
+  const executable = await fixtureCodex(root, source.models), preferencesFile = path.join(root, "preferences.json");
+  const original = path.join(root, "original.json"), sourceText = JSON.stringify(source, null, 2);
+  await writeFile(original, sourceText);
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
-  const executable = path.join(root, "codex");
-  const native = { slug: "gpt-6-astra", service_tiers: [], default_reasoning_level: "low",
-    supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }] };
-  await writeFile(executable, JSON.stringify({ models: [native] }));
-  let authorization;
-  const upstream = createServer((request, response) => {
-    authorization = request.headers.authorization;
-    response.setHeader("Content-Type", "application/json");
-    response.end(JSON.stringify({ models: [
-      { slug: "gpt-6-astra", base_instructions: "custom instructions", service_tiers: [], default_reasoning_level: null, supported_reasoning_levels: [] },
-      { slug: "claude-opus-5" }, { slug: "gpt-provider-only" },
-    ] }));
-  });
-  upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
-  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
-  const originalUrl = `http://127.0.0.1:${upstream.address().port}/catalog`;
-  const config = { model_provider: "probe.dot", model_providers: {
-    "probe.dot": { model_catalog_url: originalUrl, name: "Probe" }, openai: { name: "OpenAI" },
-  } };
-  let writes = 0;
+  const config = { model_provider: "probe", model_catalog_json: original,
+    model_providers: { probe: { model_catalog_url: "https://provider.invalid/catalog", name: "Probe" } } };
+  const before = structuredClone(config);
   const adapter = createUltrafastCatalogAdapter({ executable, preferencesFile, dataDirectory: root, report() {},
-    createClient: () => ({ close() {}, async request(method, params) {
-      if (method === "config/read") return { config, layers: [{ name: { type: "user", file: "/fixture/config.toml" }, version: "v1", config }] };
-      assert.equal(method, "config/batchWrite");
-      assert.equal(params.filePath, "/fixture/config.toml");
-      assert.equal(params.expectedVersion, "v1");
-      for (const edit of params.edits) {
-        assert.equal(edit.keyPath, 'model_providers."probe.dot".model_catalog_url');
-        config.model_providers["probe.dot"].model_catalog_url = edit.value;
-      }
-      writes++;
-      return { status: "ok" };
+    createClient: () => ({ close() {}, async request(method) {
+      assert.equal(method, "config/read", "new adaptation must not write global configuration");
+      return { config, layers: [{ name: { type: "user", file: path.join(root, "config.toml") }, version: "v1", config }] };
     } }),
   });
   t.after(() => adapter.close());
   await adapter.sync(); await adapter.sync();
-  assert.equal(writes, 1);
-  const url = config.model_providers["probe.dot"].model_catalog_url;
-  const response = await fetch(url + "?client_version=fixture", { headers: { Authorization: "Bearer fixture-only" } });
-  const catalog = await response.json();
-  assert.equal(authorization, "Bearer fixture-only");
-  assert.deepEqual(catalog.models.map(model => model.slug), ["gpt-6-astra"]);
-  assert.equal(catalog.models[0].base_instructions, "custom instructions");
-  assert.equal(catalog.models[0].default_reasoning_level, "low");
-  assert.deepEqual(catalog.models[0].supported_reasoning_levels, native.supported_reasoning_levels);
-  assert.deepEqual(catalog.models[0].service_tiers.map(t => t.id), ["priority", "ultrafast"]);
+  const sessionPath = await adapter.prepare({ cwd: root });
+  assert.deepEqual(JSON.parse(await readFile(sessionPath)), withUltrafastCatalog(source));
+  assert.equal(await readFile(original, "utf8"), sourceText);
+  assert.deepEqual(config, before);
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));
   await adapter.sync();
-  assert.equal(config.model_providers["probe.dot"].model_catalog_url, originalUrl);
-  assert.equal(config.model_catalog_json, undefined);
-  assert.deepEqual(config.model_providers.openai, { name: "OpenAI" });
-  const disabledResponse = await fetch(url);
-  assert.equal(disabledResponse.status, 200, "the URL retained by running Codex remains available");
-  assert.deepEqual((await disabledResponse.json()).models[0].service_tiers, []);
+  assert.equal(await adapter.prepare({ cwd: root }), null);
+  assert.deepEqual(JSON.parse(await readFile(sessionPath)), withUltrafastCatalog(source));
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
   await adapter.sync();
-  assert.equal(config.model_providers["probe.dot"].model_catalog_url, url, "re-enabling reuses the running catalog URL");
-  assert.deepEqual((await (await fetch(url)).json()).models[0].service_tiers.map(t => t.id), ["priority", "ultrafast"]);
+  assert.equal(await adapter.prepare({ cwd: root }), sessionPath);
+  assert.deepEqual(config, before);
+  assert.equal(await readFile(original, "utf8"), sourceText);
 });
 
-test("official Ultrafast preserves native auth catalogs and restores owned global paths", async t => {
-  for (const [mode, explicit, external] of [["chatgpt", false, false], ["apiKey", true, false], ["chatgpt", true, true]]) {
-    await t.test(`${mode} ${external ? "external catalog" : explicit ? "explicit openai" : "default provider"}`, async t => {
-      const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-official-ultrafast-")));
-      t.after(() => rm(root, { recursive: true, force: true }));
-      const source = { models: [
-        { slug: "gpt-6-astra", base_instructions: "original instructions", extra: { capability: true },
-          service_tiers: [{ id: "priority", name: "Existing Fast", description: "keep this" }] },
-        { slug: "gpt-other", service_tiers: [] },
-      ] };
-      const executable = await fixtureCodex(root, source.models);
-      const preferencesFile = path.join(root, "preferences.json"), configFile = path.join(root, "config.toml");
-      await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
-      await writeFile(configFile, "");
-      const original = path.join(root, "original-catalog.json");
-      if (external) await writeFile(original, JSON.stringify(source));
-      const userConfig = { auth_mode: mode, cli_auth_credentials_store: "keyring", unrelated: "keep",
-        ...(explicit ? { model_provider: "openai" } : {}), ...(external ? { model_catalog_json: original } : {}) };
-      const before = structuredClone(userConfig);
-      const options = { executable, dataDirectory: root, preferencesFile, report() {},
-        processEnv: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root, TMPDIR: root },
-        createClient: () => ({ close() {}, async request(method, params) {
-          if (method === "config/read") return { config: userConfig, layers: [{ name: { type: "user", file: configFile }, version: "v1", config: userConfig }] };
-          assert.equal(method, "config/batchWrite", "official catalog must not read or change login credentials");
-          for (const edit of params.edits) {
-            assert.equal(edit.keyPath, "model_catalog_json");
-            if (edit.value === null) delete userConfig.model_catalog_json;
-            else userConfig.model_catalog_json = edit.value;
-          }
-          return { status: "ok" };
-        } }),
-      };
-      t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected network request"); });
-      let adapter = createUltrafastCatalogAdapter(options);t.after(() => adapter.close());
-      await adapter.sync();const generated = userConfig.model_catalog_json;
-      assert.notEqual(generated, original);assert.equal(userConfig.model_providers, undefined);
-      assert.equal(userConfig.model_provider, before.model_provider);assert.equal(userConfig.auth_mode, mode);
-      assert.deepEqual(JSON.parse(await readFile(generated)), withUltrafastCatalog(source));
-      if (external) assert.deepEqual(JSON.parse(await readFile(original)), source);
-      await adapter.close();adapter = createUltrafastCatalogAdapter(options);await adapter.sync();
-      await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));await adapter.sync();
-      assert.deepEqual(userConfig, before);assert.deepEqual(JSON.parse(await readFile(generated)), source);
-      await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));await adapter.sync();
-      assert.deepEqual(JSON.parse(await readFile(generated)), withUltrafastCatalog(source));
-      userConfig.model_catalog_json = original;
-      await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));await adapter.sync();
-      assert.equal(userConfig.model_catalog_json, original, "closing must preserve a user replacement");
-    });
-  }
-});
-
-test("official managed context catalog keeps its original source while Ultrafast toggles", async t => {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-official-context-")));
+test("session catalogs follow each project source and refresh edited files", async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-scoped-catalog-")));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const source = { models: [{ slug: "gpt-6-astra", context_window: 128000, base_instructions: "source", service_tiers: [] }] };
-  const executable = await fixtureCodex(root, source.models), preferencesFile = path.join(root, "preferences.json");
-  const configFile = path.join(root, "config.toml"), catalogPath = path.join(root, "model-context-catalog.json");
-  await writeFile(configFile, "");await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
-  await writeFile(catalogPath, JSON.stringify(source));
-  await writeFile(path.join(root, "model-context.json"), JSON.stringify({ catalog: source, originalCatalog: null,
-    catalogSource: "native", contextWindows: { "gpt-6-astra": 96000 } }));
-  const config = { model_catalog_json: catalogPath };
-  const request = async method => {
-    assert.equal(method, "config/read", "existing Panel context path must not change");
-    return { config, layers: [{ name: { type: "user", file: configFile }, version: "v1", config }] };
-  };
-  t.mock.method(CodexAppServer.prototype, "request", request);
-  const options = { executable, dataDirectory: root, preferencesFile, cwd: root,
-    processEnv: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root }, createClient: () => ({ request, close() {} }) };
-  const adapter = createUltrafastCatalogAdapter(options);t.after(() => adapter.close());
-  await adapter.sync();await modelContextSettings(options, { "gpt-6-astra": 96000 }, {}, {});
-  let generated = JSON.parse(await readFile(catalogPath));
-  assert.equal(generated.models[0].context_window, 96000);assert.ok(generated.models[0].service_tiers.some(t => t.id === "ultrafast"));
-  assert.deepEqual(JSON.parse(await readFile(path.join(root, "model-context.json"))).catalog, source);
-  await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));await adapter.sync();
-  generated = JSON.parse(await readFile(catalogPath));assert.equal(generated.models[0].context_window, 96000);assert.deepEqual(generated.models[0].service_tiers, []);
-});
-
-test("restoring a catalog preserves inherited values and rejects higher-priority overrides", async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "panel-catalog-layers-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const preferencesFile = path.join(root, "preferences.json"), executable = path.join(root, "codex");
+  const projects = [path.join(root, "first"), path.join(root, "second")];
+  await Promise.all(projects.map(project => mkdir(project)));
+  const preferencesFile = path.join(root, "preferences.json");
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
-  await writeFile(executable, JSON.stringify({ models: [{ slug: "gpt-6-astra", service_tiers: [] }] }));
-  const inheritedUrl = "http://127.0.0.1:9/inherited-catalog";
-  const userConfig = { model_providers: { probe: { name: "Probe" } } };
-  const userName = { type: "user", file: "/fixture/config.toml" };
-  let overridden = false, writes = 0;
-  const adapter = createUltrafastCatalogAdapter({ executable, preferencesFile, dataDirectory: root, report() {},
-    createClient: () => ({ close() {}, async request(method, params) {
-      const own = userConfig.model_providers.probe;
-      if (method === "config/read") return {
-        config: { model_provider: "probe", model_providers: { probe: { ...own,
-          model_catalog_url: overridden ? "http://127.0.0.1:9/project" : own.model_catalog_url ?? inheritedUrl } } },
-        origins: { "model_providers.probe.model_catalog_url": { name: overridden ? { type: "project" }
-          : own.model_catalog_url ? userName : { type: "system" } } },
-        layers: [{ name: userName, version: "v1", config: userConfig }],
-      };
-      assert.equal(method, "config/batchWrite");
-      for (const edit of params.edits) {
-        if (edit.value === null) delete own.model_catalog_url;
-        else own.model_catalog_url = edit.value;
-      }
-      writes++;
-      return { status: "ok" };
+  for (const [index, project] of projects.entries()) await writeFile(path.join(project, "source.json"),
+    JSON.stringify({ models: [{ slug: "gpt-6-astra", context_window: 1000 + index, service_tiers: [] }] }));
+  const adapter = createUltrafastCatalogAdapter({ executable: "unused", preferencesFile, dataDirectory: path.join(root, "panel"),
+    createClient: workspace => ({ close() {}, async request(method) {
+      assert.equal(method, "config/read");
+      return { config: { model_catalog_json: path.join(workspace, "source.json") } };
     } }),
   });
   t.after(() => adapter.close());
-  await adapter.sync();
-  const saved = JSON.parse(await readFile(path.join(root, "ultrafast-catalog.json"), "utf8"));
-  assert.equal(saved.providers.probe.originalUrl, inheritedUrl);
-  assert.equal(saved.providers.probe.restoreValue, null);
-  // A project override can hide our root field; disabling must still remove it.
-  overridden = true;
-  await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));
-  await adapter.sync();
-  assert.deepEqual(userConfig.model_providers.probe, { name: "Probe" });
-  assert.equal(writes, 2);
-  await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
-  await assert.rejects(adapter.sync(), /higher-priority config layer/);
-  assert.equal(writes, 2);
-  overridden = false;
-  await adapter.sync();
-  userConfig.model_providers.probe.model_catalog_url = "http://127.0.0.1:9/user-edit";
-  await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));
-  await adapter.sync();
-  assert.equal(userConfig.model_providers.probe.model_catalog_url, "http://127.0.0.1:9/user-edit");
+  const first = await adapter.prepare({ cwd: projects[0] }), second = await adapter.prepare({ cwd: projects[1] });
+  assert.notEqual(first, second);
+  assert.equal(JSON.parse(await readFile(first)).models[0].context_window, 1000);
+  assert.equal(JSON.parse(await readFile(second)).models[0].context_window, 1001);
+  const edited = JSON.stringify({ models: [{ slug: "gpt-6-astra", context_window: 9000, service_tiers: [] }] });
+  await writeFile(path.join(projects[0], "source.json"), edited);
+  assert.equal(await adapter.prepare({ cwd: projects[0] }), first);
+  assert.equal(JSON.parse(await readFile(first)).models[0].context_window, 9000);
+  assert.equal(await readFile(path.join(projects[0], "source.json"), "utf8"), edited);
+});
+
+test("legacy catalog restoration only removes settings still owned by Panel", async t => {
+  for (const replaced of [false, true]) await t.test(replaced ? "user replacement" : "owned settings", async t => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-legacy-catalog-")));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const source = { models: [{ slug: "gpt-6-astra", service_tiers: [] }] };
+    const executable = await fixtureCodex(root, source.models), preferencesFile = path.join(root, "preferences.json");
+    const original = path.join(root, "original.json"), managed = path.join(root, "ultrafast-openai-catalog.json");
+    await writeFile(original, JSON.stringify(source)); await writeFile(managed, JSON.stringify(withUltrafastCatalog(source)));
+    await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
+    const managedUrl = "http://127.0.0.1:55836/models/legacy", originalUrl = "https://provider.invalid/catalog";
+    const config = { model_provider: "probe", model_catalog_json: replaced ? original : managed,
+      model_providers: { probe: { model_catalog_url: replaced ? originalUrl : managedUrl, name: "Probe" } } };
+    await writeFile(path.join(root, "ultrafast-catalog.json"), JSON.stringify({
+      official: { path: managed, restoreValue: original, sourceCatalog: source },
+      providers: { probe: { url: managedUrl, restoreValue: originalUrl } },
+    }));
+    let writes = 0;
+    const adapter = createUltrafastCatalogAdapter({ executable, preferencesFile, dataDirectory: root, report() {},
+      createClient: () => ({ close() {}, async request(method, params) {
+        if (method === "config/read") return { config, layers: [{ name: { type: "user", file: path.join(root, "config.toml") }, version: "v1", config }] };
+        assert.equal(method, "config/batchWrite"); writes++;
+        for (const edit of params.edits) {
+          if (edit.keyPath === "model_catalog_json") config.model_catalog_json = edit.value;
+          else config.model_providers.probe.model_catalog_url = edit.value;
+        }
+        return { status: "ok" };
+      } }),
+    });
+    t.after(() => adapter.close());
+    await adapter.sync(); await adapter.sync();
+    assert.equal(writes, replaced ? 0 : 1);
+    assert.equal(config.model_catalog_json, original);
+    assert.equal(config.model_providers.probe.model_catalog_url, originalUrl);
+    await assert.rejects(readFile(path.join(root, "ultrafast-catalog.json")), { code: "ENOENT" });
+    assert.deepEqual(JSON.parse(await readFile(await adapter.prepare({ cwd: root }))), withUltrafastCatalog(source));
+  });
+});
+
+test("native and managed context catalogs use an independent session copy", async t => {
+  for (const managed of [false, true]) await t.test(managed ? "context settings" : "native catalog", async t => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-session-source-")));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const source = { models: [{ slug: "gpt-6-astra", context_window: 128000, service_tiers: [] }] };
+    const executable = await fixtureCodex(root, source.models), preferencesFile = path.join(root, "preferences.json");
+    await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
+    const catalogPath = path.join(root, "model-context-catalog.json");
+    const config = managed ? { model_catalog_json: catalogPath } : {};
+    if (managed) {
+      await writeFile(catalogPath, JSON.stringify({ models: [{ ...source.models[0], context_window: 96000 }] }));
+      await writeFile(path.join(root, "model-context.json"), JSON.stringify({ catalog: source, originalCatalog: null,
+        catalogSource: "native", contextWindows: { "gpt-6-astra": 96000 } }));
+    }
+    const before = managed ? await readFile(catalogPath, "utf8") : null;
+    const adapter = createUltrafastCatalogAdapter({ executable, preferencesFile, dataDirectory: root, report() {},
+      processEnv: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root }, cwd: root,
+      createClient: () => ({ close() {}, async request(method) {
+        assert.equal(method, "config/read"); return { config };
+      } }),
+    });
+    t.after(() => adapter.close());
+    await adapter.sync();
+    const sessionPath = await adapter.prepare({ cwd: root }), enhanced = JSON.parse(await readFile(sessionPath));
+    assert.ok(enhanced.models[0].service_tiers.some(tier => tier.id === "ultrafast"));
+    if (managed) assert.equal(enhanced.models[0].context_window, 96000);
+    await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false })); await adapter.sync();
+    assert.ok(JSON.parse(await readFile(sessionPath)).models[0].service_tiers.some(tier => tier.id === "ultrafast"));
+    if (managed) assert.equal(await readFile(catalogPath, "utf8"), before);
+  });
 });
 
 // Opt-in uses only the executable from the caller. All state, credentials,
@@ -1020,7 +960,7 @@ test("real Codex main model list uses official efforts and numeric order with ex
   assert.deepEqual(JSON.parse(await readFile(path.join(dataDirectory, "model-context.json"))).catalog, source);
 });
 
-test("real Codex core sends Ultrafast after adapter setup and restart, then restores the original catalog", {
+test("real Codex core sends Ultrafast with a per-thread catalog while global config stays unchanged", {
   skip: !process.env.CODEX_PANEL_TEST_CODEX_EXECUTABLE,
   timeout: 60_000,
 }, async t => {
@@ -1057,9 +997,12 @@ request_max_retries = 0
 stream_max_retries = 0
 `);
   const createClient = () => new CodexAppServer({ executable, processEnv, cwd: workspace });
+  const attach = vm.runInNewContext(`(${await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8")})`);
+  const runtime = attach({ getSnapshot: () => true });
+  const requestParams = (method, params, client) => runtime.prepareCatalog("local", method, params, (method, params) => client.request(method, params));
   const send = async (client, threadId, model = "gpt-6-astra") => {
-    if (!threadId) threadId = (await client.startThread({ cwd: workspace, model, modelProvider: "probe", approvalPolicy: "never", sandbox: "read-only" })).thread.id;
-    else await client.resumeThread({ threadId, cwd: workspace });
+    if (!threadId) threadId = (await client.startThread(await requestParams("thread/start", { cwd: workspace, model, modelProvider: "probe", approvalPolicy: "never", sandbox: "read-only" }, client))).thread.id;
+    else await client.resumeThread(await requestParams("thread/resume", { threadId, cwd: workspace }, client));
     let unsubscribe, timer;
     const completed = new Promise((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("Local mock turn timed out")), 10_000);
@@ -1081,7 +1024,10 @@ stream_max_retries = 0
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: true }));
   const adapter = createUltrafastCatalogAdapter({ executable, processEnv, preferencesFile, dataDirectory: path.join(root, "panel"), createClient, report() {} });
   t.after(() => adapter.close());
+  const configBefore = await readFile(configFile, "utf8");
   await adapter.sync();
+  runtime.resolveCatalog = async scope => ({ catalogPath: await adapter.prepare(scope) });
+  assert.equal(await readFile(configFile, "utf8"), configBefore);
   client = createClient();
   // The explicit user setting wins over the desktop assignment; Panel leaves it alone.
   await client.request("experimentalFeature/enablement/set", { enablement: { api_key_model_discovery: false } });
@@ -1095,6 +1041,7 @@ stream_max_retries = 0
   await client.close();
   await writeFile(preferencesFile, JSON.stringify({ customProviderUltrafast: false }));
   await adapter.sync();
+  assert.equal(await readFile(configFile, "utf8"), configBefore);
   const restored = parse(await readFile(configFile, "utf8"));
   assert.equal(restored.model_providers.probe.model_catalog_url, undefined);
   assert.equal(restored.model_catalog_json, undefined);
@@ -1109,7 +1056,7 @@ stream_max_retries = 0
   assert.equal(removed.model_providers.probe.name, "Local test only");
 });
 
-test("real OpenAI default and explicit providers load and restore managed Ultrafast catalogs", {
+test("real OpenAI default and explicit providers preserve global configuration while preparing session catalogs", {
   skip: !process.env.CODEX_PANEL_TEST_CODEX_EXECUTABLE,
   timeout: 60_000,
 }, async t => {
@@ -1136,9 +1083,9 @@ test("real OpenAI default and explicit providers load and restore managed Ultraf
     const createClient=()=>new CodexAppServer({executable,processEnv,cwd:workspace});
     const adapter=createUltrafastCatalogAdapter({executable,processEnv,cwd:workspace,dataDirectory,preferencesFile,createClient,report(){}});
     t.after(()=>adapter.close());await adapter.sync();
-    const client=createClient();t.after(()=>client.close());
-    const listing=await client.request("model/list",{includeHidden:true});
-    assert.ok(listing.data.find(model=>model.model==="gpt-6-astra").serviceTiers.some(tier=>tier.id==="ultrafast"));await client.close();
+    const sessionCatalog=JSON.parse(await readFile(await adapter.prepare({cwd:workspace})));
+    assert.ok(sessionCatalog.models.find(model=>model.slug==="gpt-6-astra").service_tiers.some(tier=>tier.id==="ultrafast"));
+    assert.equal(await readFile(configFile,"utf8"),original);
     const active=parse(await readFile(configFile,"utf8"));assert.equal(active.model_provider,explicit?"openai":undefined);assert.equal(active.model_providers,undefined);
     await writeFile(preferencesFile,JSON.stringify({customProviderUltrafast:false}));await adapter.sync();
     assert.equal(parse(await readFile(configFile,"utf8")).model_catalog_json,undefined);

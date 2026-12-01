@@ -1,0 +1,25 @@
+function attachUltrafastCatalog(runtime) {
+  runtime.prepareCatalog = async (hostId, method, params, readNative) => {
+    if (!runtime.getSnapshot() || hostId !== "local"
+      || !["thread/start", "thread/resume"].includes(method)
+      || !params || typeof params !== "object" || Array.isArray(params)) return params;
+    const config = params.config;
+    // 调用方显式指定的目录优先；非法配置交给原生校验，不在这里替换。
+    if (config != null && (typeof config !== "object" || Array.isArray(config)
+      || Object.hasOwn(config, "model_catalog_json") || Object.hasOwn(config, "profile")
+      || Object.keys(config).some(key => key === "model_providers" || key.startsWith("model_providers.")))) return params;
+    let scope = { ...params, modelProvider: params.modelProvider ?? config?.model_provider };
+    // 恢复请求可能省略服务商；必须沿用原会话，不能套用工作区当前默认值。
+    if ((!scope.cwd || !scope.modelProvider) && method === "thread/resume" && scope.threadId && readNative) {
+      const { thread } = await readNative("thread/read", { threadId: scope.threadId, includeTurns: false });
+      scope = { ...scope, cwd: scope.cwd || thread.cwd, modelProvider: scope.modelProvider ?? thread.modelProvider };
+    }
+    const resolve = runtime.resolveCatalog ?? globalThis.__codexPanelInjection__?.prepareUltrafastCatalog;
+    if (!scope.cwd || !resolve) return params;
+    const { catalogPath } = await resolve({ cwd: scope.cwd, modelProvider: scope.modelProvider });
+    if (!catalogPath || !runtime.getSnapshot()) return params;
+    // 每次按会话目录读取当前源，保留项目配置及刚保存的模型设置。
+    return { ...params, config: { ...config, model_catalog_json: catalogPath } };
+  };
+  return runtime;
+}

@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
+const runtime = await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8");
+
+function fixture(resolveCatalog) {
+  const listeners = new Set(), sent = [];
+  const context = vm.createContext({
+    document: { readyState: "complete" }, setTimeout, clearTimeout,
+    addEventListener: (_, listener) => listeners.add(listener),
+    removeEventListener: (_, listener) => listeners.delete(listener),
+    state: { getSnapshot: () => true, resolveCatalog },
+    electronBridge: { sendMessageFromView(message) {
+      sent.push(message.request);
+      const result = message.request.method === "thread/read"
+        ? { thread: { cwd: "/fixture/project", modelProvider: "custom" } }
+        : { accepted: true };
+      queueMicrotask(() => {
+        for (const listener of listeners) listener({
+          data: { type: "mcp-response", hostId: "local", message: { id: message.request.id, result } },
+          stopImmediatePropagation() {},
+        });
+      });
+    } },
+  });
+  vm.runInContext("window=globalThis", context);
+  vm.runInContext(`__codexPanelProviderUltrafastV1__=(${runtime})(state)`, context);
+  const request = (method, params) => vm.runInContext(bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify({
+    requestId: "fixture", hostId: "local", method, params, timeoutMs: 1000,
+  }[key])), context);
+  return { request, sent, listeners };
+}
+
+test("direct Panel RPC prepares the original thread scope before resuming", async () => {
+  const resolved = [];
+  const { request, sent, listeners } = fixture(scope => {
+    resolved.push(scope);
+    return { catalogPath: "/fixture/session.json" };
+  });
+  const original = { threadId: "thread-1", config: { model_reasoning_effort: "high" } };
+  const result = await request("thread/resume", original);
+  assert.equal(result.ok, true);
+  assert.equal(resolved[0].cwd, "/fixture/project");
+  assert.equal(resolved[0].modelProvider, "custom");
+  assert.deepEqual(sent.map(item => item.method), ["thread/read", "thread/resume"]);
+  assert.notEqual(sent[0].id, sent[1].id);
+  assert.equal(sent[1].params.config.model_catalog_json, "/fixture/session.json");
+  assert.equal(sent[1].params.config.model_reasoning_effort, "high");
+  assert.equal(original.config.model_catalog_json, undefined);
+  assert.equal(listeners.size, 0);
+});
+
+test("catalog preparation failure does not send an unadapted request", async () => {
+  const { request, sent, listeners } = fixture(() => { throw new Error("catalog failed"); });
+  await assert.rejects(request("thread/start", { cwd: "/fixture/project" }), /catalog failed/);
+  assert.equal(sent.length, 0);
+  assert.equal(listeners.size, 0);
+});

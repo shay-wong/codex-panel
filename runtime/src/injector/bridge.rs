@@ -36,6 +36,12 @@ pub async fn rpc(
             "Invalid native host or method",
         ));
     }
+    // 创建和恢复会话先读取模型目录，等待预算需覆盖目录请求的 30 秒上限。
+    let timeout_ms = if matches!(method, "thread/start" | "thread/resume") {
+        timeout_ms.max(40_000)
+    } else {
+        timeout_ms
+    };
     let source = substitute(
         APP_SERVER,
         &[
@@ -455,6 +461,23 @@ pub async fn handle(
         }
         "load-frame" => load_frame(cdp, client, environment, &request).await,
         "read-thread-usage" => read_usage(cdp, text(&request, "threadId")?).await,
+        "prepare-ultrafast-catalog" => {
+            let preferences = match &environment.preferences_file {
+                Some(path) => serde_json::from_slice::<Value>(&tokio::fs::read(path).await?)?,
+                None => Value::Null,
+            };
+            if preferences["customProviderUltrafast"] != true {
+                return Ok(json!({"catalogPath":null}));
+            }
+            let executable = environment.codex_executable.as_deref().ok_or_else(|| {
+                ApiError::new(503, "CODEX_UNAVAILABLE", "Codex executable was not found")
+            })?;
+            let path = crate::models_adapter::prepare_session_catalog(
+                executable, &environment.data_dir, Path::new(text(&request, "cwd")?),
+                request["modelProvider"].as_str(),
+            ).await?;
+            Ok(json!({"catalogPath":path}))
+        }
         "open-external" => {
             processes::open_external(text(&request, "url")?, false).await?;
             Ok(json!({"opened":true}))
@@ -579,6 +602,13 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
     }
     match text(request, "action")? {
         "ensure" | "read-current-user" | "next-native-claim" => {}
+        "prepare-ultrafast-catalog" => {
+            bounded(request, "cwd", 1, 4096, false)?;
+            if !Path::new(text(request, "cwd")?).is_absolute() {
+                return Err(invalid_request("Model catalog workspace must be absolute"));
+            }
+            optional_text(request, "modelProvider", 1, 256, true)?;
+        }
         "read-thread-usage" => {
             uuid::Uuid::parse_str(text(request, "threadId")?)
                 .map_err(|_| invalid_request("Invalid thread id"))?;
@@ -1390,7 +1420,7 @@ async fn start_conversation(
     }
     let mut discovered = None;
     let result=async {
-        let deadline=Instant::now()+Duration::from_secs(12);
+        let deadline=Instant::now()+Duration::from_secs(40);
         while Instant::now()<deadline {
             let value=cdp.evaluate(include_str!("assets/start_conversation_1.js"),Some(context)).await?;
             let Some(id)=value.as_str().filter(|s|!s.is_empty()&&Some(*s)!=request["previousThreadId"].as_str())else{tokio::time::sleep(Duration::from_millis(80)).await;continue;};
@@ -1433,6 +1463,16 @@ pub fn native_automation_rpc(cdp: &Connection) -> crate::automation::NativeRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_catalog_requires_an_absolute_workspace_and_valid_provider() {
+        let mut request = json!({"id":"catalog-1","action":"prepare-ultrafast-catalog","cwd":std::env::temp_dir(),"modelProvider":"custom"});
+        assert!(validate_request(&request).is_ok());
+        request["cwd"] = json!("relative/workspace");
+        assert!(validate_request(&request).is_err());
+        request["cwd"] = json!(std::env::temp_dir());
+        request["modelProvider"] = json!("custom\nprovider");
+        assert!(validate_request(&request).is_err());
+    }
     #[test]
     fn host_protocol_checks_utf16_limits_skills_and_execution_fields() {
         let mut request = json!({"id":"request-1","action":"start-task-conversation","taskId":"task-1","previousThreadId":"","codexHostId":"local","projectless":false,"targetRoot":"/tmp/repo","instruction":"中".repeat(20_000),"title":"迁移测试"});

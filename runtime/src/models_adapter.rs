@@ -1,26 +1,15 @@
 use crate::{models, server::codex, ApiError};
-use axum::{
-    body::Body,
-    extract::State,
-    http::{HeaderMap, Request, StatusCode},
-    response::{IntoResponse, Response},
-    Router,
-};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
-use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
+use sha2::{Digest, Sha256};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::Mutex;
 
-struct Inner {
-    state: Value,
-    sessions: BTreeMap<String, Value>,
-    catalog: Option<Value>,
-    server: Option<JoinHandle<()>>,
-}
 pub struct CatalogAdapter {
     executable: PathBuf,
     data: PathBuf,
-    preferences: PathBuf,
-    inner: Mutex<Inner>,
     gate: Mutex<()>,
 }
 
@@ -52,303 +41,118 @@ async fn save(path: &std::path::Path, value: &Value) -> Result<(), ApiError> {
     result
 }
 
+pub async fn prepare_session_catalog(
+    executable: &Path,
+    data: &Path,
+    cwd: &Path,
+    provider: Option<&str>,
+) -> Result<PathBuf, ApiError> {
+    let cwd = tokio::fs::canonicalize(cwd).await?;
+    // 每次按会话实际工作区和服务商读取，保存上下文后不会继续使用旧的全局副本。
+    let source = models::native_catalog(executable, &cwd, provider).await?;
+    let catalog = models::ultrafast_catalog(&source)?;
+    let hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&cwd, provider))?));
+    tokio::fs::create_dir_all(data).await?;
+    let path = tokio::fs::canonicalize(data)
+        .await?
+        .join(format!("ultrafast-session-{hash}.json"));
+    save(&path, &catalog).await?;
+    Ok(path)
+}
+
 impl CatalogAdapter {
-    pub fn new(executable: PathBuf, data: PathBuf, preferences: PathBuf) -> Arc<Self> {
+    pub fn new(executable: PathBuf, data: PathBuf, _preferences: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             executable,
             data,
-            preferences,
-            inner: Mutex::new(Inner {
-                state: Value::Null,
-                sessions: BTreeMap::new(),
-                catalog: None,
-                server: None,
-            }),
             gate: Mutex::new(()),
         })
     }
+
     pub async fn sync(self: &Arc<Self>) -> Result<(), ApiError> {
         let _gate = self.gate.lock().await;
-        let preferences = read(&self.preferences, json!({})).await?;
-        let path = self.data.join("ultrafast-catalog.json");
-        {
-            let mut inner = self.inner.lock().await;
-            if inner.state.is_null() {
-                inner.state = read(&path, json!({"providers":{}})).await?;
-                if let Some(entries) = inner.state["providers"].as_object() {
-                    let entries = entries.clone();
-                    for (name, entry) in entries {
-                        inner.sessions.insert(name, entry);
-                    }
-                }
-            }
-        }
-        let enabled = preferences["customProviderUltrafast"] == true;
-        let contexts = read(&self.data.join("model-context.json"), Value::Null).await?;
-        let no_saved_catalog = {
-            let inner = self.inner.lock().await;
-            inner.state["providers"]
-                .as_object()
-                .is_none_or(|v| v.is_empty())
-                && inner.state["official"].is_null()
-        };
-        if !enabled && no_saved_catalog && contexts.is_null() {
-            return Ok(());
-        }
         let cwd = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or(std::env::current_dir()?);
-        let client = codex::Connection::start(&self.executable, &cwd).await?;
-        let result = self
-            .sync_config(&client, enabled, &contexts, &path, &cwd)
-            .await;
-        client.close().await;
-        result
+        self.restore_legacy(&cwd).await
     }
-    async fn sync_config(
-        self: &Arc<Self>,
+
+    async fn restore_legacy(&self, cwd: &Path) -> Result<(), ApiError> {
+        let path = self.data.join("ultrafast-catalog.json");
+        let state = read(&path, Value::Null).await?;
+        if state.is_null() {
+            return Ok(());
+        }
+        if !state.is_object() {
+            return Err(ApiError::new(
+                400,
+                "MODEL_CONFIGURATION",
+                "Invalid Ultrafast catalog state",
+            ));
+        }
+        let client = codex::Connection::start(&self.executable, cwd).await?;
+        let result = self.restore_legacy_config(&client, &state).await;
+        client.close().await;
+        result?;
+        // 旧记录只用于一次性撤销自有配置，后续同步不再写入全局配置。
+        tokio::fs::remove_file(path).await?;
+        Ok(())
+    }
+
+    async fn restore_legacy_config(
+        &self,
         client: &Arc<codex::Connection>,
-        enabled: bool,
-        contexts: &Value,
-        path: &std::path::Path,
-        cwd: &std::path::Path,
+        state: &Value,
     ) -> Result<(), ApiError> {
         let response = client
             .request("config/read", json!({"includeLayers":true}))
             .await?;
-        let config = &response["config"];
         let layer = response["layers"]
             .as_array()
-            .and_then(|a| {
-                a.iter()
-                    .find(|v| v["name"]["type"] == "user" && v["name"]["profile"].is_null())
+            .and_then(|layers| {
+                layers.iter().find(|layer| {
+                    layer["name"]["type"] == "user" && layer["name"]["profile"].is_null()
+                })
             })
             .ok_or_else(|| ApiError::new(409, "MODEL_CONFIGURATION", "无法定位 Codex 用户配置"))?;
-        let provider = config["model_provider"].as_str().unwrap_or("openai");
-        let mut active =
-            enabled && (provider == "openai" || config["model_providers"][provider].is_object());
-        tokio::fs::create_dir_all(&self.data).await?;
-        let data = tokio::fs::canonicalize(&self.data).await?;
-        let catalog_path = data.join("model-context-catalog.json");
-        if !contexts.is_null() && config["model_catalog_json"].as_str() == catalog_path.to_str() {
-            let catalog = self.catalog().await?;
-            let combined =
-                models::context_catalog(&contexts["catalog"], contexts, &catalog, active)?;
-            if combined["models"].as_array().is_some_and(|a| !a.is_empty()) {
-                save(&catalog_path, &combined).await?;
-            }
-            active = false;
-        }
-        // 文件目录复用已存在的可恢复副本流程，不覆盖用户原始 JSON。
-        let official_active = active && (provider == "openai" || config["model_catalog_json"].is_string());
-        active = active && !official_active;
-        let official = self.inner.lock().await.state["official"].clone();
-        let owns_official =
-            official["path"].is_string() && config["model_catalog_json"] == official["path"];
-        if active {
-            let origin = &response["origins"]
-                [format!("model_providers.{provider}.model_catalog_url")]["name"];
-            if !origin.is_null()
-                && !(origin["type"] == "system"
-                    || (origin["type"] == "user"
-                        && origin["profile"].is_null()
-                        && origin["file"] == layer["name"]["file"]))
-            {
-                return Err(ApiError::new(
-                    409,
-                    "MODEL_CONFIGURATION",
-                    "Ultrafast catalog URL is controlled by a higher-priority config layer",
-                ));
-            }
-            self.catalog().await?;
-            self.start_server().await?;
-        }
-        let official_source = if official_active {
-            let origin = &response["origins"]["model_catalog_json"]["name"];
-            if !origin.is_null()
-                && !(origin["type"] == "system"
-                    || (origin["type"] == "user"
-                        && origin["profile"].is_null()
-                        && origin["file"] == layer["name"]["file"]))
-            {
-                return Err(ApiError::new(
-                    409,
-                    "MODEL_CONFIGURATION",
-                    "Ultrafast model catalog is controlled by a higher-priority config layer",
-                ));
-            }
-            Some(if owns_official {
-                official["sourceCatalog"].clone()
-            } else {
-                // 官方 provider 无需创建自定义 provider；保留 Codex 当前认证对应的完整目录。
-                models::native_catalog(&self.executable, cwd).await?
-            })
-        } else {
-            None
-        };
         let mut edits = Vec::new();
-        let mut inner = self.inner.lock().await;
-        if let Some(source) = official_source {
-            let entry = if owns_official {
-                official.clone()
-            } else {
-                json!({"path":data.join("ultrafast-openai-catalog.json"),
-                    "restoreValue":layer["config"]["model_catalog_json"],"sourceCatalog":source,
-                    "catalogSource":if config["model_catalog_json"].is_null(){"native"}else{"external"}})
-            };
-            inner.state["official"] = entry.clone();
-            // 恢复信息先落盘，再切换唯一的目录字段；不写 model_provider 或认证配置。
-            save(path, &inner.state).await?;
-            save(
-                std::path::Path::new(entry["path"].as_str().unwrap()),
-                &models::ultrafast_catalog(&entry["sourceCatalog"])?,
-            )
-            .await?;
-            if config["model_catalog_json"] != entry["path"] {
-                edits.push(json!({"keyPath":"model_catalog_json","value":entry["path"],"mergeStrategy":"replace"}));
-            }
-        } else if official["path"].is_string() {
-            // 已运行的 Codex 可能仍持有旧路径，关闭开关也要让该文件恢复原始 tiers。
-            save(
-                std::path::Path::new(official["path"].as_str().unwrap()),
-                &official["sourceCatalog"],
-            )
-            .await?;
-            if layer["config"]["model_catalog_json"] == official["path"] {
-                edits.push(json!({"keyPath":"model_catalog_json","value":official["restoreValue"],"mergeStrategy":"replace"}));
-            }
-        }
-        for (name, entry) in inner.state["providers"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default()
+        let official = &state["official"];
+        // 精确比对仍由旧版持有的字段，用户后改的地址不能被恢复记录覆盖。
+        if official["path"].is_string() && layer["config"]["model_catalog_json"] == official["path"]
         {
-            if active && name == provider {
-                continue;
-            }
-            if layer["config"]["model_providers"][&name]["model_catalog_url"] == entry["url"] {
+            edits.push(json!({"keyPath":"model_catalog_json","value":official["restoreValue"],"mergeStrategy":"replace"}));
+        }
+        for (name, entry) in state["providers"].as_object().into_iter().flatten() {
+            if entry["url"].is_string()
+                && layer["config"]["model_providers"][name]["model_catalog_url"] == entry["url"]
+            {
                 edits.push(json!({"keyPath":format!("model_providers.{}.model_catalog_url",json!(name)),"value":entry["restoreValue"],"mergeStrategy":"replace"}));
             }
         }
-        if active {
-            let current = config["model_providers"][provider]["model_catalog_url"].clone();
-            let entry = inner.state["providers"][provider].clone();
-            let entry = if entry.is_null() || entry["url"] != current {
-                let previous = inner.sessions.get(provider);
-                let route = previous
-                    .filter(|p| p["originalUrl"] == current)
-                    .and_then(|v| v["route"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("/models/{}", uuid::Uuid::new_v4()));
-                let entry = json!({"originalUrl":current,"restoreValue":layer["config"]["model_providers"][provider]["model_catalog_url"],"url":format!("http://127.0.0.1:{}{}",inner.state["port"].as_u64().unwrap(),route),"route":route});
-                inner.state["providers"][provider] = entry.clone();
-                inner.sessions.insert(provider.into(), entry.clone());
-                // 必须先保存恢复信息，随后才能把用户配置切换到本地目录地址。
-                tokio::fs::create_dir_all(&self.data).await?;
-                save(path, &inner.state).await?;
-                entry
-            } else {
-                entry
-            };
-            if current != entry["url"] {
-                edits.push(json!({"keyPath":format!("model_providers.{}.model_catalog_url",json!(provider)),"value":entry["url"],"mergeStrategy":"replace"}));
-            }
-        }
         if !edits.is_empty() {
-            let response=client.request("config/batchWrite",json!({"edits":edits,"filePath":layer["name"]["file"],"expectedVersion":layer["version"],"reloadUserConfig":true})).await?;
-            if response["status"] != "ok" {
+            let result = client
+                .request(
+                    "config/batchWrite",
+                    json!({
+                        "edits":edits,"filePath":layer["name"]["file"],
+                        "expectedVersion":layer["version"],"reloadUserConfig":true
+                    }),
+                )
+                .await?;
+            if result["status"] != "ok" {
                 return Err(ApiError::new(
                     409,
                     "MODEL_CONFIGURATION",
-                    "Ultrafast catalog config is overridden by another layer",
+                    "无法恢复旧版 Ultrafast 模型目录配置",
                 ));
             }
         }
-        inner.state["providers"]
-            .as_object_mut()
-            .ok_or_else(|| {
-                ApiError::new(
-                    400,
-                    "MODEL_CONFIGURATION",
-                    "Invalid Ultrafast catalog state",
-                )
-            })?
-            .retain(|name, _| active && name == provider);
-        if !official_active {
-            inner.state.as_object_mut().unwrap().remove("official");
-        }
-        tokio::fs::create_dir_all(&self.data).await?;
-        save(path, &inner.state).await?;
         Ok(())
     }
-    async fn catalog(&self) -> Result<Value, ApiError> {
-        let mut inner = self.inner.lock().await;
-        if inner.catalog.is_none() {
-            inner.catalog = Some(models::bundled_catalog(&self.executable).await?);
-        }
-        Ok(inner.catalog.clone().unwrap())
-    }
-    async fn start_server(self: &Arc<Self>) -> Result<(), ApiError> {
-        let mut inner = self.inner.lock().await;
-        if inner.server.is_some() {
-            return Ok(());
-        }
-        let port = inner.state["port"].as_u64().unwrap_or(0);
-        let port = u16::try_from(port)
-            .map_err(|_| ApiError::new(400, "MODEL_CONFIGURATION", "Invalid catalog port"))?;
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-        inner.state["port"] = json!(listener.local_addr()?.port());
-        let app = Router::new()
-            .fallback(catalog_request)
-            .with_state(Arc::downgrade(self));
-        inner.server = Some(tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, app).await {
-                eprintln!("Ultrafast catalog service: {e}");
-            }
-        }));
-        tokio::fs::create_dir_all(&self.data).await?;
-        save(&self.data.join("ultrafast-catalog.json"), &inner.state).await?;
-        Ok(())
-    }
+
     pub async fn close(&self) {
         let _gate = self.gate.lock().await;
-        let mut inner = self.inner.lock().await;
-        if let Some(server) = inner.server.take() {
-            server.abort();
-        }
-    }
-}
-
-async fn catalog_request(
-    State(weak): State<std::sync::Weak<CatalogAdapter>>,
-    request: Request<Body>,
-) -> Response {
-    let Some(adapter) = weak.upgrade() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let (parts, _) = request.into_parts();
-    let result=async{
-        if parts.method!=axum::http::Method::GET{return Ok(None);}
-        let (entry,catalog,active)={let inner=adapter.inner.lock().await;let Some((name,entry))=inner.sessions.iter().find(|(_,e)|e["route"]==parts.uri.path())else{return Ok(None)};(entry.clone(),inner.catalog.clone().ok_or_else(||ApiError::new(503,"MODEL_CONFIGURATION","Catalog unavailable"))?,inner.state["providers"].get(name)==Some(entry))};
-        let source=if let Some(original)=entry["originalUrl"].as_str(){let mut url=url::Url::parse(original).map_err(|_|ApiError::new(400,"MODEL_CONFIGURATION","Invalid provider catalog URL"))?;if let Some(query)=parts.uri.query(){for(k,v)in url::form_urlencoded::parse(query.as_bytes()){let pairs=url.query_pairs().filter(|(key,_)|key!=&k).map(|(k,v)|(k.into_owned(),v.into_owned())).collect::<Vec<_>>();url.set_query(None);url.query_pairs_mut().extend_pairs(pairs).append_pair(&k,&v);}}
-            let mut headers:HeaderMap=parts.headers.clone();headers.remove("host");headers.remove("connection");
-            // 该请求会携带服务商凭据，只转发到原先明确配置的目录，不输出请求头。
-            let response=reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build()?.get(url).headers(headers).send().await?;if !response.status().is_success(){return Err(ApiError::new(502,"MODEL_CATALOG_UNAVAILABLE","Provider catalog request failed"));}response.json::<Value>().await?
-        }else{catalog.clone()};
-        let compatible=models::context_catalog(&source,&json!({"contextWindows":{},"autoCompactTokenLimits":{},"multiAgentReasoningEfforts":{}}),&catalog,false)?;
-        Ok::<_,ApiError>(Some(if active{models::ultrafast_catalog(&compatible)?}else{compatible}))
-    }.await;
-    match result {
-        Ok(Some(value)) => {
-            let mut response = axum::Json(value).into_response();
-            response
-                .headers_mut()
-                .insert("cache-control", "no-store".parse().unwrap());
-            response
-        }
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(_) => (StatusCode::BAD_GATEWAY, "Model catalog unavailable").into_response(),
     }
 }
 
@@ -365,7 +169,8 @@ mod tests {
         let Ok(root) = std::env::var("PANEL_ADAPTER_FIXTURE") else {
             return;
         };
-        let config = std::path::Path::new(&root).join("config.json");
+        let root = Path::new(&root);
+        let config = root.join("config.json");
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else {
                 break;
@@ -385,36 +190,30 @@ mod tests {
                     let mut current: Value =
                         serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
                     assert_eq!(message["params"]["expectedVersion"], "v1");
-                    let edits = message["params"]["edits"].as_array().unwrap();
-                    for edit in edits {
-                        match edit["keyPath"].as_str().unwrap() {
-                            "model_catalog_json" => {
-                                for key in ["config", "user"] {
-                                    let target = if key == "config" {
-                                        &mut current["config"]
-                                    } else {
-                                        &mut current["layers"][0]["config"]
-                                    };
-                                    if edit["value"].is_null() {
-                                        target
-                                            .as_object_mut()
-                                            .unwrap()
-                                            .remove("model_catalog_json");
-                                    } else {
-                                        target["model_catalog_json"] = edit["value"].clone();
-                                    }
+                    for edit in message["params"]["edits"].as_array().unwrap() {
+                        for user_layer in [false, true] {
+                            let target = if user_layer {
+                                &mut current["layers"][0]["config"]
+                            } else {
+                                &mut current["config"]
+                            };
+                            let field = match edit["keyPath"].as_str().unwrap() {
+                                "model_catalog_json" => &mut target["model_catalog_json"],
+                                "model_providers.\"custom\".model_catalog_url" => {
+                                    &mut target["model_providers"]["custom"]["model_catalog_url"]
                                 }
-                            }
-                            "model_providers.\"custom\".model_catalog_url" => {
-                                current["config"]["model_providers"]["custom"]
-                                    ["model_catalog_url"] = edit["value"].clone();
-                                current["layers"][0]["config"]["model_providers"]["custom"]
-                                    ["model_catalog_url"] = edit["value"].clone();
-                            }
-                            key => panic!("Unexpected config mutation {key}"),
+                                key => panic!("Unexpected config mutation {key}"),
+                            };
+                            *field = edit["value"].clone();
                         }
                     }
                     std::fs::write(&config, serde_json::to_vec(&current).unwrap()).unwrap();
+                    let mut writes = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join("writes"))
+                        .unwrap();
+                    writeln!(writes, "write").unwrap();
                     json!({"status":"ok"})
                 }
                 method => panic!("Unexpected mock request {method}"),
@@ -424,229 +223,215 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn adapter_restores_only_owned_setting_and_serves_old_session() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
+    async fn fixture(root: &Path, config: Value, source: &Value) -> Arc<CatalogAdapter> {
         let data = root.join("data");
         tokio::fs::create_dir(&data).await.unwrap();
         let preferences = root.join("preferences.json");
-        save(&preferences, &json!({"customProviderUltrafast":true}))
+        save(&root.join("native-catalog.json"), source)
             .await
             .unwrap();
-        let catalog =
-            json!({"models":[{"slug":"gpt-6-astra","context_window":1000,"service_tiers":[]}]});
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let served = catalog.clone();
-        let upstream = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().fallback(move || {
-                    let catalog = served.clone();
-                    async move { axum::Json(catalog) }
-                }),
-            )
-            .await
-            .unwrap()
-        });
-        let original = format!("http://{address}/models");
-        let config = json!({"config":{"model_provider":"custom","unrelated":"keep","model_providers":{"custom":{"model_catalog_url":original}}},"layers":[{"name":{"type":"user","file":root.join("config.toml")},"version":"v1","config":{"model_providers":{"custom":{"model_catalog_url":original}}}}]});
-        save(&root.join("config.json"), &config).await.unwrap();
+        save(&root.join("config.json"), &json!({"config":config,"layers":[{
+            "name":{"type":"user","file":root.join("config.toml")},"version":"v1","config":config
+        }]})).await.unwrap();
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
         let binary = root.join("codex-mock");
-        let script=format!("#!/bin/sh\nPANEL_ADAPTER_FIXTURE={}\nexport PANEL_ADAPTER_FIXTURE\nexec {} --exact models_adapter::tests::mock_app_server --nocapture --format terse\n# {}\n",quote(&root.to_string_lossy()),quote(&std::env::current_exe().unwrap().to_string_lossy()),catalog);
+        let script = format!("#!/bin/sh\nif [ \"$1\" = -c ]; then printf '%s' \"$2\" > {}; shift 2; fi\nif [ \"$1\" = debug ]; then /bin/cat \"$PWD/native-catalog.json\"; exit 0; fi\nPANEL_ADAPTER_FIXTURE={}\nexport PANEL_ADAPTER_FIXTURE\nexec {} --exact models_adapter::tests::mock_app_server --nocapture --format terse\n",
+            quote(&root.join("provider-override").to_string_lossy()), quote(&root.to_string_lossy()), quote(&std::env::current_exe().unwrap().to_string_lossy()));
         tokio::fs::write(&binary, script).await.unwrap();
         tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
             .await
             .unwrap();
-        let adapter = CatalogAdapter::new(binary, data.clone(), preferences.clone());
-        adapter.sync().await.unwrap();
-        let active = read(&root.join("config.json"), Value::Null).await.unwrap();
-        let url = active["config"]["model_providers"]["custom"]["model_catalog_url"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert!(url.starts_with("http://127.0.0.1:"));
-        assert_ne!(url, original);
-        assert_eq!(active["config"]["unrelated"], "keep");
-        let stored = read(&data.join("ultrafast-catalog.json"), Value::Null)
-            .await
-            .unwrap();
-        assert_eq!(stored["providers"]["custom"]["restoreValue"], original);
-        let value: Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
-        assert!(value["models"][0]["service_tiers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tier| tier["id"] == "ultrafast"));
-        save(&preferences, &json!({"customProviderUltrafast":false}))
-            .await
-            .unwrap();
-        adapter.sync().await.unwrap();
-        let restored = read(&root.join("config.json"), Value::Null).await.unwrap();
-        assert_eq!(
-            restored["config"]["model_providers"]["custom"]["model_catalog_url"],
-            original
-        );
-        assert_eq!(restored["config"]["unrelated"], "keep");
-        let value: Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
-        assert!(value["models"][0]["service_tiers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tier| tier["id"] != "ultrafast"));
-        save(&preferences, &json!({"customProviderUltrafast":true}))
-            .await
-            .unwrap();
-        adapter.sync().await.unwrap();
-        let mut edited = read(&root.join("config.json"), Value::Null).await.unwrap();
-        edited["config"]["model_providers"]["custom"]["model_catalog_url"] =
-            json!("https://user-changed.invalid/models");
-        edited["layers"][0]["config"]["model_providers"]["custom"]["model_catalog_url"] =
-            json!("https://user-changed.invalid/models");
-        save(&root.join("config.json"), &edited).await.unwrap();
-        save(&preferences, &json!({"customProviderUltrafast":false}))
-            .await
-            .unwrap();
-        adapter.sync().await.unwrap();
-        assert_eq!(
-            read(&root.join("config.json"), Value::Null).await.unwrap()["config"]
-                ["model_providers"]["custom"]["model_catalog_url"],
-            "https://user-changed.invalid/models"
-        );
-        adapter.close().await;
-        upstream.abort();
+        CatalogAdapter::new(binary, data, preferences)
+    }
+
+    fn source() -> Value {
+        json!({"source":"user-selected","models":[
+            {"slug":"gpt-6-astra","context_window":12345,"base_instructions":"exact instructions",
+             "service_tiers":[{"id":"priority","name":"Custom fast"}],"extra":{"keep":true}},
+            {"slug":"other","service_tiers":[]}
+        ]})
     }
 
     #[tokio::test]
-    async fn official_catalog_preserves_auth_metadata_and_restores_owned_global_setting() {
-        for (auth, explicit_provider, external, custom) in [
-            ("chatgpt", false, false, false),
-            ("apiKey", true, false, false),
-            ("chatgpt", true, true, false),
-            ("apiKey", true, true, true),
-        ] {
+    async fn session_catalog_uses_current_workspace_and_provider_without_changing_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let source = source();
+        let adapter = fixture(
+            root,
+            json!({"model_provider":"custom","model_catalog_json":"user-selected.json"}),
+            &source,
+        )
+        .await;
+        let config_before = tokio::fs::read(root.join("config.json")).await.unwrap();
+        let source_before = tokio::fs::read(root.join("native-catalog.json"))
+            .await
+            .unwrap();
+        let first = prepare_session_catalog(&adapter.executable, &adapter.data, root, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&first, Value::Null).await.unwrap(),
+            models::ultrafast_catalog(&source).unwrap()
+        );
+        assert_eq!(
+            tokio::fs::read(root.join("native-catalog.json"))
+                .await
+                .unwrap(),
+            source_before
+        );
+
+        let second_workspace = root.join("second");
+        tokio::fs::create_dir(&second_workspace).await.unwrap();
+        let mut second_source = source.clone();
+        second_source["models"][0]["context_window"] = json!(23456);
+        save(
+            &second_workspace.join("native-catalog.json"),
+            &second_source,
+        )
+        .await
+        .unwrap();
+        let second =
+            prepare_session_catalog(&adapter.executable, &adapter.data, &second_workspace, None)
+                .await
+                .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            read(&second, Value::Null).await.unwrap(),
+            models::ultrafast_catalog(&second_source).unwrap()
+        );
+
+        let provider = "custom-provider";
+        let provider_path =
+            prepare_session_catalog(&adapter.executable, &adapter.data, root, Some(provider))
+                .await
+                .unwrap();
+        assert_ne!(first, provider_path);
+        assert_eq!(
+            tokio::fs::read_to_string(root.join("provider-override"))
+                .await
+                .unwrap(),
+            format!("model_provider={}", json!(provider))
+        );
+
+        // 同工作区复用稳定文件名，但每次重新读取源，避免保存上下文后的旧值滞留。
+        let mut updated = source.clone();
+        updated["models"][0]["context_window"] = json!(34567);
+        save(&root.join("native-catalog.json"), &updated)
+            .await
+            .unwrap();
+        let source_updated = tokio::fs::read(root.join("native-catalog.json"))
+            .await
+            .unwrap();
+        let refreshed = prepare_session_catalog(&adapter.executable, &adapter.data, root, None)
+            .await
+            .unwrap();
+        assert_eq!(refreshed, first);
+        assert_eq!(
+            read(&refreshed, Value::Null).await.unwrap(),
+            models::ultrafast_catalog(&updated).unwrap()
+        );
+        assert_eq!(
+            tokio::fs::read(root.join("native-catalog.json"))
+                .await
+                .unwrap(),
+            source_updated
+        );
+        assert_eq!(
+            tokio::fs::read(root.join("config.json")).await.unwrap(),
+            config_before
+        );
+        assert!(!root.join("writes").exists());
+
+        let previous = tokio::fs::read(&first).await.unwrap();
+        save(&root.join("native-catalog.json"), &json!({"invalid":true}))
+            .await
+            .unwrap();
+        assert!(
+            prepare_session_catalog(&adapter.executable, &adapter.data, root, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(tokio::fs::read(&first).await.unwrap(), previous);
+    }
+
+    #[tokio::test]
+    async fn sync_without_legacy_state_does_not_launch_codex_or_write_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adapter = CatalogAdapter::new(
+            root.join("missing-codex"),
+            root.join("data"),
+            root.join("missing-preferences"),
+        );
+        adapter.sync().await.unwrap();
+        assert!(!adapter.data.exists());
+    }
+
+    #[tokio::test]
+    async fn legacy_restore_only_changes_fields_still_owned_by_panel() {
+        for user_changed in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
-            let data = root.join("data");
-            tokio::fs::create_dir(&data).await.unwrap();
-            let data = tokio::fs::canonicalize(data).await.unwrap();
-            let preferences = root.join("preferences.json");
-            save(&preferences, &json!({"customProviderUltrafast":true}))
+            let source = source();
+            let previous = root.join("previous.json");
+            let managed = root.join("data/ultrafast-openai-catalog.json");
+            let user_path = root.join("user-changed.json");
+            let current = if user_changed { &user_path } else { &managed };
+            let current_url = if user_changed {
+                "https://user.invalid/models"
+            } else {
+                "http://127.0.0.1:55836/models/old"
+            };
+            let adapter = fixture(
+                root,
+                json!({"model_catalog_json":current,"unrelated":"keep",
+                "model_providers":{"custom":{"model_catalog_url":current_url}}}),
+                &source,
+            )
+            .await;
+            let before = tokio::fs::read(root.join("config.json")).await.unwrap();
+            let source_before = tokio::fs::read(root.join("native-catalog.json"))
                 .await
                 .unwrap();
-            let source = json!({"source":"native-selected-auth","models":[
-                {"slug":"gpt-6-astra","base_instructions":"exact source instructions","service_tiers":[{"id":"priority","name":"Existing fast","description":"keep me"}],"extra":{"capability":true}},
-                {"slug":"gpt-other","base_instructions":"unchanged","service_tiers":[]}
-            ]});
-            save(&root.join("native-catalog.json"), &source)
-                .await
-                .unwrap();
-            let original = root.join("original.json");
-            if external {
-                save(&original, &source).await.unwrap();
-            }
-            let mut config =
-                json!({"auth_mode":auth,"cli_auth_credentials_store":"keyring","unrelated":"keep"});
-            if explicit_provider {
-                config["model_provider"] = json!(if custom { "custom" } else { "openai" });
-                if custom { config["model_providers"] = json!({"custom":{"base_url":"https://fixture.invalid/v1"}}); }
-            }
-            if external {
-                config["model_catalog_json"] = json!(original);
-            }
-            let response = json!({"config":config,"layers":[{"name":{"type":"user","file":root.join("config.toml")},"version":"v1","config":config}]});
-            save(&root.join("config.json"), &response).await.unwrap();
-            let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-            let binary = root.join("codex-mock");
-            let script=format!("#!/bin/sh\nif [ \"$1\" = debug ]; then /bin/cat {}; exit 0; fi\nPANEL_ADAPTER_FIXTURE={}\nexport PANEL_ADAPTER_FIXTURE\nexec {} --exact models_adapter::tests::mock_app_server --nocapture --format terse\n# {}\n",quote(&root.join("native-catalog.json").to_string_lossy()),quote(&root.to_string_lossy()),quote(&std::env::current_exe().unwrap().to_string_lossy()),source);
-            tokio::fs::write(&binary, script).await.unwrap();
-            tokio::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-                .await
-                .unwrap();
-            let adapter = CatalogAdapter::new(binary.clone(), data.clone(), preferences.clone());
+            save(&adapter.data.join("ultrafast-catalog.json"), &json!({"port":55836,"official":{
+                "path":managed,"restoreValue":previous,"sourceCatalog":source},"providers":{"custom":{
+                "url":"http://127.0.0.1:55836/models/old","restoreValue":"https://original.invalid/models"}}})).await.unwrap();
             adapter.sync().await.unwrap();
-            let active = read(&root.join("config.json"), Value::Null).await.unwrap();
-            let generated = PathBuf::from(active["config"]["model_catalog_json"].as_str().unwrap());
-            assert!(generated.starts_with(&data));
-            assert_ne!(generated, original);
-            assert_eq!(active["config"]["auth_mode"], auth);
-            assert_eq!(active["config"]["model_provider"], config["model_provider"]);
-            assert_eq!(active["config"]["model_providers"], config["model_providers"]);
-            let output = read(&generated, Value::Null).await.unwrap();
-            assert_eq!(output["source"], source["source"]);
-            assert_eq!(
-                output["models"][0]["base_instructions"],
-                source["models"][0]["base_instructions"]
-            );
-            assert_eq!(output["models"][0]["extra"], source["models"][0]["extra"]);
-            assert_eq!(
-                output["models"][0]["service_tiers"][0],
-                source["models"][0]["service_tiers"][0]
-            );
-            assert!(output["models"][0]["service_tiers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|tier| tier["id"] == "ultrafast"));
-            assert_eq!(output["models"][1], source["models"][1]);
-            if external {
-                assert_eq!(read(&original, Value::Null).await.unwrap(), source);
+            let config = read(&root.join("config.json"), Value::Null).await.unwrap();
+            if user_changed {
+                assert_eq!(
+                    tokio::fs::read(root.join("config.json")).await.unwrap(),
+                    before
+                );
+                assert!(!root.join("writes").exists());
+            } else {
+                assert_eq!(config["config"]["model_catalog_json"], json!(previous));
+                assert_eq!(
+                    config["config"]["model_providers"]["custom"]["model_catalog_url"],
+                    "https://original.invalid/models"
+                );
+                assert_eq!(config["config"]["unrelated"], "keep");
+                assert_eq!(
+                    tokio::fs::read_to_string(root.join("writes"))
+                        .await
+                        .unwrap(),
+                    "write\n"
+                );
             }
-            let contexts =
-                models::context_settings(&binary, &data, root, false, None, Some(&preferences))
+            assert_eq!(
+                tokio::fs::read(root.join("native-catalog.json"))
                     .await
-                    .unwrap();
-            assert_eq!(
-                contexts["models"].as_array().unwrap().len(),
-                2,
-                "managed source must remain a valid full catalog"
+                    .unwrap(),
+                source_before
             );
-            assert_eq!(
-                read(&root.join("config.json"), Value::Null).await.unwrap(),
-                active
-            );
-            adapter.close().await;
-            // 重启适配器后仍识别自己的文件，关闭时恢复启用前的路径或缺省值。
-            let adapter = CatalogAdapter::new(binary, data.clone(), preferences.clone());
-            adapter.sync().await.unwrap();
-            save(&preferences, &json!({"customProviderUltrafast":false}))
-                .await
-                .unwrap();
+            assert!(!adapter.data.join("ultrafast-catalog.json").exists());
+            let after = tokio::fs::read(root.join("config.json")).await.unwrap();
             adapter.sync().await.unwrap();
             assert_eq!(
-                read(&root.join("config.json"), Value::Null).await.unwrap()["config"],
-                config
+                tokio::fs::read(root.join("config.json")).await.unwrap(),
+                after
             );
-            assert_eq!(read(&generated, Value::Null).await.unwrap(), source);
-            save(&preferences, &json!({"customProviderUltrafast":true}))
-                .await
-                .unwrap();
-            adapter.sync().await.unwrap();
-            assert!(
-                read(&generated, Value::Null).await.unwrap()["models"][0]["service_tiers"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|tier| tier["id"] == "ultrafast")
-            );
-            let mut user_changed = read(&root.join("config.json"), Value::Null).await.unwrap();
-            user_changed["config"]["model_catalog_json"] = json!(original);
-            user_changed["layers"][0]["config"]["model_catalog_json"] = json!(original);
-            save(&root.join("config.json"), &user_changed)
-                .await
-                .unwrap();
-            save(&preferences, &json!({"customProviderUltrafast":false}))
-                .await
-                .unwrap();
-            adapter.sync().await.unwrap();
-            assert_eq!(
-                read(&root.join("config.json"), Value::Null).await.unwrap()["config"]
-                    ["model_catalog_json"],
-                json!(original)
-            );
-            adapter.close().await;
         }
     }
 }

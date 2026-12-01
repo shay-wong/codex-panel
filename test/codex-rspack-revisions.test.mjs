@@ -54,9 +54,9 @@ test('shared static helpers invalidate their actual dependents', async t => {
   const f = await fixture(t), before = await getCodexRspackRevisions(f);
   await replace(f, 'codex-provider-quota.mjs', 'export function esmSameBinding(ast, left, right) {', 'export function esmSameBinding(ast, left, right) {\n  const changedHelper = true;');
   const update = await getCodexRspackRevisions(f);
-  assert.deepEqual(changed(before, update), ['nativeUpdate']);
+  assert.deepEqual(changed(before, update), ['ultrafast', 'nativeUpdate']);
   assert.equal(before.catalog, update.catalog);
-  assert.equal(before.compose, update.compose);
+  assert.notEqual(before.compose, update.compose);
   await replace(f, 'codex-source-ast.mjs', 'export function sourceAst(source, { factory = false, cache: useCache = true } = {}) {', 'export function sourceAst(source, { factory = false, cache: useCache = true } = {}) {\n  const changedParser = true;');
   const parser = await getCodexRspackRevisions(f);
   assert.deepEqual(changed(update, parser), Object.keys(update.features));

@@ -1,6 +1,8 @@
 // 保留原生页面执行的 JavaScript；主机协议及调度由 Rust 负责。
-(() => new Promise((resolve) => {
-        const requestId = __JSON_requestId__;
+(async () => {
+      let sequence = 0;
+      const call = (method, params) => new Promise((resolve) => {
+        const requestId = `${__JSON_requestId__}-${sequence++}`;
         const bridge = window.electronBridge;
         if (!bridge || typeof bridge.sendMessageFromView !== "function") {
           resolve({ ok: false, error: "Codex App Server bridge is unavailable" });
@@ -51,8 +53,8 @@
           hostId: __JSON_hostId__,
           request: {
             id: requestId,
-            method: __JSON_method__,
-            params: __JSON_params__,
+            method,
+            params,
           },
           priority: "interactive",
           source: "panel_thread_create",
@@ -64,4 +66,15 @@
             error: error instanceof Error ? error.message : String(error),
           });
         });
-      }))()
+      });
+      const method = __JSON_method__, params = __JSON_params__;
+      // Panel 自己发送的 RPC 也复用会话目录规则，避免绕过原生发送入口适配。
+      const prepared = await window.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(
+        __JSON_hostId__, method, params, async (method, params) => {
+          const response = await call(method, params);
+          if (!response.ok) throw new Error(response.error);
+          return response.result;
+        },
+      );
+      return call(method, prepared ?? params);
+    })()

@@ -1,3 +1,4 @@
+import { rewriteUltrafastCatalogRequests } from './codex-provider-ultrafast.mjs';
 import { property, propertyValue, propertyName, unwrap, isFunction, returnValue, unique, applyEdits } from './codex-source-ast.mjs';
 import { factoryAst, bodyStart, nativeProvider, importedExpression, reactNamespace } from './codex-rspack-quota.mjs';
 
@@ -126,6 +127,8 @@ function rewriteModelMenu(ast) {
 }
 
 export function rewriteRspackUltrafast(source, context) {
+  const requests = rewriteUltrafastCatalogRequests(source, { factory: true });
+  if (requests) return requests;
   if (!source.includes('serviceTierSettings') || source.includes('panelSpeedEnabled') || source.includes('panelServiceTierAccess')) return null;
   const ast = factoryAst(source, context);
   const settings = nativeSettings(ast);

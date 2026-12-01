@@ -10,6 +10,7 @@ import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import vm from "node:vm";
 
 import { resolvePort } from "../server/app.mjs";
 import { resolveCodexExecutable } from "../shared/codex-executable.mjs";
@@ -66,6 +67,9 @@ import {
   windowsCodexProcesses,
   windowsCodexProfileArgument,
 } from "./windows-codex.mjs";
+
+const catalogRequestRuntime = vm.runInNewContext(`(${await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8")})`)({ getSnapshot: () => true });
+catalogRequestRuntime.resolveCatalog = scope => prepareUltrafastCatalog(scope);
 
 const injectorPath = fileURLToPath(import.meta.url);
 const projectRoot = path.resolve(path.dirname(injectorPath), "..");
@@ -1243,6 +1247,12 @@ async function requestCodexAppServerViaCdp(
   params,
   timeoutMs = taskConversationAppServerTimeoutMs,
 ) {
+  if (hostId === "local" && ["thread/start", "thread/resume"].includes(method)) {
+    // Panel 直接走 Electron 桥时也需要准备目录；为 CLI 的目录读取留足时间。
+    timeoutMs = Math.max(timeoutMs, 40_000);
+    params = await catalogRequestRuntime.prepareCatalog(hostId, method, params,
+      (readMethod, readParams) => requestCodexAppServerViaCdp(cdp, hostId, readMethod, readParams));
+  }
   const requestId = [
     "panel-thread",
     process.pid,
@@ -1810,7 +1820,8 @@ async function startTaskConversationViaCdp(cdp, executionContextId, request) {
   }
   if (!submitted) throw new Error("Codex new conversation composer did not become ready");
 
-  const threadDeadline = Date.now() + 12_000;
+  // 原生首次创建会话可能先准备模型目录，发现线程的等待须覆盖该过程。
+  const threadDeadline = Date.now() + 40_000;
   let discoveredThreadId = "";
   try {
     while (Date.now() < threadDeadline) {
@@ -2164,6 +2175,8 @@ async function sendHostResponse(cdp, executionContextId, response) {
   });
 }
 
+let prepareUltrafastCatalog = async () => ({ catalogPath: null });
+
 function installPanelHostBinding(
   cdp,
   supervisor,
@@ -2191,6 +2204,7 @@ function installPanelHostBinding(
     await handleHostBindingPayload(params, {
       isAuthorizedContext: (executionContextId) => executionContextId === activeContextId,
       parseAutomationRequest: parsePanelAutomationHostRequest,
+      prepareUltrafastCatalog: scope => prepareUltrafastCatalog(scope),
       ensure: () => supervisor.ensure({ force: true }),
       readThreadUsage: ({ threadId }) => readThreadUsage(threadId, (id) =>
         requestCodexAppServerViaCdp(cdp, "local", "thread/read", { threadId: id, includeTurns: false }, 3_000)),
@@ -3304,6 +3318,7 @@ async function main() {
     dataDirectory: panelDataDirectory,
     preferencesFile: panelEnvironment("PREFERENCES_FILE"),
   });
+  prepareUltrafastCatalog = async scope => ({ catalogPath: await ultrafastCatalog.prepare(scope) });
 
   let codexProcess = null;
   let cdpRuntime = null;

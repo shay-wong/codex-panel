@@ -24,7 +24,7 @@ const preparedFeatures = new Map();
 const sharedCatalogs = new Map();
 const planCacheFormat = 2;
 const featureTerms = {
-  quota: ['data-codex-composer-root'], ultrafast: ['serviceTierSettings'], dot: ['isCapable'],
+  quota: ['data-codex-composer-root'], ultrafast: ['serviceTierSettings', 'mcp_request_enqueued'], dot: ['isCapable'],
   tabs: ['paneItems', 'dataAttributes', 'navigationState'], queue: ['queuedMessages', 'QueuedMessageList'],
   pets: ['The original Codex companion.', '/settings/account_user_setting', 'data-codex-pet-state'],
   projectlessChat: ['canStartProjectlessChat', 'startNewConversation'],
@@ -552,6 +552,7 @@ export async function prepareCodexRspack(cdp, appPath, preferencesFile, report =
       globalThis.__codexPanelRspack__=(${createCodexRspackRuntime})(${JSON.stringify(plan)});
     })();`, prepared: plan.prepared, errors: plan.errors };
   }
+  const catalogRuntime = await readFile(new URL('../runtime/src/injector/assets/ultrafast_runtime.js', import.meta.url), 'utf8');
   const source = `(() => {
     if(window!==window.top)return;
     const createState=${createCodexProviderQuotaRuntime};
@@ -559,6 +560,7 @@ export async function prepareCodexRspack(cdp, appPath, preferencesFile, report =
     const speed=globalThis.__codexPanelProviderUltrafastV1__??=createState(${preferences.customProviderUltrafast === true});
     const dot=globalThis.__codexPanelDotEntryV1__??=createState(${preferences.showCustomProviderDot === true});
     const projectless=globalThis.__codexPanelProjectlessChatV1__??=createState(${preferences.defaultProjectlessChat === true});
+    (${catalogRuntime})(speed);
     quota.setEnabled(${preferences.customProviderQuotaFix === true});speed.setEnabled(${preferences.customProviderUltrafast === true});dot.setEnabled(${preferences.showCustomProviderDot === true});
     projectless.setEnabled(${preferences.defaultProjectlessChat === true});
     const settingsPresentation=globalThis.__codexPanelSettingsPresentationV1__??=(${createSettingsPresentationRuntime})(${JSON.stringify(preferences.nativeSettingsMode ?? 'system')});

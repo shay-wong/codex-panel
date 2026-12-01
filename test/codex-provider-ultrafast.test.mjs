@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { customProviderUltrafastAccess, withUltrafastTier, rewriteCodexProviderUltrafast, prepareCodexProviderUltrafast } from "../scripts/codex-provider-ultrafast.mjs";
+import { customProviderUltrafastAccess, withUltrafastTier, rewriteCodexProviderUltrafast, prepareCodexProviderUltrafast, rewriteUltrafastCatalogRequests } from "../scripts/codex-provider-ultrafast.mjs";
 import { createCodexProviderQuotaRuntime } from "../scripts/codex-provider-quota.mjs";
 
 // Native hook/menu structure, with business dependencies supplied by the fixture.
@@ -15,6 +16,8 @@ function settings(e,t,n,r,i){let a=cache(),l=context(e),u=((0,react.use)(hostCon
 function wrapper(e){let l=settings(e),u,d;({serviceTierAccess:d,...u}=l);let p=async tier=>allowed(tier,d)&&u.setServiceTier(tier);return {...u,setServiceTier:p}}
 `;
 const primary = `function menu(e){let{serviceTierSettings:rt,setServiceTier:it}=wrapper(e),at;let{serviceTierAccess:ot}=account(at),s;let Kt=rt.selectedServiceTier,Qt=true&&supported(model,Kt),show=ot!=null&&rt.availableOptions.length>1,command=\`composer.openModelPicker\`;return {show,icon:Qt,access:ot,options:rt.availableOptions,select:it}}`;
+
+const requestClient = `class Client{constructor(hostId){this.hostId=hostId}createRequest(){console.debug("mcp_request_enqueued")}async sendRequest(method,params,options){return method==="config/read"?this.sendConfigReadRequest(params,options):this.enqueueRequest(method,params,options)}enqueueRequest(method,params){if(method==="thread/read")return {thread:{cwd:"/project/resumed",modelProvider:"custom"}};return {method,params}}}`;
 
 function fixture(enabled = true, modelId = "gpt-6-astra", sources = {initial,primary}) {
   let providerValue = "custom", threadProvider, hostId = "local", tier = null;
@@ -104,8 +107,8 @@ test("legacy menu access remains adapted when the native menu has no speed icon"
   assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,"ultrafast");
 });
 
-test("discovers both native modules from an existing import map and rejects unsupported structures", async () => {
-  const sources = new Map([["app://-/assets/app-initial-test.js", initial], ["app://-/assets/app-primary-test.js", primary]]);
+test("discovers native menu and request modules from an existing import map and rejects unsupported structures", async () => {
+  const sources = new Map([["app://-/assets/app-initial-test.js", initial], ["app://-/assets/app-primary-test.js", primary], ["app://-/assets/request.js", requestClient]]);
   const cdp = {async send(_, params) {
     return {result: {value: await vm.runInNewContext(params.expression, {
       URL, location: {href: "app://-/index.html"}, performance: {getEntriesByType: () => []},
@@ -113,12 +116,12 @@ test("discovers both native modules from an existing import map and rejects unsu
       fetch: async url => ({ok: true, text: async () => sources.get(url)}),
     })}};
   }};
-  assert.equal((await prepareCodexProviderUltrafast(cdp, () => {})).length, 2);
+  assert.equal((await prepareCodexProviderUltrafast(cdp, () => {})).length, 3);
   sources.set("app://-/assets/app-initial-test.js", "unsupported");
   assert.deepEqual(await prepareCodexProviderUltrafast(cdp, () => {}), []);
   assert.equal(rewriteCodexProviderUltrafast(initial+initial, "app://-/assets/app-initial-test.js"), null);
   sources.clear();
-  sources.set("app://-/assets/single-bundle.js",initial+primary);
+  sources.set("app://-/assets/single-bundle.js",initial+primary+requestClient);
   assert.equal((await prepareCodexProviderUltrafast(cdp, () => {})).length,1,"both speed paths may be bundled in one module");
 });
 
@@ -181,4 +184,34 @@ test("model selection before access still receives the enabled native service ti
   assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,"ultrafast");
   f.runtime.setEnabled(false);
   assert.equal(await f.menu().select("ultrafast"),false);
+});
+
+
+test("native RPC prepares a project catalog without modifying the original request", async () => {
+  const source = requestClient;
+  const patched = rewriteUltrafastCatalogRequests(source);
+  assert.ok(patched);
+  const factory = rewriteUltrafastCatalogRequests(`function(module){${source};module.exports=Client}`, { factory: true });
+  assert.ok(factory);
+  let enabled = true;
+  const attach = vm.runInNewContext(`(${await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8")})`);
+  const runtime = attach({ getSnapshot: () => enabled });
+  const scopes = [];
+  runtime.resolveCatalog = async scope => { scopes.push(scope); return { catalogPath: `${scope.cwd}/session.json` }; };
+  const Client = vm.runInNewContext(`${patched};Client`, { __codexPanelProviderUltrafastV1__: runtime });
+  const client = new Client("local"), params = { cwd: "/project/first", config: { custom: true } };
+  const started = await client.sendRequest("thread/start", params);
+  assert.equal(started.params.config.model_catalog_json, "/project/first/session.json");
+  assert.equal(started.params.config.custom, true);
+  assert.deepEqual(params, { cwd: "/project/first", config: { custom: true } });
+  const resumed = await client.sendRequest("thread/resume", { threadId: "test-thread" });
+  assert.equal(resumed.params.config.model_catalog_json, "/project/resumed/session.json");
+  assert.equal(scopes.at(-1).modelProvider, "custom");
+  const explicit = { ...params, config: { model_catalog_json: "/own/catalog.json" } };
+  assert.equal((await client.sendRequest("thread/start", explicit)).params, explicit);
+  enabled = false;
+  assert.equal((await client.sendRequest("thread/start", params)).params, params);
+  enabled = true;
+  assert.equal((await new Client("remote").sendRequest("thread/start", params)).params, params);
+  assert.equal((await client.sendRequest("turn/start", params)).params, params);
 });

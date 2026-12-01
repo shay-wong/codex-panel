@@ -1251,6 +1251,54 @@ pub fn ultrafast(
     module: &str,
     context: &Context,
 ) -> Result<Option<String>, ApiError> {
+    if source.contains("mcp_request_enqueued") {
+        if source.contains(".prepareCatalog?.(") {
+            return Ok(None);
+        }
+        let ast = context.ast(module)?;
+        let mut candidates = Vec::new();
+        for owner in ast.all(ast.root, |node| ast.is_function(node) && ast.boolean(node, "async")) {
+            let parameters = ast.array(owner, "params");
+            if parameters.len() < 2
+                || parameters[..2].iter().any(|node| ast.kind(*node) != "Identifier")
+                || ast.parent(owner).and_then(|parent| ast.name(parent)).is_none()
+            {
+                continue;
+            }
+            let enqueues = ast.all(owner, |node| {
+                if ast.kind(node) != "CallExpression" || function(&ast, node) != Some(owner) {
+                    return false;
+                }
+                let arguments = ast.array(node, "arguments");
+                arguments.len() >= 2
+                    && ast.same_binding(arguments[0], parameters[0])
+                    && ast.same_binding(arguments[1], parameters[1])
+                    && ast.child(node, "callee").is_some_and(|callee| {
+                        ast.name(callee).as_deref() == Some("enqueueRequest")
+                            && ast.child(callee, "object").is_some_and(|object| ast.kind(object) == "ThisExpression")
+                    })
+            });
+            let config_reads = ast.all(owner, |node| {
+                function(&ast, node) == Some(owner)
+                    && ast.kind(node) == "Literal" && ast.field(node, "value") == "config/read"
+            });
+            if enqueues.len() == 1 && !config_reads.is_empty() {
+                candidates.push(owner);
+            }
+        }
+        if !candidates.is_empty() {
+            let owner = unique(candidates, "Native request entry is ambiguous")?;
+            let method_name = ast.name(ast.parent(owner).unwrap()).unwrap();
+            let parameters = ast.array(owner, "params");
+            let start = body_start(&ast, owner)?;
+            // 在异步发送入口准备实际项目的会话目录，沿用原生队列和请求错误传播。
+            return Ok(Some(edits(source, vec![Edit {
+                start,
+                end: start,
+                text: format!("{}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,{},{},(method,params)=>this[{}](method,params))??{};", ast.text(parameters[1]), ast.text(parameters[0]), ast.text(parameters[1]), json!(method_name), ast.text(parameters[1])),
+            }])?));
+        }
+    }
     if source.contains("serviceTier.ultrafast.description") {
         let ast = context.ast(module)?;
         let mut changes = Vec::new();
@@ -1534,6 +1582,59 @@ mod tests {
             json!(rewritten)
         ));
     }
+    #[test]
+    fn ultrafast_catalog_is_scoped_to_native_thread_requests() {
+        let source = r#"function(module){class Client{constructor(hostId){this.hostId=hostId;this.dispatchMessage=true;this.sent=[]}async sendRequest(method,params,options,abort){if(!this.dispatchMessage)throw Error('missing dispatcher');return method==='config/read'&&!abort?this.sendConfigReadRequest(params,options):this.enqueueRequest(method,params,options)}sendConfigReadRequest(params){return Promise.resolve({config:params})}enqueueRequest(method,params,options){console.debug('mcp_request_enqueued');const request={id:'fixture',method,params:options?.shared?{...params,threadAccess:'shared'}:params,trace:options?.trace};this.sent.push(request);return Promise.resolve(method==='thread/read'?{thread:{cwd:'/stored',modelProvider:'stored-provider'}}:request)}}module.exports=Client}"#;
+        let source_catalog = catalog(vec![("request-client", source.into())]);
+        let context = Context::new(&source_catalog);
+        let rewritten = ultrafast(source, "request-client", &context).unwrap().unwrap();
+        Ast::parse(&rewritten, true).unwrap();
+        let second_catalog = catalog(vec![("request-client", rewritten.clone())]);
+        assert!(ultrafast(&rewritten, "request-client", &Context::new(&second_catalog)).unwrap().is_none());
+        run_js(format!(r#"
+const assert=require('node:assert/strict'),vm=require('node:vm');
+(async()=>{{
+const state={{console:{{debug(){{}}}}}},module={{}};
+vm.runInNewContext('('+{}+')',state)(module);
+const local=new module.exports('local'),remote=new module.exports('remote');
+const original={{cwd:'/fixture',modelProvider:'probe',config:{{model_reasoning_effort:'high'}}}};
+assert.equal((await local.sendRequest('thread/start',original)).params,original);
+let enabled=true,resolutions=[];
+const runtime=state.__codexPanelProviderUltrafastV1__=({})({{getSnapshot:()=>enabled}});
+runtime.resolveCatalog=async scope=>{{resolutions.push(scope);return{{catalogPath:'/fixture/session-'+resolutions.length+'.json'}}}};
+for(const method of ['thread/start','thread/resume']){{
+  const request=await local.sendRequest(method,original,{{shared:true,trace:'trace'}});
+  assert.equal(request.id,'fixture');assert.equal(request.method,method);assert.equal(request.trace,'trace');
+  assert.equal(request.params.threadAccess,'shared');
+  assert.equal(request.params.config.model_catalog_json,'/fixture/session-'+resolutions.length+'.json');
+  assert.equal(request.params.config.model_reasoning_effort,'high');
+  assert.equal((await remote.sendRequest(method,original)).params,original);
+}}
+assert.equal(resolutions.length,2);
+assert.deepEqual(original,{{cwd:'/fixture',modelProvider:'probe',config:{{model_reasoning_effort:'high'}}}});
+for(const method of ['turn/start','config/batchWrite'])assert.equal((await local.sendRequest(method,original)).params,original);
+assert.equal((await local.sendRequest('config/read',original)).config,original);
+for(const path of ['/explicit/catalog.json',null]){{
+  const explicit={{cwd:'/fixture',config:{{model_catalog_json:path}}}};
+  assert.equal((await local.sendRequest('thread/start',explicit)).params,explicit);
+}}
+const resumed=await local.sendRequest('thread/resume',{{threadId:'old',cwd:'/provided'}});
+assert.equal(resolutions.at(-1).cwd,'/provided');
+assert.equal(resolutions.at(-1).modelProvider,'stored-provider');
+assert.equal(resumed.params.threadId,'old');
+const nativeRead=local.sent.find(request=>request.method==='thread/read');
+assert.equal(nativeRead.params.threadId,'old');assert.equal(nativeRead.params.includeTurns,false);
+await local.sendRequest('thread/start',{{cwd:'/config-provider',config:{{model_provider:'config-provider'}}}});
+assert.equal(resolutions.at(-1).modelProvider,'config-provider');
+const sentBefore=local.sent.length;
+runtime.resolveCatalog=async()=>{{throw Error('resolve failed')}};
+await assert.rejects(local.sendRequest('thread/start',original),/resolve failed/);
+assert.equal(local.sent.length,sentBefore);
+enabled=false;assert.equal((await local.sendRequest('thread/start',original)).params,original);
+}})().catch(error=>{{console.error(error);process.exitCode=1}});
+"#, json!(rewritten), include_str!("assets/ultrafast_runtime.js")));
+    }
+
     #[test]
     fn ultrafast_description_uses_chinese_only_for_chinese_ui() {
         let source = "function(m){const messages={ultrafastDescription:{id:'serviceTier.ultrafast.description',defaultMessage:'The fastest available responses for latency-sensitive work'}};m.exports={message:messages.ultrafastDescription,describe:e=>e?.description||messages.ultrafastDescription}}";

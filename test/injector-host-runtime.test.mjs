@@ -804,3 +804,26 @@ test("retrying a still-mounting renderer keeps its current document under the sa
   await reconcileInjectionRuntime(request);
   assert.equal(reloads, 2, "ordinary mounting retries resume without reloading");
 });
+
+
+test("catalog preparation validates workspace scope before calling the host", async () => {
+  const calls = [], responses = [];
+  const handlers = {
+    isAuthorizedContext: () => true,
+    prepareUltrafastCatalog: async scope => { calls.push(scope); return { catalogPath: "/panel/session.json" }; },
+    sendResponse: async (_context, value) => responses.push(value),
+  };
+  const send = (cwd, modelProvider = "custom") => handleHostBindingPayload({ executionContextId: 1, payload: JSON.stringify({
+    id: "catalog-request", action: "prepare-ultrafast-catalog", cwd, modelProvider,
+  }) }, handlers);
+  await send("/project");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cwd, "/project");
+  assert.equal(responses.at(-1).catalogPath, "/panel/session.json");
+  await send("relative/project");
+  assert.equal(calls.length, 1);
+  assert.equal(responses.at(-1).ok, false);
+  await send("/project", "custom\nprovider");
+  assert.equal(calls.length, 1);
+  assert.equal(responses.at(-1).ok, false);
+});

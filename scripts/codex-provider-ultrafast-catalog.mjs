@@ -1,6 +1,5 @@
-import { createServer } from "node:http";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -477,193 +476,85 @@ async function readJson(file, fallback) {
   catch (error) { if (error.code === "ENOENT") return fallback; throw error; }
 }
 
-// 自定义 provider 沿用目录代理；官方 provider 使用原生目录的受管副本，不修改认证配置。
+// 增强目录按会话的工作目录生成；全局配置仅用于清理旧版仍持有的目录接管。
 export function createUltrafastCatalogAdapter({
   executable, dataDirectory, preferencesFile, processEnv = process.env,
   cwd = processEnv.HOME || processEnv.USERPROFILE || process.cwd(),
   report = console.error,
-  createClient = () => new CodexAppServer({ executable, processEnv, cwd }),
+  createClient = workspace => new CodexAppServer({ executable, processEnv, cwd: workspace }),
 }) {
   const stateFile = path.join(dataDirectory, "ultrafast-catalog.json");
-  let server, state, catalog, queue = Promise.resolve();
-  // Running Codex processes retain their catalog URL until they restart.
-  const sessionProviders = new Map();
-  const save = async () => {
-    await mkdir(dataDirectory, { recursive: true });
-    await writeFile(stateFile + ".tmp", JSON.stringify(state), { mode: 0o600 });
-    await rename(stateFile + ".tmp", stateFile);
-  };
-  const startServer = async () => {
-    if (server) return;
-    server = createServer(async (request, response) => {
-      const url = new URL(request.url, "http://127.0.0.1");
-      const entry = [...sessionProviders.values()].find(entry => url.pathname === entry.route);
-      if (request.method !== "GET" || !entry) { response.writeHead(404).end(); return; }
-      try {
-        let source = catalog;
-        if (entry.originalUrl) {
-          const upstream = new URL(entry.originalUrl);
-          url.searchParams.forEach((value, key) => upstream.searchParams.set(key, value));
-          const headers = { ...request.headers };
-          delete headers.host;
-          delete headers.connection;
-          const result = await fetch(upstream, { headers, signal: AbortSignal.timeout(10_000) });
-          if (!result.ok) throw new Error("Provider catalog request failed");
-          source = await result.json();
-        }
-        response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        const compatible = withModelContextSettings(source, { contextWindows: {}, officialCatalog: catalog });
-        response.end(JSON.stringify(Object.values(state.providers).includes(entry) ? withUltrafastCatalog(compatible) : compatible));
-      } catch {
-        // Never log request headers: the core includes the provider's bearer token.
-        response.writeHead(502).end("Model catalog unavailable");
-      }
-    });
-    try {
-      await new Promise((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(state.port ?? 0, "127.0.0.1", resolve);
-      });
-    } catch (error) { server = null; throw error; }
-    state.port = server.address().port;
-    await save();
-  };
+  let queue = Promise.resolve();
   const sync = async () => {
-    if (!preferencesFile) return;
-    const preferences = await readJson(preferencesFile, {});
-    state ??= await readJson(stateFile, { providers: {} });
-    for (const [name, entry] of Object.entries(state.providers)) sessionProviders.set(name, entry);
-    const enabled = preferences.customProviderUltrafast === true;
-    const contexts = await readJson(path.join(dataDirectory, "model-context.json"), null);
-    if (!enabled && Object.keys(state.providers).length === 0 && !state.official && !contexts) return;
-    const client = createClient();
+    const legacy = await readJson(stateFile, null);
+    if (!legacy) return;
+    const client = createClient(cwd);
     try {
-      const { config, layers, origins } = await client.request("config/read", { includeLayers: true });
-      const userLayer = layers?.find(layer => layer.name?.type === "user" && !layer.name.profile);
-      const provider = config.model_provider ?? "openai";
-      let active = enabled && (provider === "openai" || config.model_providers?.[provider]);
-      if (contexts && config.model_catalog_json === path.join(realpathSync(dataDirectory), "model-context-catalog.json")) {
-        catalog ??= await readBundledModelCatalog(executable);
-        const combined = withModelContextSettings(contexts.catalog, {
-          ...contexts, officialCatalog: catalog, customProviderUltrafast: Boolean(active),
-        });
-        if (combined.models.length) {
-          await writeFile(config.model_catalog_json + ".tmp", JSON.stringify(combined), { mode: 0o600 });
-          await rename(config.model_catalog_json + ".tmp", config.model_catalog_json);
-        }
-        active = false;
+      const response = await client.request("config/read", { includeLayers: true });
+      const userLayer = response.layers?.find(layer => layer.name?.type === "user" && !layer.name.profile);
+      const edits = [], official = legacy.official;
+      if (official?.path && userLayer?.config?.model_catalog_json === official.path) {
+        edits.push({ keyPath: "model_catalog_json", value: official.restoreValue ?? null, mergeStrategy: "replace" });
       }
-      const officialActive = active && provider === "openai";
-      active = active && !officialActive;
-      const official = state.official;
-      const ownsOfficial = official?.path && config.model_catalog_json === official.path;
-      if (active && config.model_catalog_json && !(ownsOfficial && official.restoreValue == null)) {
-        throw new Error("Ultrafast requires service_tiers in your existing model_catalog_json");
-      }
-      if (active) {
-        const origin = origins?.[`model_providers.${provider}.model_catalog_url`]?.name;
-        if (origin && !(origin.type === "system"
-          || origin.type === "user" && !origin.profile && origin.file === userLayer?.name.file)) {
-          throw new Error("Ultrafast catalog URL is controlled by a higher-priority config layer");
-        }
-        catalog ??= await readBundledModelCatalog(executable);
-        await startServer();
-      }
-      let officialSource;
-      if (officialActive) {
-        const origin = origins?.model_catalog_json?.name;
-        if (origin && !(origin.type === "system"
-          || origin.type === "user" && !origin.profile && origin.file === userLayer?.name.file)) {
-          throw new Error("Ultrafast model catalog is controlled by a higher-priority config layer");
-        }
-        if (ownsOfficial) officialSource = official.sourceCatalog;
-        else {
-          // Codex 自行选择订阅或 API Key 目录，Panel 不读取、转移或切换登录凭据。
-          const command = executableCommand(executable, ["debug", "models"]);
-          const { stdout } = await promisify(execFile)(command.executable, command.args, {
-            cwd, env: withoutPanelLauncherEnvironment(processEnv),
-            timeout: 30_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
-          });
-          officialSource = JSON.parse(stdout);
-        }
-        withUltrafastCatalog(officialSource);
-      }
-      const edits = [];
-      if (officialActive) {
-        await mkdir(dataDirectory, { recursive: true });
-        const entry = ownsOfficial ? official : {
-          path: path.join(await realpath(dataDirectory), "ultrafast-openai-catalog.json"),
-          restoreValue: userLayer?.config?.model_catalog_json ?? null,
-          sourceCatalog: officialSource,
-          catalogSource: config.model_catalog_json ? "external" : "native",
-        };
-        state.official = entry;
-        await save();
-        await writeFile(entry.path + ".tmp", JSON.stringify(withUltrafastCatalog(entry.sourceCatalog)), { mode: 0o600 });
-        await rename(entry.path + ".tmp", entry.path);
-        if (config.model_catalog_json !== entry.path) edits.push({ keyPath: "model_catalog_json", value: entry.path, mergeStrategy: "replace" });
-      } else if (official?.path) {
-        // 已运行的 Codex 仍可读取旧路径，关闭后该副本也恢复原始 tiers。
-        await writeFile(official.path + ".tmp", JSON.stringify(official.sourceCatalog), { mode: 0o600 });
-        await rename(official.path + ".tmp", official.path);
-        if (userLayer?.config?.model_catalog_json === official.path) {
-          edits.push({ keyPath: "model_catalog_json", value: official.restoreValue, mergeStrategy: "replace" });
+      for (const [name, entry] of Object.entries(legacy.providers ?? {})) {
+        if (userLayer?.config?.model_providers?.[name]?.model_catalog_url === entry.url) {
+          edits.push({ keyPath: `model_providers.${JSON.stringify(name)}.model_catalog_url`,
+            value: entry.restoreValue ?? null, mergeStrategy: "replace" });
         }
       }
-      for (const [name, entry] of Object.entries(state.providers)) {
-        if (active && name === provider) continue;
-        const current = userLayer?.config?.model_providers?.[name]?.model_catalog_url;
-        if (current === entry.url) edits.push({ keyPath: `model_providers.${JSON.stringify(name)}.model_catalog_url`,
-          value: entry.restoreValue, mergeStrategy: "replace" });
-      }
-      if (active) {
-        const current = config.model_providers[provider].model_catalog_url ?? null;
-        let entry = state.providers[provider];
-        if (!entry || current !== entry.url) {
-          const previous = sessionProviders.get(provider);
-          entry = { originalUrl: current,
-            restoreValue: userLayer?.config?.model_providers?.[provider]?.model_catalog_url ?? null,
-            route: previous?.originalUrl === current ? previous.route : `/models/${randomUUID()}` };
-          entry.url = `http://127.0.0.1:${state.port}${entry.route}`;
-          state.providers[provider] = entry;
-          sessionProviders.set(provider, entry);
-          // Retain restoration information before changing the user's config.
-          await save();
-        }
-        if (current !== entry.url) edits.push({ keyPath: `model_providers.${JSON.stringify(provider)}.model_catalog_url`,
-          value: entry.url, mergeStrategy: "replace" });
-      }
+      // 只有记录与当前用户层完全相符才恢复，用户后来手动修改的值始终保留。
       if (edits.length) {
+        if (!userLayer?.name.file || !userLayer.version) throw new Error("无法定位 Codex 用户配置");
         const result = await client.request("config/batchWrite", {
-          edits, filePath: userLayer?.name.file ?? null,
-          expectedVersion: userLayer?.version ?? null, reloadUserConfig: true,
+          edits, filePath: userLayer.name.file, expectedVersion: userLayer.version, reloadUserConfig: true,
         });
-        if (result.status !== "ok") throw new Error("Ultrafast catalog config is overridden by another layer");
-        report("Panel Ultrafast catalog updated; restart Codex to apply core model capabilities.");
+        if (result.status !== "ok") throw new Error("旧版模型目录恢复失败");
+        report("Panel 已恢复旧版接管的模型目录，后续仅使用会话配置。");
       }
-      for (const name of Object.keys(state.providers)) {
-        if (!active || name !== provider) delete state.providers[name];
-      }
-      if (!officialActive) delete state.official;
-      await save();
+      await rm(stateFile, { force: true });
     } finally { await client.close(); }
   };
-  return {
-    sync() {
-      const pending = queue.then(sync);
-      queue = pending.catch(() => {});
-      return pending;
-    },
-    async close() {
-      await queue;
-      if (server) {
-        const closing = server;
-        server = null;
-        closing.closeAllConnections();
-        await new Promise(resolve => closing.close(resolve));
-      }
-    },
+  const prepare = async ({ cwd: workspace, modelProvider } = {}) => {
+    if (!preferencesFile || (await readJson(preferencesFile, {})).customProviderUltrafast !== true) return null;
+    if (typeof workspace !== "string" || !path.isAbsolute(workspace)) throw new Error("模型目录需要绝对工作目录");
+    workspace = await realpath(workspace);
+    await sync();
+    const client = createClient(workspace);
+    let config;
+    try { ({ config } = await client.request("config/read", { cwd: workspace, includeLayers: true })); }
+    finally { await client.close(); }
+    const provider = modelProvider ?? config.model_provider ?? "openai";
+    if (typeof provider !== "string" || !provider.trim()) throw new Error("模型提供商无效");
+    if (provider !== "openai" && !config.model_providers?.[provider]) throw new Error("当前模型提供商未配置");
+    let source;
+    if (config.model_catalog_json) source = await readJson(config.model_catalog_json, null);
+    else {
+      // 由 Codex 读取该项目及提供商对应的目录，不额外读取或转移凭据。
+      const args = ["debug", "models", "-c", `model_provider=${JSON.stringify(provider)}`];
+      const command = executableCommand(executable, args);
+      const { stdout } = await promisify(execFile)(command.executable, command.args, {
+        cwd: workspace, env: withoutPanelLauncherEnvironment(processEnv),
+        timeout: 30_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true,
+      });
+      source = JSON.parse(stdout);
+    }
+    const catalog = withUltrafastCatalog(source);
+    const scope = createHash("sha256").update(JSON.stringify([workspace, provider])).digest("hex");
+    const directory = path.join(dataDirectory, "ultrafast-session-catalogs");
+    await mkdir(directory, { recursive: true });
+    const file = path.join(directory, `${scope}.json`), temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(catalog), { mode: 0o600 });
+      await rename(temporary, file);
+    } finally { await rm(temporary, { force: true }); }
+    return realpath(file);
   };
+  const enqueue = operation => {
+    const pending = queue.then(operation);
+    queue = pending.catch(() => {});
+    return pending;
+  };
+  return { sync: () => enqueue(sync), prepare: scope => enqueue(() => prepare(scope)), async close() { await queue; } };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

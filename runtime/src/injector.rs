@@ -1388,7 +1388,7 @@ async fn launch_codex(
 
 pub async fn run(args: &[String]) -> Result<(), ApiError> {
     let mut options = Options::parse(args)?;
-    let environment = Environment::read()?;
+    let mut environment = Environment::read()?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()?;
@@ -1511,6 +1511,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         }
     }
     let cli = processes::cli_executable(&options, &environment).await.ok();
+    environment.codex_executable = cli.clone();
     let policies = match &cli {
         Some(cli) => {
             crate::automation::PolicyManager::new_with_codex(
@@ -1546,7 +1547,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         .and_then(|path| std::fs::metadata(path).ok())
         .and_then(|metadata| metadata.modified().ok());
     if let Some(catalog) = &catalog {
-        // Codex 在启动时读取模型目录；完成同步后再启动，避免首个进程加载旧能力。
+        // 仅恢复旧版占用的配置；会话目录在原生创建或恢复线程时按实际工作区生成。
         if let Err(error) = catalog.sync().await {
             eprintln!("Panel Ultrafast catalog not ready: {error}; Codex will use the current configuration");
         }

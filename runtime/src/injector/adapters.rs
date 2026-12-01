@@ -789,7 +789,7 @@ const IMPLEMENTED_FEATURES: [&str; 10] = [
 fn candidate(feature: &str, source: &str) -> bool {
     match feature {
         "quota" => source.contains("data-codex-composer-root"),
-        "ultrafast" => source.contains("serviceTierSettings") || source.contains("serviceTier.ultrafast.description"),
+        "ultrafast" => source.contains("serviceTierSettings") || source.contains("serviceTier.ultrafast.description") || source.contains("mcp_request_enqueued"),
         "dot" => source.contains("isCapable"),
         "tabs" => ["paneItems", "dataAttributes", "navigationState"]
             .iter()
@@ -1118,6 +1118,10 @@ pub fn browser_source(
         ));
     }
     source.push_str(&format!(
+        "({})(globalThis.__codexPanelProviderUltrafastV1__);",
+        include_str!("assets/ultrafast_runtime.js")
+    ));
+    source.push_str(&format!(
         "(globalThis.__codexPanelSettingsPresentationV1__??=({})({})).setMode({});",
         include_str!("assets/settings_runtime.js"),
         preferences
@@ -1164,6 +1168,7 @@ fn plan_revision(plan: &Value) -> String {
         "entry-bootstrap-v1",
         include_str!("assets/rspack_runtime.js"),
         include_str!("assets/preference_runtime.js"),
+        include_str!("assets/ultrafast_runtime.js"),
         include_str!("assets/settings_runtime.js"),
     ];
     for (feature, source) in [

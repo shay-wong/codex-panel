@@ -1,5 +1,7 @@
 # Fork 维护说明
 
+Fast / Ultrafast 会话目录隔离（2026-12-01，等待上游吸收）：开关不再写入全局 `model_catalog_json` 或 `model_catalog_url`，也不再启动模型目录代理。通过原生公共请求入口，在本地 `thread/start`、`thread/resume` 发送前按实际 cwd 和 provider 读取目录、生成独立副本，仅向本次请求追加目录配置；显式请求目录优先。每次读取源以保留项目目录和最新上下文设置。旧版状态只用于精确匹配的一次恢复，用户后来改过的字段保持原样。Rust 与旧 Node 入口使用同一浏览器策略；代码为 `models_adapter.rs`、`injector/features.rs`、`ultrafast_runtime.js` 和对应 Node 适配。验证覆盖目录与配置字节不变、项目/provider 隔离、旧记录精确恢复、异步请求及直接 RPC；当前 App 真实模块的 Rust 改写/解析通过，隔离真实 CLI 已确认临时配置会发送所选档位。已有加载中的会话需重启 Codex，服务端实际档位支持不在本修复承诺内。上游支持不改目录的同等核心能力后移除。
+
 Rust 会话菜单初始化顺序修复（2026-11-27，等待上游吸收）：完整适配计划直接随改写后的原生入口初始化，保证先于 factory 注册执行，不再只依赖新文档脚本。`entryWrapped` 区分已准备计划与真正接管入口；同版本重连发现入口未接管时仍刷新一次。菜单等待 15 秒仍未执行会明确失败，后续侧栏真正执行时恢复就绪；启动器从周期状态与主动查询同步菜单，避免首次通知遗漏后继续等待。代码在 `runtime/src/injector/{source_ast.rs,adapters.rs}`、`runtime/src/injector.rs` 及运行时资产；验证覆盖无预注入的初始/延迟模块执行、同版本有效重连与失效重连恢复。用户说明见中英文 README、中文 `CHANGELOG.md` 和会话标签能力索引。上游提供同等初始化与状态确认后可移除此差异。
 
 更新状态与连接通知隔离（2026-11-27，等待上游吸收）：`runtime/src/injector.rs` 的周期 `managedStatus` 仅携带连接信息，`src-tauri/src/main.rs` 的 `apply_renderer_status` 由调用方区分连接通知和完整控制查询；已连接的通知不清空 `codexUpdate*`，完整查询继续更新结果，真实断连仍清理，受控适配重载沿用早退。不增加更新请求，也不改变缓存或检查频率。`renderer_readiness_downgrades_without_losing_a_pending_open` 覆盖完整查询后连续连接通知保留结果、页面可见性更新及真实断连；隔离复放修前失败、修后通过。来源用 `git log -S'include_updates' -- src-tauri/src/main.rs` 定位；合并时保留事件职责边界，上游具备等价隔离及验证后移除。用户说明同步中英文 README、`docs/fork-capabilities.md#codex-updates-through-panel` 与中文 `CHANGELOG.md` 未发布；已安装 App 的现场效果单独验收。

@@ -1,3 +1,5 @@
+import path from "node:path";
+
 const HOST_REQUEST_ERROR = "Panel 与 Codex 宿主协议不匹配，请重启 Codex Panel 后重试";
 const AUTOMATION_SCHEMA_DIAGNOSTIC = "AUTOMATION_SCHEMA_MISMATCH";
 const HOST_REQUEST_MAX_LENGTH = 4_194_304;
@@ -39,6 +41,14 @@ function parseHostRequest(payload, parseAutomationRequest) {
   if (!id) return { id: null, request: null, error: HOST_REQUEST_ERROR };
   if (request.action === "ensure") return { id, request, error: null };
   if (request.action === "read-current-user") return { id, request, error: null };
+  if (request.action === "prepare-ultrafast-catalog" && typeof request.cwd === "string"
+    && request.cwd.length <= 4096 && !request.cwd.includes("\0") && path.isAbsolute(request.cwd)
+    && (request.modelProvider === undefined || typeof request.modelProvider === "string"
+      && request.modelProvider.length > 0 && request.modelProvider.length <= 256
+      && !/[\u0000-\u001f\u007f]/.test(request.modelProvider))) {
+    return { id, request: { id, action: request.action, cwd: request.cwd,
+      ...(request.modelProvider === undefined ? {} : { modelProvider: request.modelProvider }) }, error: null };
+  }
   if (request.action === "read-thread-usage" && typeof request.threadId === "string"
     && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(request.threadId)) {
     return { id, request: { id, action: request.action, threadId: request.threadId }, error: null };
@@ -355,6 +365,8 @@ export async function handleHostBindingPayload(params, handlers) {
       result = await handlers.ensure();
     } else if (parsed.request.action === "read-thread-usage") {
       result = await handlers.readThreadUsage(parsed.request);
+    } else if (parsed.request.action === "prepare-ultrafast-catalog") {
+      result = await handlers.prepareUltrafastCatalog(parsed.request);
     } else if (parsed.request.action === "read-current-user") {
       result = await handlers.readCurrentUser();
     } else if (parsed.request.action === "load-frame") {

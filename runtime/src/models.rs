@@ -545,10 +545,18 @@ async fn exec(executable: &Path, args: &[String], cwd: &Path) -> Result<Vec<u8>,
     Ok(output.stdout)
 }
 
-pub(crate) async fn native_catalog(executable: &Path, cwd: &Path) -> Result<Value, ApiError> {
+pub(crate) async fn native_catalog(
+    executable: &Path,
+    cwd: &Path,
+    provider: Option<&str>,
+) -> Result<Value, ApiError> {
     // 由所选 Codex 自行选择订阅或 API Key 的目录，Panel 不读取或切换其认证。
-    let catalog: Value =
-        serde_json::from_slice(&exec(executable, &["debug".into(), "models".into()], cwd).await?)?;
+    let mut args = Vec::new();
+    if let Some(provider) = provider {
+        args.extend(["-c".into(), format!("model_provider={}", json!(provider))]);
+    }
+    args.extend(["debug".into(), "models".into()]);
+    let catalog: Value = serde_json::from_slice(&exec(executable, &args, cwd).await?)?;
     if !catalog["models"].is_array() {
         return Err(invalid("Codex 模型目录格式无效"));
     }
