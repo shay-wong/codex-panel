@@ -1,5 +1,7 @@
 # Fork 维护说明
 
+自定义服务推荐档位（等待上游吸收）。本地会话使用非 OpenAI provider 时，原生模型选择器读取已登录账号的推荐档位，并按推理强度合并 Panel 保存的自定义项。未覆盖的强度继承当前服务支持的账号推荐，清空后完全跟随账号。入口为启动器“偏好设置 → 模型与高级 → 配置上下文 → 推荐档位”。设置由现有模型配置命令保存在 `model-context.json` 的 `recommendedModelTiers`。Rust 注入器在 Codex 页面初始化时读取该字段，原生目录负责过滤可用模型与强度。针对 Codex 26.1120.50957 的隔离验证执行了安装包中的选择器模块，覆盖账号推荐以及自定义一档、两档。代码见 `launcher/src/ModelContextSettings.tsx`、`runtime/src/models.rs` 和 `runtime/src/injector/recommendations.rs`。用户说明见中英文 README、`docs/fork-capabilities.md#per-model-context-windows` 及中文变更日志。可用 `git log -S'recommendedModelTiers' -- runtime/src/models.rs` 定位引入提交。上游支持自定义 provider 的账号推荐与档位编辑后可移除此适配。
+
 Fast / Ultrafast 会话目录隔离（2026-12-01，等待上游吸收）：开关不再写入全局 `model_catalog_json` 或 `model_catalog_url`，也不再启动模型目录代理。通过原生公共请求入口，在本地 `thread/start`、`thread/resume` 发送前按实际 cwd 和 provider 读取目录、生成独立副本，仅向本次请求追加目录配置；显式请求目录优先。每次读取源以保留项目目录和最新上下文设置。旧版状态只用于精确匹配的一次恢复，用户后来改过的字段保持原样。Rust 与旧 Node 入口使用同一浏览器策略；代码为 `models_adapter.rs`、`injector/features.rs`、`ultrafast_runtime.js` 和对应 Node 适配。验证覆盖目录与配置字节不变、项目/provider 隔离、旧记录精确恢复、异步请求及直接 RPC；当前 App 真实模块的 Rust 改写/解析通过，隔离真实 CLI 已确认临时配置会发送所选档位。已有加载中的会话需重启 Codex，服务端实际档位支持不在本修复承诺内。上游支持不改目录的同等核心能力后移除。
 
 原生适配启动时机（2026-11-29，等待上游吸收）。Panel 启动 Codex 时按安装包内容与模块依赖查询已合成的 Rspack 补丁。启动拦截仅在匹配的主框架加载入口脚本时替换响应。首轮无缓存或错过入口时，连接和原生服务先可用，界面补丁等待当前窗口的后续页面加载。会话菜单保留手动重试入口。页面已应用相同版本时重连复用。

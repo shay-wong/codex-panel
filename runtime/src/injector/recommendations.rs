@@ -1,0 +1,348 @@
+use super::{
+    features::Context,
+    source_ast::{edits, unique, Ast, Edit, Id},
+};
+use crate::ApiError;
+
+const TIERS: &str = "globalThis.__codexPanelRecommendedModelTiers__";
+const CUSTOM: &str = "panelCustomProviderTiers";
+
+fn provider_source(source: &str) -> bool {
+    source.contains("model_provider")
+        && source.contains("hasChatGptToken")
+        && source.contains("presets")
+}
+
+fn picker_source(source: &str) -> bool {
+    source.contains("onSelectDefault")
+        && source.contains("sliderModelsConfig")
+        && source.contains("authMethod")
+}
+
+fn selection_source(source: &str) -> bool {
+    source.contains("sliderModelsConfig")
+        && source.contains("removeXHigh")
+        && source.contains("reasoning_effort")
+}
+
+pub(super) fn candidate(source: &str) -> bool {
+    provider_source(source) || picker_source(source) || selection_source(source)
+}
+
+fn contract() -> ApiError {
+    ApiError::new(
+        422,
+        "NATIVE_CONTRACT",
+        "Native recommended model tiers contract is unavailable",
+    )
+}
+
+fn replace(ast: &Ast, node: Id, text: String) -> Edit {
+    Edit {
+        start: ast.start(node),
+        end: ast.end(node),
+        text,
+    }
+}
+
+fn comparison(ast: &Ast, node: Id, literal: &str) -> Option<Id> {
+    if ast.kind(node) != "BinaryExpression" || ast.field(node, "operator") != "!==" {
+        return None;
+    }
+    let left = ast.child(node, "left")?;
+    let right = ast.child(node, "right")?;
+    if ast.field(left, "value") == literal {
+        Some(right)
+    } else if ast.field(right, "value") == literal {
+        Some(left)
+    } else {
+        None
+    }
+}
+
+fn member(ast: &Ast, node: Id, name: &str) -> bool {
+    ast.kind(ast.unwrap(node)) == "MemberExpression"
+        && ast.name(ast.unwrap(node)).as_deref() == Some(name)
+}
+
+fn provider_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
+    let check = unique(
+        ast.all(ast.root, |node| comparison(ast, node, "openai").is_some()),
+        "Native model provider check is ambiguous",
+    )?;
+    let provider = comparison(ast, check, "openai").unwrap();
+    let config_property = unique(
+        ast.all(provider, |node| member(ast, node, "model_provider")),
+        "Native recommendation config is ambiguous",
+    )?;
+    let config = ast.child(config_property, "object").ok_or_else(contract)?;
+    let choice = ast
+        .enclosing(check, |node| ast.kind(node) == "ConditionalExpression")
+        .ok_or_else(contract)?;
+    let read_account = ast
+        .child(choice, "alternate")
+        .filter(|node| ast.kind(*node) == "CallExpression")
+        .ok_or_else(contract)?;
+    let get = ast.child(read_account, "callee").ok_or_else(contract)?;
+    let function = ast
+        .enclosing(choice, |node| ast.is_function(node))
+        .ok_or_else(contract)?;
+    let scope = ast
+        .array(function, "params")
+        .first()
+        .copied()
+        .filter(|node| ast.kind(*node) == "ObjectPattern")
+        .ok_or_else(contract)?;
+    let host = ast.property_value(scope, "hostId").ok_or_else(contract)?;
+    let test = ast.child(choice, "test").ok_or_else(contract)?;
+    let reserve = unique(
+        ast.all(test, |node| {
+            let args = ast.array(node, "arguments");
+            ast.kind(node) == "CallExpression"
+                && args.len() == 2
+                && ast.same_binding(args[1], host)
+                && ast
+                    .child(node, "callee")
+                    .is_some_and(|callee| ast.same_binding(callee, get))
+        }),
+        "Native reserve model check is ambiguous",
+    )?;
+    let statement = ast
+        .parent(choice)
+        .filter(|node| ast.kind(*node) == "ReturnStatement")
+        .ok_or_else(contract)?;
+    let custom = format!(
+        r#"if({config}!=null&&({provider})!=="openai"){{
+            if({reserve})return null;
+            const account={account};
+            const tiers={TIERS};
+            if(tiers?.length)return{{...account,presets:[tiers,...(account?.presets??[])],panelOverrideGroup:tiers,{CUSTOM}:true}};
+            return account?{{...account,{CUSTOM}:true}}:null;
+        }}"#,
+        config = ast.text(config),
+        provider = ast.text(provider),
+        reserve = ast.text(reserve),
+        account = ast.text(read_account),
+    );
+    Ok(vec![
+        Edit {
+            start: ast.start(scope) + 1,
+            end: ast.start(scope) + 1,
+            text: "panelHostWithoutChatGpt,".into(),
+        },
+        Edit {
+            start: ast.start(statement),
+            end: ast.start(statement),
+            text: format!("{custom}if(panelHostWithoutChatGpt)return null;"),
+        },
+    ])
+}
+
+fn picker_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
+    let local_gate = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "ConditionalExpression"
+                && ast.child(node, "consequent").is_some_and(|value| {
+                    ast.kind(value) == "Literal" && ast.field(value, "value").is_null()
+                })
+                && ast.child(node, "test").is_some_and(|test| {
+                    !ast.all(test, |node| comparison(ast, node, "chatgpt").is_some())
+                        .is_empty()
+                        && !ast.all(test, |node| member(ast, node, "isAeon")).is_empty()
+                })
+        }),
+        "Native local model picker signal is ambiguous",
+    )?;
+    let test = ast.child(local_gate, "test").ok_or_else(contract)?;
+    let auth = unique(
+        ast.all(test, |node| comparison(ast, node, "chatgpt").is_some()),
+        "Native local picker auth method is ambiguous",
+    )?;
+    let args = ast
+        .parent(local_gate)
+        .filter(|node| ast.kind(*node) == "CallExpression")
+        .map(|call| ast.array(call, "arguments"))
+        .ok_or_else(contract)?;
+    if args.len() != 2 || args[0] != local_gate {
+        return Err(contract());
+    }
+    // Pass the original host-auth decision to the provider signal so OpenAI keeps the same behavior.
+    let scope = args[1];
+    Ok(vec![
+        replace(ast, auth, "false".into()),
+        replace(
+            ast,
+            scope,
+            format!(
+                "({auth}?{{...{scope},panelHostWithoutChatGpt:true}}:{scope})",
+                auth = ast.text(auth),
+                scope = ast.text(scope)
+            ),
+        ),
+    ])
+}
+
+fn selection_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
+    let presets = unique(
+        ast.all(ast.root, |node| {
+            member(ast, node, "presets")
+                && ast.parent(node).is_some_and(|parent| {
+                    ast.kind(parent) == "ForOfStatement" && ast.child(parent, "right") == Some(node)
+                })
+        }),
+        "Native recommended preset list is ambiguous",
+    )?;
+    let loop_node = ast.parent(presets).ok_or_else(contract)?;
+    let config = ast.child(presets, "object").ok_or_else(contract)?;
+    let threshold = unique(
+        ast.all(loop_node, |node| {
+            ast.kind(node) == "BinaryExpression"
+                && ast.field(node, "operator") == ">="
+                && ast
+                    .child(node, "left")
+                    .is_some_and(|value| member(ast, value, "length"))
+                && ast
+                    .child(node, "right")
+                    .is_some_and(|value| ast.field(value, "value").as_i64() == Some(3))
+        }),
+        "Native recommended preset size check is ambiguous",
+    )?;
+    let minimum = ast.child(threshold, "right").ok_or_else(contract)?;
+    let result = ast
+        .parent(threshold)
+        .filter(|node| ast.kind(*node) == "IfStatement")
+        .and_then(|node| ast.child(node, "consequent"))
+        .filter(|node| ast.kind(*node) == "ReturnStatement")
+        .ok_or_else(contract)?;
+    let selected = ast.child(result, "argument").ok_or_else(contract)?;
+    let group = ast
+        .child(loop_node, "left")
+        .and_then(|node| ast.array(node, "declarations").first().copied())
+        .and_then(|node| ast.child(node, "id"))
+        .filter(|node| ast.kind(*node) == "Identifier")
+        .ok_or_else(contract)?;
+    // Let the native loop resolve each preset against the provider catalog before merging.
+    Ok(vec![
+        Edit {
+            start: ast.start(loop_node),
+            end: ast.start(loop_node),
+            text: format!(
+                "const panelMinimumPresetSize={config}.{CUSTOM}?1:3,panelOverrideGroup={config}.panelOverrideGroup;let panelOverrides=[];",
+                config = ast.text(config),
+            ),
+        },
+        replace(ast, minimum, "panelMinimumPresetSize".into()),
+        replace(ast, result, format!(r#"{{
+            if({group}===panelOverrideGroup){{panelOverrides={selected};continue;}}
+            if(!panelOverrides.length)return {selected};
+            const covered=new Set(panelOverrides.map(tier=>tier.reasoningEffort));
+            const combined=panelOverrides.slice();
+            {selected}.forEach((tier,index)=>{{
+                if(!covered.has(tier.reasoningEffort))combined.splice(index,0,tier);
+            }});
+            return combined.map((tier,powerSettingIndex)=>({{...tier,powerSettingIndex}}));
+        }}"#, group=ast.text(group), selected=ast.text(selected))),
+        Edit {
+            start: ast.end(loop_node),
+            end: ast.end(loop_node),
+            text: "if(panelOverrides.length)return panelOverrides;".into(),
+        },
+    ])
+}
+
+pub(super) fn rewrite(
+    source: &str,
+    module: &str,
+    context: &Context,
+) -> Result<Option<String>, ApiError> {
+    if !candidate(source)
+        || source.contains("panelHostWithoutChatGpt")
+        || source.contains("panelMinimumPresetSize")
+    {
+        return Ok(None);
+    }
+    let ast = context.ast(module)?;
+    let changes = if provider_source(source) {
+        provider_edits(&ast)?
+    } else if picker_source(source) {
+        picker_edits(&ast)?
+    } else {
+        selection_edits(&ast)?
+    };
+    edits(source, changes).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_picker_reads_configured_or_account_tiers() {
+        let provider = r#"function({hostId,conversationId},{get}) {
+            if (hostId !== 'local') return null;
+            let config=get('config');
+            return !config || (get('thread',conversationId) ?? config.model_provider ?? 'openai') !== 'openai'
+                || hasCatalog(config) || get('reserve',hostId) ? null : get('account');
+        }"#;
+        let picker = r#"function(state,scope) {
+            const presets=read(state.cloud || state.authMethod !== 'chatgpt' || state.isAeon ? null : signal,scope);
+            return presets;
+        }"#;
+        let selector = r#"function(config) {
+            if(config){for(const group of config.presets){const available=group.filter(tier=>tier.model!=='missing').map((tier,powerSettingIndex)=>({...tier,reasoningEffort:tier.reasoning_effort,powerSettingIndex}));if(available.length>=3)return available}}
+            return ['native fallback'];
+        }"#;
+        let changed = [
+            (
+                provider,
+                provider_edits as fn(&Ast) -> Result<Vec<Edit>, ApiError>,
+            ),
+            (picker, picker_edits),
+            (selector, selection_edits),
+        ]
+        .map(|(source, rewrite)| {
+            let ast = Ast::parse(source, true).unwrap();
+            edits(source, rewrite(&ast).unwrap()).unwrap()
+        });
+        let script = format!(
+            r#"
+            const assert=require('node:assert/strict');
+            const signal={{}}, tier=(model,reasoning_effort)=>({{model,reasoning_effort}});
+            const custom=[tier('customLow','low')], account={{presets:[
+                [tier('missing','medium')],
+                [tier('accountLow','low'),tier('accountMedium','medium'),tier('accountHigh','high')]
+            ]}}; let state;
+            const provider=({provider}), picker=({picker}), choose=({selector});
+            const hasCatalog=config=>config.catalog;
+            const read=(atom,scope)=>atom===null?null:provider(scope,{{get:key=>state[key]}});
+            const pick=(overrides={{}})=>{{
+                state={{config:{{model_provider:'custom',catalog:true}},account,authMethod:'apikey',...overrides}};
+                return choose(picker(state,{{hostId:'local'}})).map(tier=>tier.model??tier);
+            }};
+            globalThis.__codexPanelRecommendedModelTiers__=custom;
+            assert.deepEqual(pick(),['customLow','accountMedium','accountHigh']);
+            globalThis.__codexPanelRecommendedModelTiers__=[...custom,tier('customHigh','high')];
+            assert.deepEqual(pick(),['customLow','accountMedium','customHigh']);
+            assert.deepEqual(pick({{account:null}}),['customLow','customHigh']);
+            assert.deepEqual(pick({{thread:'openai'}}),['native fallback']);
+            globalThis.__codexPanelRecommendedModelTiers__=[];
+            assert.deepEqual(pick(),['accountLow','accountMedium','accountHigh']);
+            assert.deepEqual(pick({{reserve:true}}),['native fallback']);
+            assert.deepEqual(pick({{account:null}}),['native fallback']);
+            assert.deepEqual(choose({{presets:[custom]}}),['native fallback']);
+        "#,
+            provider = changed[0],
+            picker = changed[1],
+            selector = changed[2]
+        );
+        let result = std::process::Command::new("node")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

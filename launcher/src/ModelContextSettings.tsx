@@ -4,6 +4,7 @@ import { Badge, Box, Button, Checkbox, Dialog, Flex, Select, Tabs, Text, TextFie
 type ModelContextSettings = {
   models: Array<{ slug: string; displayName: string; contextWindow: number | null; autoCompactTokenLimit: number | null; multiAgentReasoningEffort: string | null; reasoningEfforts: string[] }>;
   selectedModels: string[];
+  recommendedModelTiers: Array<{ model: string; reasoning_effort: string }>;
   contextWindows: Record<string, number>;
   autoCompactTokenLimits: Record<string, number | string>;
   multiAgentReasoningEfforts: Record<string, string>;
@@ -46,6 +47,7 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
 }) {
   const [settings, setSettings] = useState<ModelContextSettings | null>(null);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [recommendedModelTiers, setRecommendedModelTiers] = useState<ModelContextSettings["recommendedModelTiers"]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [compactValues, setCompactValues] = useState<Record<string, string>>({});
   const [percentageModes, setPercentageModes] = useState<Record<string, boolean>>({});
@@ -70,6 +72,7 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
       if (cancelled) return;
       setSettings({ ...result, agents: result.agents ?? [] });
       setSelectedModels(result.selectedModels);
+      setRecommendedModelTiers(result.recommendedModelTiers ?? []);
       setCompactValues(Object.fromEntries(Object.entries(result.autoCompactTokenLimits).map(([slug, size]) => [slug, String(size).replace(/%$/, "")])));
       setPercentageModes(Object.fromEntries(Object.entries(result.autoCompactTokenLimits).map(([slug, size]) => [slug, typeof size === "string"])));
       setValues(Object.fromEntries(Object.entries(result.contextWindows).map(([slug, size]) => [slug, String(size)])));
@@ -85,6 +88,19 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!selectedModelOptions.length) { setError("至少选择一个模型"); return; }
+    for (const [index, tier] of recommendedModelTiers.entries()) {
+      const model = selectedModelOptions.find(option => option.slug === tier.model);
+      if (!model?.reasoningEfforts.includes(tier.reasoning_effort)) {
+        setTab("tiers");
+        setError(`档位 ${index + 1} 的模型或推理强度不可用，请重新选择或移除。`);
+        return;
+      }
+      if (recommendedModelTiers.slice(0, index).some(other => other.model === tier.model && other.reasoning_effort === tier.reasoning_effort)) {
+        setTab("tiers");
+        setError(`档位 ${index + 1} 与前面的档位重复，请修改或移除。`);
+        return;
+      }
+    }
     setSaving(true);
     setError("");
     try {
@@ -97,7 +113,7 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
       await window.__TAURI__.core.invoke("set_model_context_windows", {
         contextWindows, autoCompactTokenLimits, multiAgentReasoningEfforts: reasoningEfforts,
         defaultSubagentModel: subagentModel, defaultSubagentReasoningEffort: subagentReasoningEffort,
-        agentModels, agentReasoningEfforts, selectedModels,
+        agentModels, agentReasoningEfforts, selectedModels, recommendedModelTiers,
       });
       onSaved();
       onOpenChange(false);
@@ -138,18 +154,29 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
 
   const selectedModelOptions = settings?.models.filter(model => selectedModels.includes(model.slug)) ?? [];
   const defaultReasoningOptions = reasoningOptionsFor(selectedModelOptions, subagentModel);
+  const tierModels = selectedModelOptions.filter(model => model.reasoningEfforts.length);
+  const nextTier = tierModels.flatMap(model => model.reasoningEfforts.map(reasoning_effort => ({ model: model.slug, reasoning_effort })))
+    .find(tier => !recommendedModelTiers.some(other => other.model === tier.model && other.reasoning_effort === tier.reasoning_effort));
+
+  function moveTier(from: number, to: number) {
+    const next = [...recommendedModelTiers];
+    [next[from], next[to]] = [next[to], next[from]];
+    setRecommendedModelTiers(next);
+  }
 
   return <Dialog.Root open={open} onOpenChange={value => { if (!saving) onOpenChange(value); }}>
     <Dialog.Content className="model-context-dialog" maxWidth="720px" size="2" style={{ display: "flex", flexDirection: "column", height: "min(680px, calc(100dvh - 24px))", overflow: "hidden" }}>
       <Dialog.Title mb="1">模型上下文与子代理</Dialog.Title>
       <Dialog.Description size="1" color="gray">
-        留空或选默认恢复。Sol 原生旧目录默认修正为 500000，保存后重启 Codex 生效。
+        {tab === "tiers" ? "保存后重启 Codex，在输入框的模型菜单选择“默认”。"
+          : "留空或选默认恢复。Sol 原生旧目录默认修正为 500000，保存后重启 Codex 生效。"}
       </Dialog.Description>
       <form onSubmit={save} style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}>
         <Tabs.Root value={tab} onValueChange={setTab} style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: 1 }}>
           <Flex align="center" justify="between" gap="3" mt="2" style={{ flexShrink: 0 }}>
             <Tabs.List>
               <Tabs.Trigger value="models">模型配置</Tabs.Trigger>
+              <Tabs.Trigger value="tiers">推荐档位</Tabs.Trigger>
               <Tabs.Trigger value="agents">子代理</Tabs.Trigger>
             </Tabs.List>
             <Button type="button" size="1" variant="soft" disabled={!settings || saving}
@@ -272,6 +299,44 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
               </Box>}
             </Box>
           </Tabs.Content>
+          <Tabs.Content value="tiers" style={{ display: tab === "tiers" ? "flex" : "none", flexDirection: "column", minHeight: 0, flex: 1 }}>
+            <Text as="p" mt="3" mb="2" size="2" color="gray">只需添加想更改的推理强度。其余档位使用已登录账号推荐且当前模型服务支持的模型。</Text>
+            {settings && <Box style={{ minHeight: 0, overflowY: "auto" }}>
+              {recommendedModelTiers.map((tier, index) => {
+                const model = tierModels.find(option => option.slug === tier.model);
+                const label = `档位 ${index + 1}`;
+                const updateTier = (model: string, reasoning_effort: string) =>
+                  setRecommendedModelTiers(current => current.map((other, slot) => slot === index ? { model, reasoning_effort } : other));
+                return <Flex key={index} align="center" gap="2" py="1">
+                  <Select.Root value={tier.model} disabled={saving} onValueChange={slug => {
+                    const efforts = reasoningOptionsFor(tierModels, slug);
+                    updateTier(slug, efforts.includes(tier.reasoning_effort) ? tier.reasoning_effort : efforts[0]);
+                  }}>
+                    <Select.Trigger aria-label={`${label} 模型`} style={{ flex: 1, minWidth: 0 }} />
+                    <Select.Content position="popper">
+                      {!model && <Select.Item value={tier.model} disabled>{tier.model}（不可用）</Select.Item>}
+                      {tierModels.map(option => <Select.Item value={option.slug} key={option.slug}>{option.displayName}</Select.Item>)}
+                    </Select.Content>
+                  </Select.Root>
+                  <Select.Root value={tier.reasoning_effort} disabled={saving || !model} onValueChange={effort => updateTier(tier.model, effort)}>
+                    <Select.Trigger aria-label={`${label} 推理强度`} style={{ width: 116 }} />
+                    <Select.Content position="popper">
+                      {!model?.reasoningEfforts.includes(tier.reasoning_effort) && <Select.Item value={tier.reasoning_effort} disabled>{tier.reasoning_effort}（不可用）</Select.Item>}
+                      {model?.reasoningEfforts.map(effort => <Select.Item key={effort} value={effort}>{effort}</Select.Item>)}
+                    </Select.Content>
+                  </Select.Root>
+                  <Button type="button" size="1" variant="soft" aria-label={`上移${label}`} title="上移" disabled={saving || index === 0} onClick={() => moveTier(index, index - 1)}>↑</Button>
+                  <Button type="button" size="1" variant="soft" aria-label={`下移${label}`} title="下移" disabled={saving || index === recommendedModelTiers.length - 1} onClick={() => moveTier(index, index + 1)}>↓</Button>
+                  <Button type="button" size="1" variant="soft" aria-label={`移除${label}`} disabled={saving}
+                    onClick={() => setRecommendedModelTiers(current => current.filter((_, slot) => slot !== index))}>移除</Button>
+                </Flex>;
+              })}
+              <Box mt="2" mb="1">
+                <Button type="button" size="1" variant="soft" disabled={saving || !nextTier}
+                  onClick={() => { if (nextTier) setRecommendedModelTiers(current => [...current, nextTier]); }}>添加档位</Button>
+              </Box>
+            </Box>}
+          </Tabs.Content>
           <Tabs.Content value="agents" style={{ display: tab === "agents" ? "flex" : "none", flexDirection: "column", minHeight: 0, flex: 1 }}>
             {!settings && !error && <Text as="p" size="2" role="status" mt="4">正在读取子代理配置…</Text>}
             {settings && <>
@@ -359,11 +424,14 @@ export function ModelContextSettings({ open, onOpenChange, onSaved }: {
         {refreshMessage && <Text as="p" size="2" color="green" role="status" mt="3">{refreshMessage}</Text>}
         {error && <Text as="p" size="2" color="red" role="alert" mt="3">{error}</Text>}
         <Flex justify="between" gap="3" mt="2" style={{ flexShrink: 0 }}>
-          <Button type="button" variant="ghost" disabled={!settings || saving} onClick={() => {
+          {tab === "tiers" ? <Button type="button" variant="ghost" disabled={!recommendedModelTiers.length || saving}
+            onClick={() => setRecommendedModelTiers([])}>恢复账号推荐</Button>
+            : <Button type="button" variant="ghost" disabled={!settings || saving} onClick={() => {
             setValues({}); setCompactValues({}); setPercentageModes({}); setReasoningEfforts({}); setSubagentModel(""); setSubagentReasoningEffort("");
+            setRecommendedModelTiers([]);
             setAgentModels(Object.fromEntries((settings?.agents ?? []).map(agent => [agent.name, ""])));
             setAgentReasoningEfforts(Object.fromEntries((settings?.agents ?? []).map(agent => [agent.name, ""])));
-          }}>全部使用默认值</Button>
+          }}>全部使用默认值</Button>}
           <Flex gap="3">
             <Dialog.Close><Button type="button" variant="soft" disabled={saving}>取消</Button></Dialog.Close>
             <Button type="submit" disabled={!settings || !selectedModelOptions.length || saving} loading={saving}>保存</Button>

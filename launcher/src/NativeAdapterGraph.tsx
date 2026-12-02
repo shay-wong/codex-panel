@@ -17,7 +17,7 @@ const featureLabels: Record<string, string> = {
   quota: "API 发送限制", ultrafast: "Ultrafast", dot: "Dot 入口", tabs: "会话菜单",
   queue: "排队消息", pets: "宠物", projectlessChat: "无项目聊天",
   repositoryBranchPrefix: "仓库分支前缀", nativeUpdate: "Codex 更新", nativeServices: "原生服务",
-  settingsPresentation: "设置界面",
+  settingsPresentation: "设置界面", recommendedModelTiers: "推荐档位",
   terminal: "底部终端",
 };
 const phaseLabels: Record<string, string> = {

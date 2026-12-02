@@ -10,6 +10,8 @@ use tokio::{
     process::Command,
 };
 
+pub(crate) const MODEL_CONTEXT_FILE: &str = "model-context.json";
+
 fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new(400, "MODEL_CONFIGURATION", message)
 }
@@ -19,7 +21,7 @@ fn object(value: &Value) -> Map<String, Value> {
 fn list(value: &Value) -> Vec<Value> {
     value.as_array().cloned().unwrap_or_default()
 }
-async fn read_json(path: &Path, default: Value) -> Result<Value, ApiError> {
+pub(crate) async fn read_json(path: &Path, default: Value) -> Result<Value, ApiError> {
     match tokio::fs::read(path).await {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default),
@@ -740,7 +742,7 @@ async fn context_settings_inner(
     let layer = user_layer(&response)?;
     let file = Path::new(layer["name"]["file"].as_str().unwrap());
     let official = bundled_catalog(executable).await?;
-    let state_path = data.join("model-context.json");
+    let state_path = data.join(MODEL_CONTEXT_FILE);
     let catalog_path = data.join("model-context-catalog.json");
     let catalog_string = catalog_path.to_string_lossy().into_owned();
     let provider = config["model_provider"].as_str().unwrap_or("openai");
@@ -764,6 +766,7 @@ async fn context_settings_inner(
     };
     let mut state = read_json(&state_path, Value::Null).await?;
     if state.is_null() || config["model_catalog_json"] != catalog_string {
+        let recommended_tiers = state.get("recommendedModelTiers").cloned();
         if owns_official {
             // 上下文配置继续使用加速前的源目录，避免把临时 tiers 当成用户原始设置。
             state = json!({"catalog":official_state["sourceCatalog"],"contextWindows":{},
@@ -790,6 +793,9 @@ async fn context_settings_inner(
                 }
             }
             state = json!({"catalog":serde_json::from_slice::<Value>(&exec(executable,&args,cwd).await?)?,"contextWindows":{},"originalCatalog":layer["config"]["model_catalog_json"],"catalogSource":if !config["model_catalog_json"].is_null()||source_url.is_some(){"external"}else{"native"}});
+        }
+        if let Some(tiers) = recommended_tiers {
+            state["recommendedModelTiers"] = tiers;
         }
     }
     if !state["catalog"]["models"].is_array() {
@@ -898,8 +904,11 @@ async fn context_settings_inner(
     let mut default_model = config["agents"]["default_subagent_model"].clone();
     let mut default_effort = config["agents"]["default_subagent_reasoning_effort"].clone();
     if refresh
-        || input
-            .is_some_and(|i| i.get("contextWindows").is_some() || i.get("selectedModels").is_some())
+        || input.is_some_and(|i| {
+            ["contextWindows", "selectedModels", "recommendedModelTiers"]
+                .iter()
+                .any(|key| i.get(*key).is_some())
+        })
     {
         let input = input.cloned().unwrap_or(json!({}));
         let previous = state.clone();
@@ -932,6 +941,44 @@ async fn context_settings_inner(
                 }
             }
             state["selectedModels"] = json!(unique);
+        }
+        if let Some(tiers) = input.get("recommendedModelTiers") {
+            let tiers = tiers
+                .as_array()
+                .ok_or_else(|| invalid("推荐档位必须是列表"))?;
+            let mut seen = std::collections::BTreeSet::new();
+            for tier in tiers {
+                let (Some(model), Some(effort)) =
+                    (tier["model"].as_str(), tier["reasoning_effort"].as_str())
+                else {
+                    return Err(invalid("请选择推荐档位的模型和推理强度"));
+                };
+                let available = defaults["models"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|candidate| {
+                        candidate["slug"] == model
+                            && candidate["supported_reasoning_levels"]
+                                .as_array()
+                                .is_some_and(|levels| {
+                                    levels.iter().any(|level| level["effort"] == effort)
+                                })
+                    });
+                if !available
+                    || state["selectedModels"]
+                        .as_array()
+                        .is_some_and(|slugs| !slugs.contains(&tier["model"]))
+                {
+                    return Err(invalid(format!(
+                        "推荐档位 {model} / {effort} 不在已选模型的可用推理档位中"
+                    )));
+                }
+                if !seen.insert((model, effort)) {
+                    return Err(invalid(format!("推荐档位 {model} / {effort} 重复")));
+                }
+            }
+            state["recommendedModelTiers"] = json!(tiers);
         }
         for (key, label) in [
             ("contextWindows", "上下文"),
@@ -1086,11 +1133,11 @@ async fn context_settings_inner(
             .get("selectedModels")
             .is_none_or(|s| list(s).iter().any(|v| slugs.contains(v)));
         let combined = context_catalog(&state["catalog"], &state, &official, ultrafast)?;
-        if overrides {
+        if overrides || input.get("recommendedModelTiers").is_some() {
             atomic_json(&state_path, &state).await?;
-            if selected {
-                atomic_json(&catalog_path, &combined).await?;
-            }
+        }
+        if overrides && selected {
+            atomic_json(&catalog_path, &combined).await?;
         }
         let value = if !selected {
             config["model_catalog_json"].clone()
@@ -1123,7 +1170,7 @@ async fn context_settings_inner(
     let mut models = list(&defaults["models"]);
     models.sort_by(model_order);
     Ok(
-        json!({"catalogChanged":catalog_changed,"selectedModels":state.get("selectedModels").cloned().unwrap_or(json!(models.iter().map(|m|m["slug"].clone()).collect::<Vec<_>>())) ,"models":models.iter().map(|m|json!({"slug":m["slug"],"displayName":m["display_name"].as_str().unwrap_or(m["slug"].as_str().unwrap_or("")),"contextWindow":m.get("context_window").filter(|v|!v.is_null()).or_else(||m.get("max_context_window")).cloned().unwrap_or(Value::Null),"autoCompactTokenLimit":m["auto_compact_token_limit"],"multiAgentReasoningEffort":m["multi_agent_reasoning_effort"],"reasoningEfforts":list(&m["supported_reasoning_levels"]).iter().map(|v|v["effort"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>(),"contextWindows":state["contextWindows"],"autoCompactTokenLimits":state["autoCompactTokenLimits"],"multiAgentReasoningEfforts":state["multiAgentReasoningEfforts"],"defaultSubagentModel":default_model,"defaultSubagentReasoningEffort":default_effort,"agents":agents,"globalContextWindow":config["model_context_window"],"globalAutoCompactTokenLimit":config["model_auto_compact_token_limit"]}),
+        json!({"catalogChanged":catalog_changed,"recommendedModelTiers":state.get("recommendedModelTiers").cloned().unwrap_or(json!([])),"selectedModels":state.get("selectedModels").cloned().unwrap_or(json!(models.iter().map(|m|m["slug"].clone()).collect::<Vec<_>>())) ,"models":models.iter().map(|m|json!({"slug":m["slug"],"displayName":m["display_name"].as_str().unwrap_or(m["slug"].as_str().unwrap_or("")),"contextWindow":m.get("context_window").filter(|v|!v.is_null()).or_else(||m.get("max_context_window")).cloned().unwrap_or(Value::Null),"autoCompactTokenLimit":m["auto_compact_token_limit"],"multiAgentReasoningEffort":m["multi_agent_reasoning_effort"],"reasoningEfforts":list(&m["supported_reasoning_levels"]).iter().map(|v|v["effort"].clone()).collect::<Vec<_>>()})).collect::<Vec<_>>(),"contextWindows":state["contextWindows"],"autoCompactTokenLimits":state["autoCompactTokenLimits"],"multiAgentReasoningEfforts":state["multiAgentReasoningEfforts"],"defaultSubagentModel":default_model,"defaultSubagentReasoningEffort":default_effort,"agents":agents,"globalContextWindow":config["model_context_window"],"globalAutoCompactTokenLimit":config["model_auto_compact_token_limit"]}),
     )
 }
 

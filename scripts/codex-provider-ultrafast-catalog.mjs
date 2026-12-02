@@ -150,6 +150,7 @@ async function modelContextState({ executable, dataDirectory, processEnv, cwd, r
   const sourceUrl = ultrafast && ultrafast.url === providerUrl ? ultrafast.originalUrl : providerUrl;
   let state = await readJson(statePath, null);
   if (!state || config.model_catalog_json !== catalogPath) {
+    const recommendedModelTiers = state?.recommendedModelTiers;
     if (ownsOfficial) {
       // 上下文目录必须来自加速前的原始数据，关闭开关时才能完整恢复。
       state = { catalog: official.sourceCatalog, contextWindows: {},
@@ -173,6 +174,7 @@ async function modelContextState({ executable, dataDirectory, processEnv, cwd, r
       catalogSource: config.model_catalog_json || sourceUrl ? "external" : "native",
     };
     }
+    if (recommendedModelTiers !== undefined) state.recommendedModelTiers = recommendedModelTiers;
   }
   if (!Array.isArray(state.catalog?.models)) throw new Error("Codex 模型目录格式无效");
   let catalogChanged = false;
@@ -280,7 +282,7 @@ export async function modelContextSettings({
   executable, dataDirectory, processEnv = process.env, cwd, refreshCatalog = false,
   preferencesFile = processEnv.CODEX_PANEL_PREFERENCES_FILE,
 }, contextWindows, autoCompactTokenLimits, multiAgentReasoningEfforts, defaultSubagentModel, agentModels,
-defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels) {
+defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels, recommendedModelTiers) {
   await mkdir(dataDirectory, { recursive: true });
   dataDirectory = realpathSync(dataDirectory);
   const client = new CodexAppServer({ executable, processEnv, cwd });
@@ -294,7 +296,7 @@ defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels) {
     const agents = await configuredAgentModels(userLayer);
     let subagentModel = config.agents?.default_subagent_model ?? null;
     let subagentReasoningEffort = config.agents?.default_subagent_reasoning_effort ?? null;
-    if (contextWindows !== undefined || selectedModels !== undefined || refreshCatalog) {
+    if (contextWindows !== undefined || selectedModels !== undefined || recommendedModelTiers !== undefined || refreshCatalog) {
       contextWindows ??= state.contextWindows;
       autoCompactTokenLimits ??= state.autoCompactTokenLimits;
       multiAgentReasoningEfforts ??= state.multiAgentReasoningEfforts;
@@ -307,6 +309,23 @@ defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels) {
         }
         if (!refreshCatalog && !selectedModels.some(slug => slugs.has(slug))) throw new Error("至少保留一个模型");
         selectedModels = [...new Set(selectedModels)];
+      }
+      if (recommendedModelTiers !== undefined) {
+        if (!Array.isArray(recommendedModelTiers)) throw new Error("推荐档位必须是列表");
+        const seen = new Set();
+        for (const tier of recommendedModelTiers) {
+          const model = tier?.model, effort = tier?.reasoning_effort;
+          if (typeof model !== "string" || typeof effort !== "string") throw new Error("请选择推荐档位的模型和推理强度");
+          const candidate = defaults.models.find(item => item.slug === model);
+          if (selectedModels && !selectedModels.includes(model)
+            || !candidate?.supported_reasoning_levels?.some(level => level.effort === effort)) {
+            throw new Error(`推荐档位 ${model} / ${effort} 不在已选模型的可用推理档位中`);
+          }
+          const key = JSON.stringify([model, effort]);
+          if (seen.has(key)) throw new Error(`推荐档位 ${model} / ${effort} 重复`);
+          seen.add(key);
+        }
+        state.recommendedModelTiers = recommendedModelTiers;
       }
       const efforts = new Set(defaults.models.flatMap(model => (model.supported_reasoning_levels ?? []).map(level => level.effort)));
       for (const [label, values, savedValues] of [
@@ -392,14 +411,14 @@ defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels) {
       state.multiAgentReasoningEfforts = multiAgentReasoningEfforts;
       if (selectedModels !== undefined) state.selectedModels = selectedModels;
       const hasSelectedModels = !selectedModels || selectedModels.some(slug => slugs.has(slug));
-      if (hasOverrides) {
+      if (hasOverrides || recommendedModelTiers !== undefined) {
         await writeFile(statePath + ".tmp", JSON.stringify(state), { mode: 0o600 });
         await rename(statePath + ".tmp", statePath);
-        if (hasSelectedModels) {
-          const catalog = withModelContextSettings(state.catalog, { ...state, officialCatalog, customProviderUltrafast });
-          await writeFile(catalogPath + ".tmp", JSON.stringify(catalog), { mode: 0o600 });
-          await rename(catalogPath + ".tmp", catalogPath);
-        }
+      }
+      if (hasOverrides && hasSelectedModels) {
+        const catalog = withModelContextSettings(state.catalog, { ...state, officialCatalog, customProviderUltrafast });
+        await writeFile(catalogPath + ".tmp", JSON.stringify(catalog), { mode: 0o600 });
+        await rename(catalogPath + ".tmp", catalogPath);
       }
       const value = !hasSelectedModels ? config.model_catalog_json : hasOverrides ? catalogPath : state.originalCatalog;
       if ((config.model_catalog_json ?? null) !== value) {
@@ -423,6 +442,7 @@ defaultSubagentReasoningEffort, agentReasoningEfforts, selectedModels) {
     return {
       catalogChanged,
       selectedModels: state.selectedModels ?? defaults.models.map(model => model.slug),
+      recommendedModelTiers: state.recommendedModelTiers ?? [],
       models: defaults.models.toSorted(compareModelSettings).map(model => ({
         slug: model.slug, displayName: model.display_name ?? model.slug,
         contextWindow: model.context_window ?? model.max_context_window ?? null,
@@ -572,7 +592,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
         for await (const chunk of process.stdin) source += chunk;
         input = JSON.parse(source);
       }
-      console.log(JSON.stringify(await modelContextSettings({ executable: codexExecutableInApp(appPath), dataDirectory, refreshCatalog: operation === "refresh-catalog" }, input?.contextWindows, input?.autoCompactTokenLimits, input?.multiAgentReasoningEfforts, input?.defaultSubagentModel, input?.agentModels, input?.defaultSubagentReasoningEffort, input?.agentReasoningEfforts, input?.selectedModels)));
+      console.log(JSON.stringify(await modelContextSettings({ executable: codexExecutableInApp(appPath), dataDirectory, refreshCatalog: operation === "refresh-catalog" }, input?.contextWindows, input?.autoCompactTokenLimits, input?.multiAgentReasoningEfforts, input?.defaultSubagentModel, input?.agentModels, input?.defaultSubagentReasoningEffort, input?.agentReasoningEfforts, input?.selectedModels, input?.recommendedModelTiers)));
     } else if (operation === "read-discovery") console.log(JSON.stringify(await readModelDiscovery(client)));
     else await setModelDiscovery(client, operation === "enable-discovery");
   }

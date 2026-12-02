@@ -556,7 +556,7 @@ export function App() {
                     <Heading as="h3" size="2" id="modelContextTitle" mb="2">模型</Heading>
                     <div className="preference-rows">
                       <Flex className="preference-row" align="center" justify="between" gap="3">
-                        <Box><Text as="div" size="2" weight="medium">模型上下文与子代理</Text><Text as="p" size="1" color="gray" mt="1">配置上下文、自动压缩及子代理模型与推理强度</Text></Box>
+                        <Box><Text as="div" size="2" weight="medium">模型上下文与子代理</Text><Text as="p" size="1" color="gray" mt="1">配置上下文、自动压缩、子代理模型和推荐档位</Text></Box>
                         <Button variant="soft" disabled={!state || savingPreference} onClick={() => setModelContextOpen(true)}>配置上下文<LinearIcon name="chevronRight" /></Button>
                       </Flex>
                     </div>

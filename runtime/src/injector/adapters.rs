@@ -773,7 +773,7 @@ fn normalize_factory(source: &str) -> String {
         .into_owned()
 }
 
-const IMPLEMENTED_FEATURES: [&str; 10] = [
+const IMPLEMENTED_FEATURES: [&str; 11] = [
     "quota",
     "ultrafast",
     "dot",
@@ -783,6 +783,7 @@ const IMPLEMENTED_FEATURES: [&str; 10] = [
     "projectlessChat",
     "repositoryBranchPrefix",
     "settingsPresentation",
+    "recommendedModelTiers",
     "terminal",
 ];
 fn candidate(feature: &str, source: &str) -> bool {
@@ -812,6 +813,7 @@ fn candidate(feature: &str, source: &str) -> bool {
         .iter()
         .any(|term| source.contains(term)),
         "settingsPresentation" => source.contains("3561799561"),
+        "recommendedModelTiers" => super::recommendations::candidate(source),
         "terminal" => [
             "toggleTerminal",
             "panelId",
@@ -839,6 +841,7 @@ fn transform(
         "projectlessChat" => source_ast::projectless_chat(source),
         "repositoryBranchPrefix" => super::repository::rewrite(source, module, context),
         "settingsPresentation" => source_ast::settings_presentation(source),
+        "recommendedModelTiers" => super::recommendations::rewrite(source, module, context),
         "terminal" => super::terminal::rewrite(source, module, context),
         _ => Err(ApiError::new(
             500,
@@ -1298,7 +1301,16 @@ async fn browser_source_for_environment(
     } else {
         (Value::Null, Value::Null)
     };
-    Ok(browser_source(plan, &preferences, &pet_packs, &builtin))
+    let mut source = browser_source(plan, &preferences, &pet_packs, &builtin);
+    if plan["prepared"]["recommendedModelTiers"] == true {
+        let state = crate::models::read_json(
+            &environment.data_dir.join(crate::models::MODEL_CONTEXT_FILE),
+            Value::Null,
+        ).await?;
+        let tiers = state["recommendedModelTiers"].as_array().map(Vec::as_slice).unwrap_or_default();
+        source.push_str(&format!("\nif(window===window.top)globalThis.__codexPanelRecommendedModelTiers__={};", json!(tiers)));
+    }
+    Ok(source)
 }
 
 pub async fn prepare_with_progress(

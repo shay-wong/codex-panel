@@ -16,6 +16,8 @@ mod legacy;
 mod pets;
 #[path = "injector/processes.rs"]
 mod processes;
+#[path = "injector/recommendations.rs"]
+mod recommendations;
 #[path = "injector/repository.rs"]
 mod repository;
 #[path = "injector/revisions.rs"]
@@ -124,6 +126,7 @@ async fn source(environment: &Environment) -> Result<(String, String), ApiError>
     digest.update(include_bytes!("injector/terminal.rs"));
     digest.update(include_bytes!("injector/pets.rs"));
     digest.update(include_bytes!("injector/repository.rs"));
+    digest.update(include_bytes!("injector/recommendations.rs"));
     digest.update(include_bytes!("injector/legacy.rs"));
     digest.update(include_bytes!("injector/update_bindings.rs"));
     for asset in [
@@ -729,6 +732,7 @@ fn adapter_label(feature: &str) -> &str {
         "projectlessChat" => "无项目聊天",
         "repositoryBranchPrefix" => "仓库分支前缀",
         "settingsPresentation" => "设置界面",
+        "recommendedModelTiers" => "推荐档位",
         "terminal" => "底部终端",
         "nativeUpdate" => "Codex 更新",
         "nativeServices" => "原生服务",

@@ -13,7 +13,7 @@ pub struct Revisions {
     pub compose: String,
 }
 
-const FEATURE_NAMES: [&str; 12] = [
+const FEATURE_NAMES: [&str; 13] = [
     "quota",
     "ultrafast",
     "dot",
@@ -23,6 +23,7 @@ const FEATURE_NAMES: [&str; 12] = [
     "projectlessChat",
     "repositoryBranchPrefix",
     "settingsPresentation",
+    "recommendedModelTiers",
     "terminal",
     "nativeUpdate",
     "nativeServices",
@@ -37,6 +38,7 @@ fn sources() -> BTreeMap<String, String> {
         ("pets", include_str!("pets.rs")),
         ("repository", include_str!("repository.rs")),
         ("terminal", include_str!("terminal.rs")),
+        ("recommendations", include_str!("recommendations.rs")),
         ("update_bindings", include_str!("update_bindings.rs")),
     ]
     .into_iter()
