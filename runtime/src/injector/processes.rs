@@ -451,11 +451,7 @@ pub async fn launch_pipe(
     drop(write_fd);
     let reader = tokio::fs::File::from_std(std::fs::File::from(parent_read));
     let writer = tokio::fs::File::from_std(std::fs::File::from(parent_write));
-    let browser = Connection::pipe(reader, writer);
-    browser
-        .send("Browser.getVersion", serde_json::json!({}))
-        .await?;
-    Ok((child, browser))
+    Ok((child, Connection::pipe(reader, writer)))
 }
 
 #[cfg(windows)]

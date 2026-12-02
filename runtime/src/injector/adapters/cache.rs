@@ -71,6 +71,7 @@ impl Cache {
 
     pub(super) fn main(&self) -> Option<Value> {
         self.read("main", "entry")
+            .filter(|main| main["urlPath"].is_string() && main["source"].is_string())
     }
     pub(super) fn save_main(&self, main: &Value) -> Result<(), ApiError> {
         self.write("main", "entry", main)
@@ -88,6 +89,13 @@ impl Cache {
     }
     pub(super) fn combined(&self, revision: &str) -> Option<Value> {
         self.read("combined", revision)
+    }
+    pub(super) fn has_combined(directory: &Path) -> bool {
+        std::fs::read_dir(directory).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("rust-v2-combined-")
+            })
+        })
     }
     pub(super) fn save_combined(&self, revision: &str, plan: &Value) -> Result<(), ApiError> {
         self.write("combined", revision, plan)

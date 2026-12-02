@@ -22,6 +22,8 @@ mod repository;
 mod revisions;
 #[path = "injector/source_ast.rs"]
 mod source_ast;
+#[path = "injector/startup.rs"]
+mod startup;
 #[path = "injector/tabs.rs"]
 mod tabs;
 #[path = "injector/terminal.rs"]
@@ -295,7 +297,11 @@ async fn attach(
         options.startup_token.clone(),
         policies,
     )));
-    if let Some(identifier) = previous["scriptIdentifier"].as_str() {
+    // Reconnecting can reuse the old session's identifier for the new script.
+    if let Some(identifier) = previous["scriptIdentifier"]
+        .as_str()
+        .filter(|_| previous["scriptIdentifier"] != registration["identifier"])
+    {
         let _ = connection
             .send(
                 "Page.removeScriptToEvaluateOnNewDocument",
@@ -707,6 +713,11 @@ async fn reload_renderer(connection: &cdp::Connection) -> Result<(), ApiError> {
     wait_renderer(connection).await
 }
 
+fn native_adapters_applied(status: &Value, revision: &str, rspack: bool) -> bool {
+    status["nativeAdaptersRevision"].as_str() == Some(revision)
+        && (!rspack || status["nativeAdaptersEntryWrapped"] == true)
+}
+
 fn adapter_label(feature: &str) -> &str {
     match feature {
         "quota" => "账号额度限制",
@@ -879,6 +890,7 @@ async fn native_adapters(
 ) {
     let mut handler: Option<AbortTask> = None;
     retry.notified().await;
+    let mut reload_requested = options.refresh;
     loop {
         let mut awaiting_tabs = false;
         adapting.store(true, Ordering::SeqCst);
@@ -890,7 +902,6 @@ async fn native_adapters(
             None,
         );
         let result = async {
-            let previous = bridge::status(&connection).await?;
             let (send, mut receive) = mpsc::unbounded_channel();
             let progress: adapters::ProgressCallback = Arc::new(move |event| { let _ = send.send(event); });
             let preparation = adapters::prepare_with_progress(&connection, &options.app_path, &environment, progress);
@@ -907,25 +918,80 @@ async fn native_adapters(
                 }
             };
             while let Some(result) = applications.next().await { complete_adapter_application(result, &mut features); }
+            let rspack = prepared.is_some();
             let prepared = match prepared { Some(prepared) => prepared, None => legacy::prepare(&connection, &options.app_path, &environment).await? };
             for feature in prepared.status["features"].as_array().into_iter().flatten() {
                 let name = feature["feature"].as_str().or_else(|| feature["id"].as_str()).unwrap_or("");
                 if features.get(name).is_none_or(|status| status["phase"] != "ready") { features.insert(name.into(), feature.clone()); }
             }
             handler = Some(AbortTask(prepared.handler));
-            let source = format!("{}\n{base}", prepared.source);
-            let registration = connection.send("Page.addScriptToEvaluateOnNewDocument", json!({"source":format!("{source}\n//# sourceURL=codex-panel.user.js")})).await?;
-            if let Some(identifier) = previous["scriptIdentifier"].as_str() {
-                let _ = connection.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier":identifier})).await;
+            let mut events = connection.events();
+            let mut current = bridge::status(&connection).await?;
+            // Rspack 自带入口初始化，保留 attach 注册的基础脚本。
+            let legacy_script = if rspack {
+                None
+            } else {
+                let source = format!("{}\n{base}", prepared.source);
+                let registration = connection.send("Page.addScriptToEvaluateOnNewDocument", json!({"source":format!("{source}\n//# sourceURL=codex-panel.user.js")})).await?;
+                if let Some(identifier) = current["scriptIdentifier"].as_str() {
+                    let _ = connection.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier":identifier})).await;
+                }
+                Some((source, registration["identifier"].clone()))
+            };
+            if rspack && !reload_requested && !native_adapters_applied(&current, &prepared.revision, rspack) {
+                publish_adapter_progress("pendingStartup", "原生模块已准备，等待 Codex 加载。", &features, None);
+                let menu_prepared = features.get("tabs").is_some_and(|feature| feature["phase"] == "prepared");
+                if current["threadTabsReady"] != true {
+                    emit("threadTabsStatus", json!({
+                        "phase":if menu_prepared {"prepared"} else {"failed"},
+                        "message":if menu_prepared {"会话菜单已准备，等待原生页面加载。"} else {"原生会话菜单尚未准备成功"}
+                    }));
+                }
+                adapting.store(false, Ordering::SeqCst);
+                loop {
+                    tokio::select! {
+                        _ = retry.notified() => {
+                            if !menu_prepared {
+                                return Ok(true);
+                            }
+                            current = bridge::status(&connection).await?;
+                            break;
+                        }
+                        event = events.recv() => {
+                            match event {
+                                Ok(event) if connection.is_closed() || (connection.owns_event(&event) && event["method"] == "Inspector.detached") => {
+                                    return Err(ApiError::new(502, "CDP_CLOSED", "Codex connection closed before applying native modules"));
+                                }
+                                Ok(event) if !connection.owns_event(&event) || event["method"] != "Page.loadEventFired" => continue,
+                                Err(broadcast::error::RecvError::Closed) => return Err(ApiError::new(502, "CDP_CLOSED", "Codex connection closed before applying native modules")),
+                                _ => {}
+                            }
+                            if let Ok(status) = bridge::status(&connection).await {
+                                if native_adapters_applied(&status, &prepared.revision, rspack) {
+                                    current = status;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                adapting.store(true, Ordering::SeqCst);
             }
-            if previous["nativeAdaptersRevision"] != prepared.revision || previous["nativeAdaptersEntryWrapped"] == false {
+            let mut reopen_panel = false;
+            if !native_adapters_applied(&current, &prepared.revision, rspack) {
+                reopen_panel = current["pageVisible"] == true;
                 applying.store(true, Ordering::SeqCst);
                 publish_adapter_progress("applying", "正在统一应用适配，刷新 Codex 界面一次…", &features, None);
                 reload_renderer(&connection).await?;
             }
-            connection.evaluate(&source, None).await?;
-            connection.evaluate(&format!("window.__CODEX_PANEL_SCRIPT_IDENTIFIER__={}", registration["identifier"]), None).await?;
-            if previous["pageVisible"] == true { request_panel_open(&connection, Duration::from_secs(15)).await?; }
+            if let Some((source, identifier)) = legacy_script {
+                connection.evaluate(&source, None).await?;
+                connection.evaluate(&format!("window.__CODEX_PANEL_SCRIPT_IDENTIFIER__={identifier}"), None).await?;
+            }
+            if reopen_panel { request_panel_open(&connection, Duration::from_secs(15)).await?; }
+            if rspack && !native_adapters_applied(&bridge::status(&connection).await?, &prepared.revision, true) {
+                return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
+            }
             for feature in features.values_mut() {
                 if feature["phase"] == "prepared" { feature["phase"] = json!("ready"); feature["message"] = json!("已启用"); }
             }
@@ -942,14 +1008,24 @@ async fn native_adapters(
             } else { false };
             awaiting_tabs = tabs_prepared && !tabs;
             emit("threadTabsStatus", json!({"phase":if tabs {"ready"} else {"failed"},"message":if tabs {"标签页和分栏菜单已加载"} else if tabs_prepared {"原生会话菜单或侧栏未生效，请重试加载"} else {"原生会话菜单尚未准备成功"}}));
-            Ok::<_, ApiError>(())
+            Ok::<_, ApiError>(false)
         }.await;
-        applying.store(false, Ordering::SeqCst);
+        let was_applying = applying.swap(false, Ordering::SeqCst);
         adapting.store(false, Ordering::SeqCst);
-        if let Err(error) = result {
-            publish_adapter_progress("failed", &error.message, &features, None);
+        match result {
+            Ok(true) => {
+                reload_requested = true;
+                continue;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                if was_applying {
+                    emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
+                }
+                publish_adapter_progress("failed", &error.message, &features, None);
+            }
         }
-        tokio::select! { _ = retry.notified() => {}, _ = async {
+        tokio::select! { _ = retry.notified() => { reload_requested = true; }, _ = async {
             while !connection.is_closed() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // 侧栏可能延迟挂载；失败后仍回读真实状态，恢复时同步更新启动器。
@@ -1373,23 +1449,62 @@ async fn start_server(environment: &Environment, cli: Option<&Path>) -> Result<C
 async fn launch_codex(
     options: &Options,
     environment: &Environment,
-) -> Result<(processes::ManagedProcess, Option<cdp::Connection>), ApiError> {
+    client: &reqwest::Client,
+) -> Result<(processes::ManagedProcess, Option<cdp::Connection>, Option<AbortTask>), ApiError> {
     let executable = processes::executable(options).await?;
+    let entry = match adapters::cached_startup_entry(&options.app_path, environment).await {
+        Ok(entry) => entry,
+        Err(error) => {
+            eprintln!("Panel startup adapter cache: {}", error.message);
+            None
+        }
+    };
     if options.pipe {
         let (child, connection) = processes::launch_pipe(&executable, environment).await?;
-        Ok((processes::ManagedProcess::Child(child), Some(connection)))
-    } else {
-        Ok((
-            processes::launch_tcp(&executable, options, environment).await?,
-            None,
-        ))
+        // 自动附着必须先于查询版本发送，才能覆盖首个窗口的入口请求。
+        let interception = if let Some(entry) = entry {
+            match startup::intercept_browser(&connection, entry).await {
+                Ok(task) => Some(AbortTask(task)),
+                Err(error) => {
+                    eprintln!("Panel startup interception: {}", error.message);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Err(error) = connection.send("Browser.getVersion", json!({})).await {
+            connection.close();
+            return Err(error);
+        }
+        return Ok((
+            processes::ManagedProcess::Child(child),
+            Some(connection),
+            interception,
+        ));
     }
+    // 只有本次启动将使用的新端口才挂载浏览器级观察器。
+    let interception = entry.filter(|_| {
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, options.port)).is_ok()
+    }).map(|entry| {
+        let client = client.clone();
+        let port = options.port;
+        AbortTask(tokio::spawn(async move {
+            if let Err(error) = startup::intercept_tcp(client, port, entry).await {
+                eprintln!("Panel startup interception: {}", error.message);
+            }
+        }))
+    });
+    let child = processes::launch_tcp(&executable, options, environment).await?;
+    Ok((child, None, interception))
 }
 
 pub async fn run(args: &[String]) -> Result<(), ApiError> {
     let mut options = Options::parse(args)?;
     let mut environment = Environment::read()?;
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()?;
     if options.control.is_some() || options.stop_managed || options.stop_residents {
@@ -1611,22 +1726,17 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         control::publish(file, &value).await?;
         descriptor = Some(value);
     }
-    let mut browser = None;
-    let mut codex: Option<processes::ManagedProcess> = None;
-    if options.pipe {
-        let executable = processes::executable(&options).await?;
-        let (child, connection) = processes::launch_pipe(&executable, &environment).await?;
-        codex = Some(processes::ManagedProcess::Child(child));
-        browser = Some(connection);
-    } else if processes::main_targets(&client, options.port)
-        .await
-        .map_or(true, |targets| targets.is_empty())
-        && options.launch
-        && !processes::codex_running(&options).await
+    let (mut codex, mut browser, mut startup_interception) = if options.pipe
+        || options.launch && processes::main_targets(&client, options.port)
+            .await
+            .map_or(true, |targets| targets.is_empty())
+            && !processes::codex_running(&options).await
     {
-        let executable = processes::executable(&options).await?;
-        codex = Some(processes::launch_tcp(&executable, &options, &environment).await?);
-    }
+        let (process, browser, interception) = launch_codex(&options, &environment, &client).await?;
+        (Some(process), browser, interception)
+    } else {
+        (None, None, None)
+    };
     let mut targets = BTreeMap::<String, Target>::new();
     let mut avatars = BTreeMap::<String, Avatar>::new();
     let primary = Arc::new(tokio::sync::Mutex::new(None));
@@ -1666,6 +1776,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                 let exited=if let Some(process)=codex.as_mut(){process.exited().await?}else{None};
                 if let Some(status)=exited{
                     codex=None;
+                    drop(startup_interception.take());
                     for target in targets.values(){if browser.is_some(){target.connection.detach().await;}else{target.connection.close();}}
                     for avatar in avatars.values(){if browser.is_some(){avatar.connection.detach().await;}else{avatar.connection.close();}}
                     targets.clear();avatars.clear();if let Some(connection)=browser.take(){connection.close();}
@@ -1675,8 +1786,8 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     emit("waitingForCodex",json!({"normalExit":status}));
                 }
                 if codex.is_none()&&options.launch&&(open_pending||restart_pending)&&!processes::codex_running(&options).await{
-                    match launch_codex(&options,&environment).await{
-                        Ok((child,connection))=>{codex=Some(child);browser=connection;restart_pending=false;},
+                    match launch_codex(&options,&environment,&client).await{
+                        Ok((child,connection,interception))=>{codex=Some(child);browser=connection;startup_interception=interception;restart_pending=false;},
                         Err(error)=>{if last_error!=error.message{emit("waitingForCodex",json!({"message":error.message}));last_error=error.message;}}
                     }
                 }
@@ -1755,6 +1866,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
             break;
         }
     }
+    drop(startup_interception);
     policies.close();
     if let Some(shared) = shared {
         shared.gateway.close().await?;

@@ -39,6 +39,8 @@ struct Page {
     native_entry_wrapped: bool,
     reloads: usize,
     reload_delay_ms: u64,
+    first_request_pending: bool,
+    first_request_interrupted: bool,
     reloading: bool,
     hidden_target_polls: usize,
     fetch_enabled: bool,
@@ -100,7 +102,12 @@ fn observe_source(page: &mut Page, expression: &str) {
 }
 
 async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl IntoResponse {
-    state.page.lock().unwrap().connections += 1;
+    {
+        let mut page = state.page.lock().unwrap();
+        page.connections += 1;
+        page.scripts.clear();
+        page.script_sequence = 0;
+    }
     upgrade.on_upgrade(move|socket|async move{
         let(mut out,mut input)=socket.split();
         let loaded=Arc::new(tokio::sync::Notify::new());
@@ -138,12 +145,27 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                 "Fetch.disable"=>{let mut page=state.page.lock().unwrap();page.fetch_enabled=false;page.fetch_disables+=1;json!({})},
                 "Fetch.fulfillRequest"=>{
                     let source=base64::engine::general_purpose::STANDARD.decode(request["params"]["body"].as_str().unwrap()).unwrap();
-                    let delay={let mut page=state.page.lock().unwrap();page.fulfilled_scripts+=1;let source=String::from_utf8(source).unwrap();page.rewritten_entry=source.contains("wrapFactories");page.native_entry_wrapped=source.find("const plan=").zip(source.find("?.wrapFactories(")).is_some_and(|(bootstrap,registration)|bootstrap<registration);page.reload_delay_ms};
+                    let delay={
+                        let mut page=state.page.lock().unwrap();
+                        page.fulfilled_scripts+=1;
+                        let source=String::from_utf8(source).unwrap();
+                        page.rewritten_entry=source.contains("wrapFactories");
+                        page.native_entry_wrapped=source.find("const plan=").zip(source.find("?.wrapFactories(")).is_some_and(|(bootstrap,registration)|bootstrap<registration);
+                        if page.native_entry_wrapped {
+                            observe_source(&mut page,&source);
+                        }
+                        page.reload_delay_ms
+                    };
                     let loaded=loaded.clone();tokio::spawn(async move{tokio::time::sleep(Duration::from_millis(delay)).await;loaded.notify_one();});
                     json!({})
                 },
                 "Page.reload"=>{
-                    let mut page=state.page.lock().unwrap();page.reloads+=1;page.reloading=true;page.mounted=false;page.visible=false;page.hash.clear();
+                    let mut page=state.page.lock().unwrap();
+                    if page.first_request_pending {
+                        page.first_request_pending=false;
+                        page.first_request_interrupted=true;
+                    }
+                    page.reloads+=1;page.reloading=true;page.mounted=false;page.visible=false;page.hash.clear();
                     json!({})
                 },
                 "Runtime.evaluate"=>{
@@ -166,7 +188,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                     }else{false};
                     let value=if expression.contains("readyState:document.readyState"){json!({"readyState":"complete","href":"app://-/index.html"})}
                     else if expression.contains("document.querySelectorAll('script[type=\"module\"][src]')"){json!(["app://-/assets/main.js"])}
-                    else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":true})}
+                    else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":page.native_entry_wrapped&&page.native_prepared["tabs"]==true})}
                     else if expression.contains("__codexPanelInjection__"){json!(true)}else{Value::Null};
                     if waiting_for_navigation{json!({"exceptionDetails":{"exception":{"description":"Error: 无法连接 Codex 原生导航，请等待页面加载后重试"}}})}
                     else{json!({"result":{"type":"object","value":value}})}
@@ -307,6 +329,7 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
         page: Arc::new(Mutex::new(Page {
             navigation_waits: if delayed_navigation { 2 } else { 0 },
             reload_delay_ms: if adapt_modules { 2200 } else { 0 },
+            first_request_pending: adapt_modules,
             ..Page::default()
         })),
         port,
@@ -328,8 +351,10 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("CODEX_HOME", root.join("codex"))
+            .env("CODEX_EXECUTABLE", "/usr/bin/false")
             .env("CODEX_PANEL_APP_ROOT", root)
             .env("CODEX_PANEL_DATA_DIR", &data)
+            .env("CODEX_PANEL_CODEX_PROFILE", root.join("profile"))
             .env("CODEX_PANEL_RUNTIME_FILE", &descriptor)
             .env("CODEX_PANEL_PORT", port.to_string())
             .env("CODEX_PANEL_SHARED_SESSION_BACKEND", "0")
@@ -426,14 +451,23 @@ fn adapters_finished(event: &Value) -> bool {
             })
 }
 
-async fn wait_adapters(child: &mut Child, log: &EventLog, count: usize) -> Vec<Value> {
+fn adapters_pending_startup(event: &Value) -> bool {
+    event["launcherEvent"] == "nativeAdaptersStatus" && event["phase"] == "pendingStartup"
+}
+
+async fn wait_adapter_events(
+    child: &mut Child,
+    log: &EventLog,
+    count: usize,
+    matching: fn(&Value) -> bool,
+) -> Vec<Value> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         assert!(child.0.try_wait().unwrap().is_none(), "injector exited");
         let events = log.snapshot();
         if events
             .iter()
-            .filter(|event| adapters_finished(event))
+            .filter(|event| matching(event))
             .count()
             >= count
         {
@@ -448,7 +482,7 @@ async fn wait_adapters(child: &mut Child, log: &EventLog, count: usize) -> Vec<V
 }
 
 async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log: &EventLog) {
-    let events = wait_adapters(child, log, 1).await;
+    let events = wait_adapter_events(child, log, 1, adapters_pending_startup).await;
     let connected = events
         .iter()
         .position(|event| {
@@ -480,8 +514,22 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
     );
     let status = exchange(descriptor, "status").await.unwrap();
     assert_eq!(status["ready"], true, "base connection must remain ready");
-    let revision = {
+    {
+        let mut page = state.page.lock().unwrap();
+        assert_eq!(page.reloads, 0, "preparing adapters must leave the main window intact");
+        assert!(
+            page.first_request_pending && !page.first_request_interrupted,
+            "startup adaptation must preserve the first renderer request"
+        );
+        page.first_request_pending = false;
+    }
+    // 模拟用户收到回复后，从运行概览手动重试会话菜单。
+    exchange(descriptor, "open").await.unwrap();
+    assert_eq!(exchange(descriptor, "retry-thread-tabs").await.unwrap()["retrying"], true);
+    wait_adapter_events(child, log, 1, adapters_finished).await;
+    let (revision, fetch_enables) = {
         let page = state.page.lock().unwrap();
+        assert!(page.visible, "applying must restore Panel if opened during preparation");
         assert_eq!(
             page.reloads, 1,
             "all prepared modules share one renderer reload"
@@ -505,33 +553,39 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
         assert!(page.fetch_enabled);
         assert!(page.native_entry_wrapped, "the complete plan must precede native module registration");
         assert_eq!(page.fetch_disables, 0);
-        page.native_revision
-            .clone()
-            .expect("native adapter revision")
+        assert_eq!(
+            page.fetch_enables, 2,
+            "retrying the failed menu must reprepare the plan before reloading"
+        );
+        (page.native_revision.clone().expect("native adapter revision"), page.fetch_enables)
     };
 
     // 模拟真正断线后重连，保留 renderer 中的版本和已应用模块。
     state.disconnect.notify_one();
-    wait_adapters(child, log, 2).await;
+    wait_adapter_events(child, log, 2, adapters_finished).await;
     let status = exchange(descriptor, "status").await.unwrap();
     assert_eq!(status["ready"], true);
     let mut page = state.page.lock().unwrap();
     assert_eq!(page.connections, 2, "fixture must reconnect exactly once");
+    assert_eq!(page.scripts.len(), 1, "reconnect must retain the new document script");
     assert_eq!(page.native_revision.as_deref(), Some(revision.as_str()));
     assert_eq!(
         page.reloads, 1,
         "reconnecting with the same revision must not reload again"
     );
     assert_eq!(
-        page.fetch_enables, 2,
+        page.fetch_enables, fetch_enables + 1,
         "the new connection must install its Fetch handler"
     );
     assert!(page.fetch_enabled);
-    // 同一版本只完成计划初始化、入口未接管时，重连仍须重载修复。
+    // 同一版本只完成计划初始化时，仍需接管入口才能使用模块。
     page.native_entry_wrapped = false;
     drop(page);
     state.disconnect.notify_one();
-    wait_adapters(child, log, 3).await;
+    wait_adapter_events(child, log, 2, adapters_pending_startup).await;
+    assert_eq!(state.page.lock().unwrap().reloads, 1);
+    exchange(descriptor, "retry-thread-tabs").await.unwrap();
+    wait_adapter_events(child, log, 3, adapters_finished).await;
     let page = state.page.lock().unwrap();
     assert_eq!(page.reloads, 2, "an unwrapped entry must not reuse the prepared revision");
     assert!(page.native_entry_wrapped);
