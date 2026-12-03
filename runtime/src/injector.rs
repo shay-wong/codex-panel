@@ -201,6 +201,7 @@ async fn bridge_events(
 ) {
     let mut receiver = cdp.events();
     let mut context = initial_context;
+    let mut main_document_context = None;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
     let operations = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::<
         String,
@@ -218,6 +219,28 @@ async fn bridge_events(
                 let Ok(message)=message else {break;};
                 if !cdp.owns_event(&message){continue;}
                 match message["method"].as_str(){
+                    Some("Runtime.executionContextCreated")=>{
+                        let created=&message["params"]["context"]["auxData"];
+                        if created["isDefault"]!=true{continue;}
+                        let Some(document_context)=message["params"]["context"]["id"].as_i64()else{continue;};
+                        if main_document_context==Some(document_context){continue;}
+                        let Some(frame_id)=created["frameId"].as_str()else{continue;};
+                        let tree=match cdp.send("Page.getFrameTree",json!({})).await{
+                            Ok(tree)=>tree,
+                            Err(error)=>{eprintln!("Panel main frame: {error}");continue;}
+                        };
+                        if tree["frameTree"]["frame"]["id"].as_str()!=Some(frame_id){continue;}
+                        // 重载后的预热可能阻塞 load；主文档一出现就恢复桥接，隔离世界事件不再触发安装。
+                        match bridge::install(&cdp,&environment).await{
+                            Ok(next)=>{
+                                context=next;
+                                main_document_context=Some(document_context);
+                                if let Err(error)=bridge::heartbeat(&cdp,context,&environment,startup.as_deref()).await{eprintln!("Panel heartbeat: {error}");}
+                            },
+                            Err(error)=>eprintln!("Panel host bridge: {error}")
+                        }
+                    },
+                    Some("Runtime.executionContextsCleared")=>main_document_context=None,
                     Some("Page.loadEventFired")=>{
                         match bridge::install(&cdp,&environment).await {Ok(next)=>context=next,Err(error)=>eprintln!("Panel host bridge: {error}")}
                     },
@@ -1982,6 +2005,85 @@ mod tests {
             connection.close();
             peer.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn reloaded_main_context_restores_bridge_before_load_without_recursion() {
+        let directory = tempfile::tempdir().unwrap();
+        let environment = Environment {
+            app_root: directory.path().into(), data_dir: directory.path().into(),
+            runtime_file: None, preferences_file: None, profile: directory.path().into(),
+            panel_port: 47823, token: None, secret: None, version: "fixture".into(),
+            capability: "fixture-capability".into(), codex_executable: None,
+        };
+        let policies = crate::automation::PolicyManager::new(
+            directory.path(), &directory.path().join("unused-runtime"), None,
+        ).await.unwrap();
+        let (client, server) = tokio::io::duplex(16384);
+        let (reader, writer) = tokio::io::split(client);
+        let connection = cdp::Connection::pipe(reader, writer);
+        let events = tokio::spawn(bridge_events(
+            connection.clone(), 7, environment, reqwest::Client::new(), None, policies.clone(),
+        ));
+        let peer = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut reader = BufReader::new(reader);
+            let mut started = false;
+            let mut restored = false;
+            let mut frame_reads = 0;
+            let mut worlds = 0;
+            loop {
+                let mut bytes = Vec::new();
+                assert_ne!(reader.read_until(0, &mut bytes).await.unwrap(), 0);
+                bytes.pop();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let result = match method {
+                    "Page.getFrameTree" => {
+                        frame_reads += 1;
+                        json!({"frameTree":{"frame":{"id":"main","url":"app://-/index.html"}}})
+                    },
+                    "Page.createIsolatedWorld" => {
+                        worlds += 1;
+                        assert_eq!(request["params"]["frameId"], "main");
+                        // 创建桥接隔离世界也会通知 contextCreated，但不得再次进入安装。
+                        let event = json!({"method":"Runtime.executionContextCreated","params":{"context":{"id":42,"auxData":{"isDefault":false,"frameId":"main"}}}});
+                        writer.write_all(format!("{event}\0").as_bytes()).await.unwrap();
+                        json!({"executionContextId":42})
+                    },
+                    "Runtime.evaluate" => json!({"result":{"value":null}}),
+                    "Runtime.enable" | "Page.enable" | "Page.setBypassCSP" | "Runtime.addBinding" => json!({}),
+                    _ => panic!("Unexpected bridge command: {method}"),
+                };
+                let response = json!({"id":request["id"],"result":result});
+                writer.write_all(format!("{response}\0").as_bytes()).await.unwrap();
+                if !started && method == "Runtime.evaluate" {
+                    started = true;
+                    // 故意不发送 loadEventFired，重载桥接必须仅靠主文档上下文恢复。
+                    for (id, is_default, frame) in [(10, false, "main"), (11, true, "child"), (12, true, "main"), (12, true, "main")] {
+                        let event = json!({"method":"Runtime.executionContextCreated","params":{"context":{"id":id,"auxData":{"isDefault":is_default,"frameId":frame}}}});
+                        writer.write_all(format!("{event}\0").as_bytes()).await.unwrap();
+                    }
+                } else if method == "Runtime.evaluate" && request["params"]["contextId"] == 42
+                    && request["params"]["expression"].as_str().unwrap().contains("__codexPanelHostHeartbeatV1") {
+                    assert_eq!(worlds, 1);
+                    assert_eq!(frame_reads, 3);
+                    restored = true;
+                    writer.write_all(b"{\"method\":\"Page.loadEventFired\",\"params\":{}}\0").await.unwrap();
+                } else if restored && method == "Runtime.evaluate"
+                    && request["params"]["expression"].as_str().unwrap().contains("__codexPanelIsolatedBridgeV1") {
+                    // 提前安装没有取消原有 load 兜底；重复默认上下文与隔离上下文都没有额外安装。
+                    assert_eq!(worlds, 2);
+                    assert_eq!(frame_reads, 4);
+                    break;
+                }
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), peer).await
+            .expect("主文档的桥接不能等待 load 事件").unwrap();
+        connection.close();
+        tokio::time::timeout(Duration::from_secs(1), events).await.unwrap().unwrap();
+        policies.close();
     }
 
     #[cfg(target_os = "macos")]
