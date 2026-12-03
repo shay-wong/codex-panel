@@ -22,6 +22,7 @@ export function withUltrafastTier(model) {
 // 公共异步 RPC 入口先准备实际项目的目录，再沿用原生队列发送请求。
 export function rewriteUltrafastCatalogRequests(source, { factory = false } = {}) {
   if (!source.includes("mcp_request_enqueued")) return null;
+  if (source.includes(".prepareCatalog?.(")) return null;
   const ast = sourceAst(source, { factory }), matches = [];
   for (const fn of ast.all(isFunction)) {
     if (!fn.async || fn.params[0]?.type !== "Identifier" || fn.params[1]?.type !== "Identifier"
@@ -37,9 +38,34 @@ export function rewriteUltrafastCatalogRequests(source, { factory = false } = {}
   }
   if (!matches.length) return null;
   if (matches.length !== 1) throw new Error("Ambiguous native catalog request entry");
-  const { fn, methodName } = matches[0], method = ast.text(fn.params[0]), params = ast.text(fn.params[1]);
-  return applyEdits(source, [{ start: fn.body.start + 1, end: fn.body.start + 1,
-    text: `${params}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,${method},${params},(method,params)=>this[${JSON.stringify(methodName)}](method,params))??${params};` }]);
+  const { fn, methodName } = matches[0];
+  const entries = [{ fn, method: ast.text(fn.params[0]), params: fn.params[1] }];
+  const owner = ast.parent(ast.parent(fn));
+  for (const sibling of ast.all(isFunction)) {
+    if (sibling === fn || !sibling.async || sibling.body.type !== "BlockStatement"
+      || ast.parent(ast.parent(sibling)) !== owner) continue;
+    const enqueues = esmOwnNodes(ast, sibling, node => node.type === "CallExpression"
+      && propertyName(node.callee) === "enqueueRequest" && node.callee.object?.type === "ThisExpression");
+    const first = sibling.params[0];
+    const tuple = first?.type === "RestElement" && first.argument?.type === "ArrayPattern" ? first.argument.elements : [];
+    const [method, params] = tuple;
+    const extension = method?.type === "Identifier" && params?.type === "Identifier"
+      && enqueues.some(call => esmSameBinding(ast, call.arguments[0], method))
+      && esmOwnNodes(ast, sibling, node => node.type === "VariableDeclarator"
+        && node.id.type === "ObjectPattern" && property(node.id, "request")
+        && esmSameBinding(ast, node.init, params)).length > 0;
+    if (extension) entries.push({ fn: sibling, method: ast.text(method), params });
+    else if (first?.type === "Identifier" && enqueues.some(call => call.arguments[0]?.value === "thread/start"
+      && esmSameBinding(ast, call.arguments[1], first))) {
+      entries.push({ fn: sibling, method: JSON.stringify("thread/start"), params: first });
+    }
+  }
+  // 扩展请求和预热直接入队，必须在各自的异步入口准备目录，保留专用派发回调。
+  return applyEdits(source, entries.map(({ fn, method, params }) => {
+    const value = ast.text(params);
+    return { start: fn.body.start + 1, end: fn.body.start + 1,
+      text: `${value}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,${method},${value},(method,params)=>this[${JSON.stringify(methodName)}](method,params))??${value};` };
+  }));
 }
 
 function settingsSignature(ast) {
