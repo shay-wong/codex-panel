@@ -18,8 +18,16 @@ function attachUltrafastCatalog(runtime) {
       const { thread } = await readNative("thread/read", { threadId: scope.threadId, includeTurns: false });
       scope = { ...scope, cwd: scope.cwd || thread.cwd, modelProvider: scope.modelProvider ?? thread.modelProvider };
     }
-    const resolve = runtime.resolveCatalog ?? globalThis.__codexPanelInjection__?.prepareUltrafastCatalog;
-    if (!scope.cwd || !resolve) return params;
+    if (!scope.cwd) return params;
+    let resolve = runtime.resolveCatalog ?? globalThis.__codexPanelInjection__?.prepareUltrafastCatalog;
+    // 启动预热可能早于宿主接口注册；不能先放行，否则核心会缓存缺少速度档位的目录。
+    const deadline = Date.now() + 35_000;
+    while (!resolve && runtime.getSnapshot()) {
+      if (Date.now() >= deadline) throw new Error("Codex 模型目录桥接尚未就绪，请重启 Codex 后重试");
+      await new Promise(ready => setTimeout(ready, 25));
+      resolve = runtime.resolveCatalog ?? globalThis.__codexPanelInjection__?.prepareUltrafastCatalog;
+    }
+    if (!runtime.getSnapshot()) return params;
     const { catalogPath } = await resolve({ cwd: scope.cwd, modelProvider: scope.modelProvider });
     if (!catalogPath || !runtime.getSnapshot()) return params;
     // 每次按会话目录读取当前源，保留项目配置及刚保存的模型设置。

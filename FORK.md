@@ -151,7 +151,7 @@ Free 侧边栏兼容（等待上游吸收）：没有插件、宠物及 destinat
 - 生命周期：等待上游吸收；目的：用户明确要求现有 UF 开关也适用于 `openai`，缺省 provider 沿用官方默认。保留仅本地、既有支持模型、默认关闭及关闭恢复的边界；额度放行开关仍只限自定义服务商。
 - 菜单与请求使用同一适配权限，OpenAI 使用受管本地模型目录保留原认证和目录设置，不改官方账号权益；实际支持、速度和计费由服务端决定。历史 UF 条目中的 local/custom 限定由本条更新，其他不变量继续保留。
 - 代码与验证：`runtime/src/injector/`、`runtime/src/models.rs`、`runtime/src/models_adapter.rs`，对应旧 JS 适配及定向测试；覆盖 OpenAI 显式/缺省 provider、菜单选择和请求档位、关闭恢复、远程与非支持模型。界面入口 `launcher/src/App.tsx` 同步“显示 Fast / Ultrafast 选项”，用户说明见中英文 README、`docs/fork-capabilities.md#custom-provider-ultrafast` 和中文更新日志。未把静态参数测试当作真实 OpenAI 请求成功。
-- 新版原生客户端的扩展新建与预热入口同样在入队前准备会话目录；扩展只修改嵌套 `request.config`，保留外层实验标记及预热专用回调。修复针对“菜单可选但新会话未加载速度能力”的实际失败场景，已有内存会话仍需重启后恢复。
+- 新版原生客户端的扩展新建与预热入口同样在入队前准备会话目录；扩展只修改嵌套 `request.config`，保留外层实验标记及预热专用回调。启动恢复等待宿主接口注册，主文档 interactive 时提前安装桥接，避免与原生初始化互锁。修复针对“菜单可选但会话未加载速度能力”的实际失败场景，已有内存会话仍需重启后恢复。
 - 合并时保持菜单、核心模型目录和配置恢复一致；上游等价支持后重新评估。来源分支 `codex/rust-runtime-migration`。
 
 ### 原生 Rust 运行时迁移

@@ -31,7 +31,7 @@ function fixture(resolveCatalog) {
   const request = (method, params) => vm.runInContext(bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify({
     requestId: "fixture", hostId: "local", method, params, timeoutMs: 1000,
   }[key])), context);
-  return { request, sent, listeners };
+  return { request, sent, listeners, context };
 }
 
 test("direct Panel RPC prepares the original thread scope before resuming", async () => {
@@ -79,4 +79,16 @@ test("native extension prepares the nested start request without changing its en
   assert.equal(sent[0].params.daybreakProgramPropagationEnrolled, false);
   assert.equal(sent[0].params.config, undefined);
   assert.equal(original.request.config.model_catalog_json, undefined);
+});
+
+test("startup waits for the host resolver before sending a thread request", async () => {
+  const { request, sent, context } = fixture();
+  const pending = request("thread/start", { cwd: "/fixture/project" });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(sent.length, 0);
+  context.__codexPanelInjection__ = {
+    prepareUltrafastCatalog: () => ({ catalogPath: "/fixture/startup.json" }),
+  };
+  assert.equal((await pending).ok, true);
+  assert.equal(sent[0].params.config.model_catalog_json, "/fixture/startup.json");
 });
