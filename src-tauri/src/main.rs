@@ -4185,7 +4185,10 @@ fn main() {
     if let Some(code) = shared_cli::run_if_requested() {
         std::process::exit(code);
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.invoke_system(include_str!("macos_ipc.js"));
+    let app = builder
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
