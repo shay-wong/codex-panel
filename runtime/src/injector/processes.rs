@@ -339,7 +339,11 @@ pub async fn launch_tcp(
                 cmd.env_remove(key);
             }
         }
-        if std::env::var("CODEX_SPARKLE_ENABLED").as_deref() == Ok("false") {
+        // Codex 启动时会重新开启 Sparkle 的自动检查。
+        if std::env::var("CODEX_SPARKLE_ENABLED").as_deref() == Ok("false")
+            || super::config::codex_auto_update_check_disabled(environment.preferences_file.as_deref())
+                .await
+        {
             cmd.args(["--env", "CODEX_SPARKLE_ENABLED=false"]);
         }
         cmd.args(["-W", "-n", "-a"])
@@ -426,6 +430,10 @@ pub async fn launch_pipe(
     let write_fd = unsafe { OwnedFd::from_raw_fd(write_fd) };
     let (read_raw, write_raw) = (read_fd.as_raw_fd(), write_fd.as_raw_fd());
     let mut cmd = command(executable);
+    #[cfg(target_os = "macos")]
+    if super::config::codex_auto_update_check_disabled(environment.preferences_file.as_deref()).await {
+        cmd.env("CODEX_SPARKLE_ENABLED", "false");
+    }
     cmd.arg(format!("--user-data-dir={}", environment.profile.display()))
         .args([
             "--remote-debugging-pipe",

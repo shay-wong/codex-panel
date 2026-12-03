@@ -36,7 +36,7 @@ export type LauncherSnapshot = {
 };
 export type NativeSettingsMode = "system" | "dialog" | "page";
 export type TerminalLayout = "system" | "bottom" | "right";
-export type LauncherPreferences = { defaultProjectlessChat: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; terminalLayout: TerminalLayout };
+export type LauncherPreferences = { defaultProjectlessChat: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; terminalLayout: TerminalLayout };
 export type LauncherState = {
   snapshot: LauncherSnapshot;
   preferences: LauncherPreferences;
@@ -112,6 +112,8 @@ export function App() {
   const targetCodexBuild = codexUpdateVersions.find(({ build }) => build === selectedCodexBuild)?.build
     ?? codexUpdateVersions.find(({ verified }) => verified)?.build ?? codexUpdateVersions[0]?.build;
   const codexDownloadInProgress = ["preparing", "downloading", "paused", "verifying"].includes(snapshot.codexUpdatePhase);
+  const showCodexDownloadAction = ready && snapshot.codexUpdatePhase !== "failed"
+    && (snapshot.codexUpdateAvailable || snapshot.codexUpdateDownloading);
   const canChooseCodexBuild = ready && snapshot.codexUpdateAvailable && !snapshot.codexUpdateReady
     && !snapshot.codexUpdateChecking && !snapshot.codexUpdateDownloading
     && !codexDownloadInProgress && snapshot.codexUpdatePhase !== "failed" && targetCodexBuild;
@@ -251,7 +253,7 @@ export function App() {
       }
       setUltrafastChoice(null);
       if (key === "sharedSessionBackend") setSharedCliCopied(false);
-      if (key === "customProviderUltrafast" || key === "disableCodexAutoUpdate") {
+      if (key === "customProviderUltrafast" || key === "disableCodexAutoUpdate" || key === "disableCodexAutoUpdateCheck") {
         acceptState(await window.__TAURI__.core.invoke<LauncherState>("launcher_ui_state"));
         setRestartReminderDismissed(false);
       }
@@ -468,8 +470,12 @@ export function App() {
                         {snapshot.codexUpdatePhase === "paused" && <Tooltip content="继续下载"><IconButton id="resumeCodexUpdate" aria-label="继续下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "resume" })}><LinearIcon name="play" /></IconButton></Tooltip>}
                         <Tooltip content="取消下载"><IconButton id="cancelCodexUpdate" aria-label="取消下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "cancel" })}><LinearIcon name="close" /></IconButton></Tooltip>
                       </> : ready && snapshot.codexUpdateReady ? cardAction("installCodexUpdate", "install_codex_update", "安装 Codex 更新并重启", <LinearIcon name="package" />)
-                        : ready && snapshot.codexUpdatePhase !== "failed" && (snapshot.codexUpdateAvailable || snapshot.codexUpdateDownloading) ? <Tooltip content={snapshot.codexUpdateDownloading ? "正在下载并验证官方更新包" : "直接下载更新，完成后可安装并重启"}><IconButton id="downloadCodexUpdate" aria-label={snapshot.codexUpdateDownloading ? "正在下载更新…" : "下载更新"} size="2" variant="soft" {...actionProps("download_codex_update", snapshot.codexUpdateDownloading || snapshot.codexUpdateChecking, targetCodexBuild ? { targetBuild: targetCodexBuild } : undefined)} loading={busyAction === "download_codex_update" || snapshot.codexUpdateDownloading}><LinearIcon name="download" /></IconButton></Tooltip>
-                        : <Tooltip content={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"}><IconButton id="checkCodexUpdates" aria-label={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"} size="2" variant="soft" {...actionProps("check_codex_updates", !ready || snapshot.codexUpdateChecking)} loading={busyAction === "check_codex_updates" || snapshot.codexUpdateChecking}><span className="action-icon" aria-hidden="true">↻</span></IconButton></Tooltip>}
+                        : <>
+                          {(!showCodexDownloadAction || (preferences?.disableCodexAutoUpdateCheck && !snapshot.codexUpdateDownloading)) &&
+                            <Tooltip content={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"}><IconButton id="checkCodexUpdates" aria-label={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"} size="2" variant="soft" {...actionProps("check_codex_updates", !ready || snapshot.codexUpdateChecking)} loading={busyAction === "check_codex_updates" || snapshot.codexUpdateChecking}><span className="action-icon" aria-hidden="true">↻</span></IconButton></Tooltip>}
+                          {showCodexDownloadAction &&
+                            <Tooltip content={snapshot.codexUpdateDownloading ? "正在下载并验证官方更新包" : "直接下载更新，完成后可安装并重启"}><IconButton id="downloadCodexUpdate" aria-label={snapshot.codexUpdateDownloading ? "正在下载更新…" : "下载更新"} size="2" variant="soft" {...actionProps("download_codex_update", snapshot.codexUpdateDownloading || snapshot.codexUpdateChecking, targetCodexBuild ? { targetBuild: targetCodexBuild } : undefined)} loading={busyAction === "download_codex_update" || snapshot.codexUpdateDownloading}><LinearIcon name="download" /></IconButton></Tooltip>}
+                        </>}
                     </Flex>
                   </Flex>
                   <div className="preference-rows">
@@ -477,6 +483,10 @@ export function App() {
                       <span style={{ display: "block" }}>保存时关闭 Codex 自动安装。通过 Panel 重启后停用内置更新器，仍可在 Panel 手动更新。</span>
                       <span style={{ display: "block" }}>关闭开关可恢复原来的自动安装偏好。已下载的更新仍可能在本次退出时安装。</span>
                     </>} checked={preferences?.disableCodexAutoUpdate ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdate", enabled)} />
+                    <Setting id="disableCodexAutoUpdateCheck" title="禁止 Codex 自动检查更新" detail={<>
+                      <span style={{ display: "block" }}>开启后暂停自动查询。通过 Panel 重启 Codex 后停用内置更新器，仍可在这里手动检查。</span>
+                      <span style={{ display: "block" }}>关闭开关可恢复原来的自动检查偏好。</span>
+                    </>} checked={preferences?.disableCodexAutoUpdateCheck ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdateCheck", enabled)} />
                   </div>
                 </div>}
               </div>

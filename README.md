@@ -26,6 +26,8 @@ On macOS, choose a target in the **Codex 更新** card and select **Download upd
 
 On macOS, turn on **Overview → Features & maintenance → Codex 更新 → 禁止 Codex 自动更新** to immediately turn off the Codex preference for automatic download and installation. Restart Codex through Panel to disable its built-in updater. You can still update manually through Panel. An update Codex already downloaded may install when it quits. [Update controls](docs/fork-capabilities.md#codex-updates-through-panel)
 
+The same card offers **禁止 Codex 自动检查更新** (Disable automatic Codex update checks). It pauses Panel’s scheduled checks for Codex updates. Restart Codex through Panel to stop its built-in updater, then use **Check for updates** in the card for manual checks. [Update controls](docs/fork-capabilities.md#codex-updates-through-panel)
+
 Network failures during Codex update checks or downloads show a short retry message. Open **运行日志** (Runtime log) for full system diagnostics.
 
 Connection notifications keep the last Codex update result visible; they do not reset it to “Reading update status” between checks.

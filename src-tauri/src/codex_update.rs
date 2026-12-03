@@ -15,14 +15,20 @@ use uuid::Uuid;
 
 pub(super) const CODEX_PREFERENCES_DOMAIN: &str = "com.openai.codex";
 
+#[derive(Clone, Copy)]
+pub(super) enum AutomaticUpdatePreference {
+    Installation,
+    Checks,
+}
+
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum AutomaticInstallation {
+pub(super) enum SavedUpdatePreference {
     Unset,
     Value(Vec<u8>),
 }
 
-impl AutomaticInstallation {
+impl SavedUpdatePreference {
     fn capture(value: Option<&AnyObject>) -> Result<Self, String> {
         let Some(value) = value else {
             return Ok(Self::Unset);
@@ -56,55 +62,73 @@ impl AutomaticInstallation {
             }
         }
         if !defaults.synchronize() {
-            return Err("无法保存 Codex 自动安装偏好".into());
+            return Err("无法保存 Codex 更新偏好".into());
         }
         Ok(())
     }
 }
 
-pub(super) fn set_automatic_installation_blocked(
+pub(super) fn set_automatic_update_blocked(
     path: &Path,
     preferences: &mut super::LauncherPreferences,
     domain: &str,
+    preference: AutomaticUpdatePreference,
     blocked: bool,
 ) -> Result<(), String> {
     let mut next = preferences.clone();
-    next.disable_codex_auto_update = blocked;
-    if !blocked && preferences.codex_automatic_installation_before_block.is_none() {
-        if preferences.disable_codex_auto_update {
-            super::write_preferences(path, &next)?;
-            *preferences = next;
-        }
-        return Ok(());
-    }
-
     autoreleasepool(|_| {
-        let previous = preferences.codex_automatic_installation_before_block.as_ref();
+        let (key, was_blocked, previous, saved) = match preference {
+            AutomaticUpdatePreference::Installation => {
+                next.disable_codex_auto_update = blocked;
+                (
+                    "SUAutomaticallyUpdate",
+                    preferences.disable_codex_auto_update,
+                    preferences.codex_automatic_installation_before_block.as_ref(),
+                    &mut next.codex_automatic_installation_before_block,
+                )
+            }
+            AutomaticUpdatePreference::Checks => {
+                next.disable_codex_auto_update_check = blocked;
+                (
+                    "SUEnableAutomaticChecks",
+                    preferences.disable_codex_auto_update_check,
+                    preferences.codex_automatic_checks_before_block.as_ref(),
+                    &mut next.codex_automatic_checks_before_block,
+                )
+            }
+        };
+        if !blocked && previous.is_none() {
+            if was_blocked {
+                super::write_preferences(path, &next)?;
+                *preferences = next;
+            }
+            return Ok(());
+        }
+
         let domain = NSString::from_str(domain);
-        let key = NSString::from_str("SUAutomaticallyUpdate");
+        let key = NSString::from_str(key);
         let defaults = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&domain))
-            .ok_or("无法打开 Codex 自动安装偏好")?;
-        let current = AutomaticInstallation::capture(
+            .ok_or("无法打开 Codex 更新偏好")?;
+        let current = SavedUpdatePreference::capture(
             defaults
                 .persistentDomainForName(&domain)
                 .and_then(|values| values.objectForKey(&key))
                 .as_deref(),
         )?;
-        let disabled = AutomaticInstallation::capture(Some(&NSNumber::numberWithBool(false)))?;
+        let disabled = SavedUpdatePreference::capture(Some(&NSNumber::numberWithBool(false)))?;
         let target = if blocked {
             if previous.is_none() {
-                next.codex_automatic_installation_before_block = Some(current.clone());
+                *saved = Some(current.clone());
             }
             &disabled
         } else {
-            next.codex_automatic_installation_before_block = None;
+            *saved = None;
             previous.filter(|_| current == disabled).unwrap_or(&current)
         };
         let changed = &current != target;
 
         // 开启时先保存原值，确保进程退出后仍可恢复。
-        let save_before_block =
-            blocked && (!preferences.disable_codex_auto_update || previous.is_none());
+        let save_before_block = blocked && (!was_blocked || previous.is_none());
         if save_before_block {
             super::write_preferences(path, &next)?;
         }
@@ -123,7 +147,7 @@ pub(super) fn set_automatic_installation_blocked(
                     if save_before_block {
                         *preferences = next;
                     }
-                    return Err(format!("{error}。无法恢复 Codex 自动安装偏好。{restore}"));
+                    return Err(format!("{error}。无法恢复 Codex 更新偏好。{restore}"));
                 }
             }
             if save_before_block {
@@ -407,13 +431,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn automatic_installation_block_round_trips_the_system_preference() {
+    fn automatic_update_switches_round_trip_their_system_preferences() {
         let id = Uuid::new_v4();
         let domain = format!("com.shay.codex-panel.tests.{id}");
         let path = std::env::temp_dir()
             .join(format!("panel-sparkle-{id}"))
             .join("preferences.json");
-        let key = "SUAutomaticallyUpdate";
         let defaults = |args: &[&str]| Command::new("/usr/bin/defaults").args(args).output().unwrap();
         let read = |key| {
             let output = defaults(&["read", &domain, key]);
@@ -422,39 +445,52 @@ mod tests {
                 .success()
                 .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
         };
-        assert!(
-            defaults(&["write", &domain, "SUEnableAutomaticChecks", "-bool", "true"])
-                .status.success()
-        );
-        assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
+        use AutomaticUpdatePreference::{Checks, Installation};
+        let installation = "SUAutomaticallyUpdate";
+        let checks = "SUEnableAutomaticChecks";
+        for (preference, key, other_key) in [
+            (Installation, installation, checks),
+            (Checks, checks, installation),
+        ] {
+            for key in [key, other_key] {
+                assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
+            }
+            let set = |preferences: &mut super::super::LauncherPreferences, enabled| {
+                set_automatic_update_blocked(&path, preferences, &domain, preference, enabled).unwrap();
+            };
 
-        let mut preferences = super::super::LauncherPreferences::default();
-        preferences.disable_codex_auto_update = true; // 已开启开关的旧版配置。
-        super::super::write_preferences(&path, &preferences).unwrap();
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
-        assert_eq!(read(key).as_deref(), Some("0"));
-        assert_eq!(read("SUEnableAutomaticChecks").as_deref(), Some("1"));
-        let mut preferences = super::super::read_preferences(&path).unwrap();
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
-        assert_eq!(read(key).as_deref(), Some("1"));
+            let mut preferences = super::super::LauncherPreferences::default();
+            preferences.disable_codex_auto_update = matches!(preference, Installation);
+            super::super::write_preferences(&path, &preferences).unwrap();
+            set(&mut preferences, true);
+            assert_eq!(read(key).as_deref(), Some("0"));
+            assert_eq!(read(other_key).as_deref(), Some("1"));
+            let mut preferences = super::super::read_preferences(&path).unwrap();
+            assert!(match preference {
+                Installation => preferences.disable_codex_auto_update,
+                Checks => preferences.disable_codex_auto_update_check,
+            });
+            set(&mut preferences, false);
+            assert_eq!(read(key).as_deref(), Some("1"));
 
-        assert!(defaults(&["delete", &domain, key]).status.success());
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
-        assert_eq!(read(key).as_deref(), Some("0"));
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
-        assert_eq!(read(key), None);
+            assert!(defaults(&["delete", &domain, key]).status.success());
+            set(&mut preferences, true);
+            assert_eq!(read(key).as_deref(), Some("0"));
+            set(&mut preferences, false);
+            assert_eq!(read(key), None);
 
-        assert!(defaults(&["write", &domain, key, "-string", "false"]).status.success());
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
-        assert_eq!(read(key).as_deref(), Some("0"));
-        let mut preferences = super::super::read_preferences(&path).unwrap();
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
-        assert_eq!(read(key).as_deref(), Some("false"));
+            assert!(defaults(&["write", &domain, key, "-string", "false"]).status.success());
+            set(&mut preferences, true);
+            assert_eq!(read(key).as_deref(), Some("0"));
+            let mut preferences = super::super::read_preferences(&path).unwrap();
+            set(&mut preferences, false);
+            assert_eq!(read(key).as_deref(), Some("false"));
 
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
-        assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
-        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
-        assert_eq!(read(key).as_deref(), Some("1"));
+            set(&mut preferences, true);
+            assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
+            set(&mut preferences, false);
+            assert_eq!(read(key).as_deref(), Some("1"));
+        }
         assert!(defaults(&["delete", &domain]).status.success());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

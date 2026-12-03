@@ -113,7 +113,7 @@ it("keeps launcher feedback, live status and global preferences working through 
       updateMessage: "尚未检查更新。", updateNotes: null, updateAvailable: false, updateReady: false, codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false,
       appPath: "/disposable/Codex.app",
     },
-    preferences: { defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" },
+    preferences: { defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" },
     autostart: true, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log",
   };
   let statusListener!: (event: { payload: LauncherSnapshot }) => void;
@@ -145,6 +145,10 @@ it("keeps launcher feedback, live status and global preferences working through 
       current.preferences = { ...current.preferences, [args?.key as keyof LauncherPreferences]: args?.enabled };
       if (args?.key === "customProviderUltrafast") current.codexRestartReminder = "Ultrafast";
       if (args?.key === "disableCodexAutoUpdate") current.codexRestartReminder = "Codex 自动更新";
+      if (args?.key === "disableCodexAutoUpdateCheck") {
+        current.codexRestartReminder = "Codex 自动检查更新";
+        if (args.enabled) current.snapshot.codexUpdateMessage = "自动检查已关闭，可手动检查更新。";
+      }
       return { ...current.preferences };
     }
     if (command === "set_usage_animation_mode") {
@@ -252,6 +256,34 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(screen.getByText(/Codex 自动更新 设置已保存/)).toBeTruthy();
   await click(autoUpdate);
   expect(current.preferences.disableCodexAutoUpdate).toBe(false);
+
+  const autoCheck = within(document.getElementById("codexUpdateComponent")!).getByRole("switch", { name: "禁止 Codex 自动检查更新" });
+  expect(autoCheck.getAttribute("aria-checked")).toBe("false");
+  await click(autoCheck);
+  expect(invoke).toHaveBeenCalledWith("set_launcher_preference", { key: "disableCodexAutoUpdateCheck", enabled: true });
+  expect(autoCheck.getAttribute("aria-checked")).toBe("true");
+  expect(autoUpdate.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText(/Codex 自动检查更新 设置已保存/)).toBeTruthy();
+  expect(screen.getByText("自动检查已关闭，可手动检查更新。")).toBeTruthy();
+  expect(button("checkCodexUpdates").disabled).toBe(false);
+  await publish({ codexUpdateAvailable: true, codexUpdatePhase: "", codexUpdateMessage: "发现新版本 26.new" });
+  expect(button("downloadCodexUpdate").disabled).toBe(false);
+  expect(button("checkCodexUpdates").disabled).toBe(false);
+  const checksWithAutoCheckDisabled = invoke.mock.calls.filter(([command]) => command === "check_codex_updates").length;
+  await click(button("checkCodexUpdates"));
+  await advance(300);
+  expect(invoke.mock.calls.filter(([command]) => command === "check_codex_updates")).toHaveLength(checksWithAutoCheckDisabled + 1);
+  await publish({ codexUpdateDownloading: true, codexUpdatePhase: "downloading" });
+  expect(button("checkCodexUpdates")).toBeNull();
+  await publish({ codexUpdateReady: true, codexUpdateDownloading: false, codexUpdatePhase: "ready" });
+  expect(button("installCodexUpdate")).toBeTruthy();
+  expect(button("checkCodexUpdates")).toBeNull();
+  await publish({ codexUpdateReady: false, codexUpdateAvailable: true, codexUpdatePhase: "" });
+  await click(autoCheck);
+  expect(invoke).toHaveBeenCalledWith("set_launcher_preference", { key: "disableCodexAutoUpdateCheck", enabled: false });
+  expect(autoCheck.getAttribute("aria-checked")).toBe("false");
+  expect(button("checkCodexUpdates")).toBeNull();
+  await publish({ codexUpdateAvailable: false });
 
   await publish({ phase: "waiting", codexUpdateReady: false });
   expect(document.getElementById("codexUpdateComponent")).toBeTruthy();
@@ -395,7 +427,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(button("copySharedCliCommand")).toBeNull();
   selectTab("聊天");
   await click(screen.getByRole("switch", { name: "隐藏额度耗尽提示" }));
-  expect(current.preferences).toEqual({ defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: true, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" });
+  expect(current.preferences).toEqual({ defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: true, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" });
   selectTab("模型与高级");
   const quotaFix = screen.getByRole("switch", { name: "移除账号额度不足时 API 发送限制" });
   const restartCount = invoke.mock.calls.filter(([command]) => command === "reconnect_codex").length;
@@ -571,7 +603,7 @@ it("opens pets from its own navigation page and refreshes the real selection whe
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const state: LauncherState = {
     snapshot: { phase: "running", version: "test", message: "Ready", childPid: 1, embeddedVisible: true, threadTabsPhase: "ready", threadTabsMessage: "", nativeAdaptersPhase: "ready", nativeAdaptersMessage: "", nativeAdaptersFeatures: [], openRequestPending: false, updateMessage: "", updateNotes: null, updateAvailable: false, updateReady: false, codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false, appPath: "/disposable/Codex.app" },
-    preferences: { defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" },
+    preferences: { defaultProjectlessChat: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", terminalLayout: "bottom" },
     autostart: false, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log",
   };
   let selected: string | null = "panel-lumi";

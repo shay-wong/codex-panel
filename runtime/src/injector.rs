@@ -1129,6 +1129,7 @@ async fn control_action(
     startup: Option<&str>,
     updates: &Arc<crate::codex_update::UpdateManager>,
     checks: &Arc<tokio::sync::Mutex<UpdateCheck>>,
+    preferences_file: Option<&Path>,
 ) -> Result<Value, ApiError> {
     match request["action"].as_str().unwrap_or("") {
         "status" => {
@@ -1138,6 +1139,7 @@ async fn control_action(
                 targets,
                 updates,
                 checks,
+                preferences_file,
             )
             .await
             {
@@ -1228,7 +1230,9 @@ async fn control_action(
         | "download-codex-update"
         | "pause-codex-update"
         | "resume-codex-update"
-        | "cancel-codex-update" => update_action(request, targets, updates, checks).await,
+        | "cancel-codex-update" => {
+            update_action(request, targets, updates, checks, preferences_file).await
+        }
         "pet-selection" | "use-lumi" | "cancel-lumi" | "use-pet" | "cancel-pet" => {
             let target = targets
                 .values()
@@ -1309,6 +1313,7 @@ async fn update_action(
     targets: &BTreeMap<String, Target>,
     updates: &Arc<crate::codex_update::UpdateManager>,
     checks: &Arc<tokio::sync::Mutex<UpdateCheck>>,
+    preferences_file: Option<&Path>,
 ) -> Result<Value, ApiError> {
     if !cfg!(target_os = "macos") {
         return Err(ApiError::new(
@@ -1349,12 +1354,17 @@ async fn update_action(
             let native = update_bindings::native_state(&target.connection)
                 .await
                 .unwrap_or(json!({"ready":false,"downloading":false,"progress":null}));
+            let automatic_checks_blocked =
+                config::codex_auto_update_check_disabled(preferences_file).await;
             let mut state = checks.lock().await;
             let expired = state
                 .started
                 .is_none_or(|started| started.elapsed() >= Duration::from_secs(15 * 60));
             let force = action == "check-codex-updates";
-            if !state.working && (expired || force) {
+            if !state.working && (force || (expired && !automatic_checks_blocked)) {
+                if force {
+                    updates.clear_inactive_download_status().await;
+                }
                 state.started = Some(Instant::now());
                 state.result = None;
                 state.working = true;
@@ -1380,13 +1390,16 @@ async fn update_action(
                 });
             }
             let result = state.result.clone().unwrap_or(Value::Null);
+            let checking = result.is_null() && (state.working || !automatic_checks_blocked);
             drop(state);
             let message = if native["ready"] == true {
                 "更新已下载，可安装并重新连接".to_owned()
             } else if native["downloading"] == true {
                 "Codex 正在下载更新".to_owned()
-            } else if result.is_null() {
+            } else if checking {
                 "正在检查更新…".into()
+            } else if result.is_null() {
+                "自动检查已关闭，可手动检查更新。".into()
             } else {
                 match result["status"].as_str() {
                     Some("available") => format!(
@@ -1405,7 +1418,7 @@ async fn update_action(
                 }
             };
             // 官方清单仅供管理器保留；前端只得到版本和显示状态。
-            json!({"ready":native["ready"],"available":result["status"]=="available","downloading":native["downloading"],"checking":result.is_null()&&native["ready"]!=true&&native["downloading"]!=true,"message":message,"versions":if native["ready"]==true||native["downloading"]==true{json!([])}else{result["versions"].clone()}})
+            json!({"ready":native["ready"],"available":result["status"]=="available","downloading":native["downloading"],"checking":checking&&native["ready"]!=true&&native["downloading"]!=true,"message":message,"versions":if native["ready"]==true||native["downloading"]==true{json!([])}else{result["versions"].clone()}})
         }
     };
     let mut response = json!({"ready":true,"codexUpdateReady":status["ready"],"codexUpdateAvailable":status["available"],"codexUpdateDownloading":status["downloading"],"codexUpdatePhase":status.get("phase").cloned().unwrap_or(json!("")),"codexUpdateMessage":status["message"],"codexUpdateChecking":status.get("checking").cloned().unwrap_or(json!(false)),"codexUpdateVersions":status["versions"].as_array().cloned().unwrap_or_default()});
@@ -1769,7 +1782,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     let result=if request.value["action"]=="shutdown"{stop=true;Ok(json!({"stopping":true}))}
                         else if request.value["action"]=="open"&&!targets.values().any(|target|!target.connection.is_closed()){
                             open_pending=true;Ok(json!({"ready":false,"opening":true}))
-                        }else{control_action(&request.value,&targets,&hash,options.startup_token.as_deref(),&updates,&update_checks).await};
+                        }else{control_action(&request.value,&targets,&hash,options.startup_token.as_deref(),&updates,&update_checks,environment.preferences_file.as_deref()).await};
                     #[cfg(windows)]
                     if request.value["action"]=="open"&&result.is_ok(){if let Some(pid)=codex.as_ref().and_then(processes::ManagedProcess::id){if let Err(error)=crate::windows_codex::activate_windows_window(pid).await{eprintln!("Panel foreground: {error}");}}}
                     let _=request.response.send(result);
@@ -1977,6 +1990,7 @@ mod tests {
         let (client, server) = tokio::io::duplex(16384);
         let (reader, writer) = tokio::io::split(client);
         let connection = cdp::Connection::pipe(reader, writer);
+        let (channel_reads, mut read_channel) = mpsc::unbounded_channel();
         let peer = tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(server);
             let mut reader = BufReader::new(reader);
@@ -1986,6 +2000,9 @@ mod tests {
                 bytes.pop();
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
                 let expression = request["params"]["expression"].as_str().unwrap();
+                if expression.contains(")(\"channel\",null);") {
+                    channel_reads.send(()).unwrap();
+                }
                 let value = if expression.contains("window.__codexPanelInjection__") {
                     json!({"sourceHash":"fixture","startupToken":null,"entryMounted":true,"pageVisible":true,"threadTabsReady":true,"heartbeatAt":chrono::Utc::now().timestamp_millis()})
                 } else { json!({"needsNativeUpdateBinding":true}) };
@@ -2003,13 +2020,65 @@ mod tests {
         let updates = crate::codex_update::UpdateManager::new(directory.path().join("Codex.app"), directory.path().join("data"), directory.path().join("assets"));
         for result in [None, Some(json!({"status":"error","error":"Native update binding unavailable"})), Some(json!({"status":"up_to_date","versions":[]}))] {
             let checks = Arc::new(tokio::sync::Mutex::new(UpdateCheck { started: Some(Instant::now()), result, working: false }));
-            let status = control_action(&json!({"action":"status"}), &targets, "fixture", None, &updates, &checks).await.unwrap();
+            let status = control_action(&json!({"action":"status"}), &targets, "fixture", None, &updates, &checks, None).await.unwrap();
             assert_eq!(status["ready"], true);
             assert_eq!(status["pageVisible"], true);
             assert_eq!(status["threadTabsReady"], true);
             assert_eq!(status["status"]["pageVisible"], true);
             assert_eq!(status["codexUpdateVersions"], json!([]));
         }
+        let preferences = directory.path().join("preferences.json");
+        tokio::fs::write(&preferences, r#"{"disableCodexAutoUpdateCheck":true}"#)
+            .await
+            .unwrap();
+        let checks = Arc::new(tokio::sync::Mutex::new(UpdateCheck {
+            started: None,
+            result: None,
+            working: false,
+        }));
+        let poll = json!({"action":"status"});
+        let manual_check = json!({"action":"check-codex-updates"});
+        let request = |request| control_action(request, &targets, "fixture", None, &updates, &checks, Some(&preferences));
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateChecking"], false);
+        assert_eq!(status["codexUpdateMessage"], "自动检查已关闭，可手动检查更新。");
+        assert_eq!(status["codexUpdateVersions"], json!([]));
+        assert!(checks.lock().await.started.is_none());
+        assert!(matches!(read_channel.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        let status = request(&manual_check).await.unwrap();
+        assert_eq!(status["codexUpdateChecking"], true);
+        let mut wait_for_check = async || {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            tokio::time::timeout_at(deadline, read_channel.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::timeout_at(deadline, async {
+                while checks.lock().await.working {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        wait_for_check().await;
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateChecking"], false);
+        assert_eq!(status["codexUpdateMessage"], "暂时无法检查更新：Codex 原生更新接口尚未适配");
+
+        let expired = Instant::now() - Duration::from_secs(15 * 60);
+        checks.lock().await.started = Some(expired);
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateChecking"], false);
+        assert_eq!(checks.lock().await.started, Some(expired));
+
+        tokio::fs::write(&preferences, r#"{"disableCodexAutoUpdateCheck":false}"#)
+            .await
+            .unwrap();
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateChecking"], true);
+        wait_for_check().await;
         assert_eq!(managed_status(&BTreeMap::new(), "fixture", None).await.unwrap()["pageVisible"], false);
         connection.close();
         peer.await.unwrap();

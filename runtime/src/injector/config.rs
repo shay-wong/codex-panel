@@ -1,5 +1,8 @@
 use crate::ApiError;
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -209,6 +212,17 @@ pub fn setting(name: &str) -> Option<String> {
             .filter(|value| !value.trim().is_empty())
             .map(|s| s.trim().to_owned())
     })
+}
+
+pub(super) async fn codex_auto_update_check_disabled(preferences_file: Option<&Path>) -> bool {
+    let Some(path) = preferences_file else {
+        return false;
+    };
+    tokio::fs::read(path)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|preferences| preferences["disableCodexAutoUpdateCheck"] == true)
 }
 
 pub fn identifier(value: &str, max: usize) -> bool {

@@ -26,6 +26,8 @@ macOS 上，可在「Codex 更新」卡片选择目标版本。列表提供适�
 
 在 macOS 的 **运行概览 → 功能与维护 → Codex 更新** 打开「禁止 Codex 自动更新」，Panel 会立即关闭 Codex 的自动下载安装偏好。通过 Panel 重启 Codex 后，内置更新器会停用，仍可在 Panel 手动更新。Codex 已下载的更新可能在退出时安装。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)
 
+同一张卡片的「禁止 Codex 自动检查更新」会暂停 Panel 对 Codex 版本的定时查询。通过 Panel 重启 Codex 后，内置更新器也会停用。手动检查仍可在卡片上操作。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)
+
 Codex 更新检查或下载发生网络错误时，卡片显示简短的重试提示，完整系统诊断可通过“运行日志”查看。
 
 连接通知会保留最近的 Codex 更新结果，不再反复切回“正在读取更新状态…”。

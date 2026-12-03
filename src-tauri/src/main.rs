@@ -305,9 +305,14 @@ struct LauncherPreferences {
     show_custom_provider_dot: bool,
     #[serde(default)]
     disable_codex_auto_update: bool,
+    #[serde(default)]
+    disable_codex_auto_update_check: bool,
     #[cfg(target_os = "macos")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    codex_automatic_installation_before_block: Option<codex_update::AutomaticInstallation>,
+    codex_automatic_installation_before_block: Option<codex_update::SavedUpdatePreference>,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_automatic_checks_before_block: Option<codex_update::SavedUpdatePreference>,
     #[serde(default = "enabled_by_default")]
     pet_sounds: bool,
     #[serde(default)]
@@ -350,8 +355,11 @@ impl Default for LauncherPreferences {
             custom_provider_ultrafast: false,
             show_custom_provider_dot: false,
             disable_codex_auto_update: false,
+            disable_codex_auto_update_check: false,
             #[cfg(target_os = "macos")]
             codex_automatic_installation_before_block: None,
+            #[cfg(target_os = "macos")]
+            codex_automatic_checks_before_block: None,
             shared_session_backend: false,
             default_projectless_chat: false,
             native_settings_mode: NativeSettingsMode::System,
@@ -704,16 +712,25 @@ fn update_preferences(
 }
 
 #[cfg(target_os = "macos")]
-fn apply_saved_codex_automatic_installation(state: &LauncherState) {
+fn apply_saved_codex_update_preferences(state: &LauncherState) {
+    use codex_update::AutomaticUpdatePreference::{Checks, Installation};
+
     let mut preferences = state.preferences.lock().unwrap();
-    if preferences.disable_codex_auto_update {
-        if let Err(error) = codex_update::set_automatic_installation_blocked(
+    for (preference, blocked) in [
+        (Installation, preferences.disable_codex_auto_update),
+        (Checks, preferences.disable_codex_auto_update_check),
+    ] {
+        if !blocked {
+            continue;
+        }
+        if let Err(error) = codex_update::set_automatic_update_blocked(
             &state.preferences_path,
             &mut preferences,
             codex_update::CODEX_PREFERENCES_DOMAIN,
+            preference,
             true,
         ) {
-            append_log(state, &format!("无法同步 Codex 自动安装偏好。{error}"));
+            append_log(state, &format!("无法同步 Codex 更新偏好。{error}"));
         }
     }
 }
@@ -3585,7 +3602,7 @@ async fn set_launcher_preference(
     enabled: bool,
     update_model_discovery: Option<bool>,
 ) -> Result<LauncherPreferences, String> {
-    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "sharedSessionBackend" | "defaultProjectlessChat" | "petSounds") {
+    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "defaultProjectlessChat" | "petSounds") {
         return Err("未知的偏好设置".to_string());
     }
     if update_model_discovery == Some(true) {
@@ -3595,19 +3612,27 @@ async fn set_launcher_preference(
         run_model_configuration(app.clone(), if enabled { "enable-discovery" } else { "remove-discovery" }, None, None).await?;
     }
     #[cfg(target_os = "macos")]
-    if key == "disableCodexAutoUpdate" {
+    if matches!(key.as_str(), "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck") {
+        use codex_update::AutomaticUpdatePreference::{Checks, Installation};
+
+        let (preference, label) = if key == "disableCodexAutoUpdateCheck" {
+            (Checks, "Codex 自动检查更新")
+        } else {
+            (Installation, "Codex 自动更新")
+        };
         let preferences = {
             let mut preferences = state.preferences.lock().unwrap();
-            codex_update::set_automatic_installation_blocked(
+            codex_update::set_automatic_update_blocked(
                 &state.preferences_path,
                 &mut preferences,
                 codex_update::CODEX_PREFERENCES_DOMAIN,
+                preference,
                 enabled,
             )?;
             preferences.clone()
         };
-        if let Err(error) = mark_codex_restart_required(&app, &state, "Codex 自动更新") {
-            append_log(&state, &format!("无法保存 Codex 自动更新的重启提醒。{error}"));
+        if let Err(error) = mark_codex_restart_required(&app, &state, label) {
+            append_log(&state, &format!("无法保存 {label} 的重启提醒。{error}"));
         }
         return Ok(preferences);
     }
@@ -3623,6 +3648,7 @@ async fn set_launcher_preference(
         "customProviderUltrafast" => preferences.custom_provider_ultrafast = enabled,
         "showCustomProviderDot" => preferences.show_custom_provider_dot = enabled,
         "disableCodexAutoUpdate" => preferences.disable_codex_auto_update = enabled,
+        "disableCodexAutoUpdateCheck" => preferences.disable_codex_auto_update_check = enabled,
         "sharedSessionBackend" => preferences.shared_session_backend = enabled,
         "defaultProjectlessChat" => preferences.default_projectless_chat = enabled,
         "petSounds" => preferences.pet_sounds = enabled,
@@ -4336,7 +4362,7 @@ fn main() {
             ));
             app.manage(state.clone());
             #[cfg(target_os = "macos")]
-            apply_saved_codex_automatic_installation(&state);
+            apply_saved_codex_update_preferences(&state);
             if let (Some(window), Some(size)) = (app.get_webview_window("main"), preferences.window_size.filter(|size| size.valid())) {
                 window.set_size(tauri::LogicalSize::new(size.width, size.height))?;
             }

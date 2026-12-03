@@ -509,6 +509,14 @@ impl UpdateManager {
     pub async fn current(&self) -> Option<Value> {
         self.inner.lock().await.status.clone()
     }
+    pub async fn clear_inactive_download_status(&self) {
+        let mut inner = self.inner.lock().await;
+        if inner.status.as_ref().is_some_and(|status| {
+            matches!(status["phase"].as_str(), Some("failed" | "cancelled"))
+        }) {
+            inner.status = None;
+        }
+    }
     pub async fn check(self: &Arc<Self>, channel: Value) -> Result<Value, ApiError> {
         if !cfg!(target_os = "macos") {
             return Err(error("直接下载 Codex 更新目前仅支持 macOS"));

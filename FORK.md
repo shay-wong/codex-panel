@@ -712,6 +712,8 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 - 正在运行的 Codex 可能改写自动下载偏好，已下载的更新仍可能在退出时安装。保存开关后显示重启提醒。受管启动时，`start_launcher_locked` 传入 `CODEX_SPARKLE_ENABLED=false`，原生运行时通过 macOS `open --env` 传给新进程，Codex 跳过内置更新器初始化。Panel 提供手动检查、下载、验签和安装。
 - 实现在 `launcher/src/App.tsx`、`src-tauri/src/main.rs`、`src-tauri/src/codex_update.rs` 和 `runtime/src/injector/processes.rs`。验证入口为 `launcher/src/App.spec.tsx`、`test/codex-window-target.test.mjs` 和隔离偏好域中的 Rust 读写检查。
 - 用户说明见中英文 README、中文 `CHANGELOG.md` 和 `docs/fork-capabilities.md#codex-updates-through-panel`。通过 `git log -S'SUAutomaticallyUpdate' -- src-tauri/src/codex_update.rs` 定位原生偏好同步。合并须保留原值恢复、启动前禁用更新器和 Panel 手动更新。用户明确移除此配置或原生提供等价控制后重新评估。
+- 本次新增的 `disableCodexAutoUpdateCheck` 独立保存，默认关闭。它复用 `src-tauri/src/codex_update.rs` 的原值恢复逻辑，立即将 `SUEnableAutomaticChecks` 设为 `false`。Codex build 33106 的 Sparkle 初始化会将该键改回开启。Rust 注入器在每次启动 Codex 时读取此开关，复用 `CODEX_SPARKLE_ENABLED=false` 停用内置更新器。任一更新开关开启时都能停用内置更新器。
+- `runtime/src/injector.rs` 在后台状态轮询时读取同一偏好，启用开关后暂停首次及每 15 分钟的官方清单查询。`check-codex-updates` 仍发起主动检查。隔离 CDP 回放覆盖暂停、手动请求、结果回读和恢复查询。Launcher 组件及隔离浏览器验证了开关和手动入口，隔离 macOS 偏好域验证了两个原生键的独立写入与恢复。可用 `git log -S'disableCodexAutoUpdateCheck' -- runtime/src/injector/config.rs` 定位本次实现。
 
 ### 本次用量动画与计数修复
 
