@@ -131,6 +131,14 @@ test("composer status follows its own thread and removes values on Home", async 
     assert.equal(line.querySelectorAll('svg[aria-hidden="true"][stroke="currentColor"]').length, 2);
     assert.equal(line.parentElement.hasAttribute("data-composer-footer-responsive"), true);
     assert.equal(line.previousElementSibling.hasAttribute("data-composer-trailing-controls"), true);
+    const footer = line.parentElement;
+    const trailingControls = footer.querySelector("[data-composer-trailing-controls]");
+    // 模拟原生发送区重绘后追加新控件，不能让统计留在控件前面参与网格排布。
+    trailingControls.replaceWith(trailingControls.cloneNode(true));
+    footer.append(footer.querySelector("[data-composer-trailing-controls]"));
+    await dom.window.pollUsage();
+    assert.equal(footer.lastElementChild, line);
+    assert.equal(line.previousElementSibling.hasAttribute("data-composer-trailing-controls"), true);
     dom.window.renderUsage(line, { speed: null, cache: null, inProgress: true });
     assert.equal(line.querySelectorAll('.codex-panel-usage-dots i').length, 3);
     assert.match(line.querySelector('[data-usage-speed]').textContent, /--\s*tok\/s/);
