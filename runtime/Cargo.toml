@@ -1,6 +1,6 @@
 [package]
 name = "codex-panel-runtime"
-version = "0.7.3-fork"
+version = "0.7.4-fork"
 edition = "2021"
 rust-version = "1.88"
 publish = false
