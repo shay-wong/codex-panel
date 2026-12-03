@@ -440,8 +440,14 @@ export function rewriteRspackThreadTabs(source, context) {
   const registryAsts = [...new Set([registry.ast, ...(registryModules ? candidates(registryModules[0]) : [])])];
   const emitters = [];
   for (const tree of registryAsts) for (const setter of calls(tree, tree.factory).filter(call => member(call.callee, 'set')
-    && same(tree, unwrap(call.callee).object, registry.ast, registry.node) && objectWith(tree.value(call.arguments[1]), ['composerId']))) {
+    && same(tree, unwrap(call.callee).object, registry.ast, registry.node))) {
     const writer = fnOf(tree, setter);
+    const value = tree.value(setter.arguments[1]);
+    if (!objectWith(value, ['composerId'])) {
+      const spreads = value?.properties?.filter(node => node.type === 'SpreadElement') ?? [];
+      if (!spreads.length || !tree.all(node => node.type === 'VariableDeclarator' && property(node.id, 'composerId')
+        && spreads.some(spread => same(tree, spread.argument, tree, node.init)), writer.body).length) continue;
+    }
     for (const call of ownCalls(tree, writer)) {
       const target = resolved(tree, call.callee);
       if (!isFunction(target.node)) continue;

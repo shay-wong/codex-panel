@@ -91,10 +91,17 @@ export async function readCodexRspackIdentity(appPath) {
   const resources = appPath.endsWith('.app') ? path.join(appPath, 'Contents/Resources')
     : process.platform === 'linux' && appPath === '/usr/bin/chatgpt' ? '/usr/lib/chatgpt/resources'
       : path.join(path.dirname(appPath), 'resources');
-  let archive = path.join(resources, 'app.asar');
-  let details;
-  try { archive = await realpath(archive); details = await stat(archive, { bigint: true }); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  let archive, details;
+  for (const filename of ['webview.asar', 'app.asar']) {
+    try {
+      archive = await realpath(path.join(resources, filename));
+      details = await stat(archive, { bigint: true });
+      break;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (!details) return null;
   const fileStamp = value => [value.size, value.mtimeNs, value.ctimeNs, value.dev, value.ino].join(':');
   const stamp = fileStamp(details);
   let cached = archiveDigests.get(archive);
@@ -102,7 +109,7 @@ export async function readCodexRspackIdentity(appPath) {
     const pending = (async () => {
       const hash = createHash('sha256');
       for await (const bytes of createReadStream(archive)) hash.update(bytes);
-      if (fileStamp(await stat(archive, { bigint: true })) !== stamp) throw new Error('Codex app.asar 在读取期间发生变化');
+      if (fileStamp(await stat(archive, { bigint: true })) !== stamp) throw new Error('Codex 界面资源包在读取期间发生变化');
       return hash.digest('hex');
     })();
     cached = { stamp, pending };
@@ -170,12 +177,12 @@ export async function readCodexRspack(appPath, { onProgress, cache = true } = {}
     const read = async (offset, length) => {
       const bytes = Buffer.alloc(length);
       const { bytesRead } = await file.read(bytes, 0, length, offset);
-      if (bytesRead !== length) throw new Error('Codex app.asar 内容不完整');
+      if (bytesRead !== length) throw new Error('Codex 界面资源包内容不完整');
       return bytes;
     };
     const prefix = await read(0, 16);
     const headerSize = prefix.readUInt32LE(4), jsonLength = prefix.readUInt32LE(12);
-    if (jsonLength > headerSize || headerSize + 8 > details.size) throw new Error('Codex app.asar 索引无效');
+    if (jsonLength > headerSize || headerSize + 8 > details.size) throw new Error('Codex 界面资源包索引无效');
     const header = JSON.parse((await read(16, jsonLength)).toString());
     const entries = new Map();
     const walk = (tree, parent = '') => {

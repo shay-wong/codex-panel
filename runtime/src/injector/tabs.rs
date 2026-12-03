@@ -1085,14 +1085,37 @@ fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference)
                 .map(|node| ast.unwrap(node))
                 .and_then(|node| ast.child(node, "object"))
                 .unwrap();
-            if !same(context, &reference(&id, object_id), &registry)?
-                || !object(&ast, ast.value(args[1]), &["composerId"])
-            {
+            if !same(context, &reference(&id, object_id), &registry)? {
                 continue;
             }
             let Some(writer) = function(&ast, setter) else {
                 continue;
             };
+            let value = ast.value(args[1]);
+            if !object(&ast, value, &["composerId"]) {
+                // Newer composers spread the options object that the writer reads composerId from.
+                let spreads = ast
+                    .array(value, "properties")
+                    .into_iter()
+                    .filter(|node| ast.kind(*node) == "SpreadElement")
+                    .filter_map(|node| ast.child(node, "argument"))
+                    .collect::<Vec<_>>();
+                if spreads.is_empty()
+                    || ast
+                        .all(writer, |node| {
+                            ast.kind(node) == "VariableDeclarator"
+                                && ast.child(node, "id").is_some_and(|pattern| {
+                                    ast.property(pattern, "composerId").is_some()
+                                })
+                                && ast.child(node, "init").is_some_and(|init| {
+                                    spreads.iter().any(|spread| ast.same_binding(init, *spread))
+                                })
+                        })
+                        .is_empty()
+                {
+                    continue;
+                }
+            }
             for call in own_calls(&ast, writer) {
                 let target = resolved(context, &id, ast.child(call, "callee").unwrap())?;
                 let tree = context.ast(&target.module)?;
@@ -1545,6 +1568,11 @@ mod tests {
     #[test]
     fn resolves_moved_focus_and_reordered_fields() {
         let mut sources = fixtures();
+        let focus = sources.get_mut("focus").unwrap();
+        *focus = focus.replace(
+            "function register(input,id){inputs.set(input,{composerId:id})",
+            "function register(input,options){let {composerId:id}=options;inputs.set(input,{...options})",
+        );
         let menu = sources.get_mut("menu").unwrap();
         *menu=menu.replace("scope:root,target:target,actions:actions,surface:surface,paneItems:panes","paneItems:panes,surface:surface,historyAccess:history,target:target,scope:root,actions:actions");
         let scope = sources.get_mut("scope").unwrap();

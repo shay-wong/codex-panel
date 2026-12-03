@@ -12,7 +12,7 @@ const officialHosts = new Set(['updates.oaistatic.com', 'persistent.oaistatic.co
 const versionPattern = /^\d+(?:\.\d+){1,4}$/;
 const buildPattern = /^\d+$/;
 // 仅标记随当前 Panel 代码验证过源码适配的确切版本和架构。
-const sourceVerified = new Set(['arm64:26.1117.31558:29513']);
+const sourceVerified = new Set(['arm64:26.1117.31558:29513', 'arm64:26.1123.92249:32874']);
 
 function officialUrl(value) {
   const url = new URL(value);

@@ -656,23 +656,48 @@ it("shows adapter progress inside the status panel alongside the independent con
   await act(async () => { vi.advanceTimersByTime(750); });
   expect(document.getElementById("nativeAdaptersComponent")).toBeNull();
   expect(document.getElementById("overviewTitle")?.textContent).toBe("Panel 已就绪");
-  for (const phase of ["partial", "failed", "waiting"]) {
+  for (const phase of ["partial", "failed"]) {
     await act(async () => { statusListener({ payload: snapshot }); });
+    expect(screen.queryByRole("alert")).toBeNull();
     await act(async () => { statusListener({ payload: { ...snapshot,
-      nativeAdaptersPhase: phase, nativeAdaptersMessage: "Codex 适配已结束",
-      nativeAdaptersFeatures: [{ feature: "quota", phase: "ready", message: "已启用" }],
+      nativeAdaptersPhase: phase, nativeAdaptersMessage: phase === "failed" ? "Codex 资源缺失：webview/index.html" : "部分模块适配失败。",
+      nativeAdaptersFeatures: phase === "failed" ? [] : [
+        { feature: "ultrafast", phase: "failed", message: "未找到兼容的速度菜单" },
+        { feature: "tabs", phase: "failed", message: "未找到兼容的会话菜单" },
+        { feature: "quota", phase: "ready", message: "已启用" },
+      ],
     } }); });
+    await act(async () => { vi.advanceTimersByTime(2500); });
+    const alert = screen.getByRole("alert");
+    if (phase === "failed") {
+      expect(within(alert).getByText("Codex 资源缺失：webview/index.html")).toBeTruthy();
+    } else {
+      expect(within(alert).getByText("Ultrafast · 未找到兼容的速度菜单")).toBeTruthy();
+      expect(within(alert).getByText("会话菜单 · 未找到兼容的会话菜单")).toBeTruthy();
+      expect(alert.textContent).not.toContain("API 发送限制");
+    }
     expect(document.getElementById("nativeAdaptersComponent")).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
     expect(document.getElementById("overviewTitle")?.textContent).toBe("Panel 已就绪");
     expect(document.getElementById("message")?.textContent).toBe(snapshot.message);
   }
-  await act(async () => { statusListener({ payload: { ...snapshot,
+  await act(async () => { statusListener({ payload: { ...snapshot, nativeAdaptersPhase: "waiting" } }); });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("progressbar")).toBeNull();
+  const pendingStartup = { ...snapshot,
     nativeAdaptersPhase: "pendingStartup", nativeAdaptersMessage: "原生模块已准备，等待 Codex 加载。",
     threadTabsPhase: "prepared",
-  } }); });
+  };
+  await act(async () => { statusListener({ payload: pendingStartup }); });
   const pending = screen.getByText("原生模块已准备，等待 Codex 加载。");
   expect(pending.closest(".status-panel")).toBe(document.querySelector(".status-panel"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => { statusListener({ payload: { ...pendingStartup, nativeAdaptersFeatures: [
+    { feature: "tabs", phase: "prepared", message: "等待加载" },
+    { feature: "ultrafast", phase: "failed", message: "未找到兼容的速度菜单" },
+  ] } }); });
+  expect(screen.getByText("原生模块已准备，等待 Codex 加载。")).toBe(pending);
+  expect(within(screen.getByRole("alert")).getByText("Ultrafast · 未找到兼容的速度菜单")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
   await act(async () => { statusListener({ payload: { ...snapshot,

@@ -230,7 +230,11 @@ fn versions(xml: &str, arch: &str, system: &str, installed: &str) -> Result<Valu
             })
             .count();
         if deltas == 1 {
-            versions.push(json!({"version":release,"build":build,"verified":arch=="arm64"&&release=="26.1117.31558"&&build=="29513"}));
+            let verified = arch == "arm64" && matches!(
+                (release, build),
+                ("26.1117.31558", "29513") | ("26.1123.92249", "32874")
+            );
+            versions.push(json!({"version":release,"build":build,"verified":verified}));
         }
     }
     versions.sort_by(|a, b| cmp_build(b["build"].as_str().unwrap(), a["build"].as_str().unwrap()));

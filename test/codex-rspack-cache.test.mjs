@@ -127,6 +127,22 @@ test('same artifact shares one build across concurrent calls, later calls, and a
   assert.deepEqual(await childCache(f), { read: 0, build: 0, ready, features: allFeatures.toSorted((a, b) => Number(b === 'pets') - Number(a === 'pets')), main: '/assets/main.js' });
 });
 
+test('split builds read and key the catalog from webview.asar', async t => {
+  const { appPath } = await fixture(t);
+  const legacy = await readCodexRspackIdentity(appPath);
+  assert.equal(path.basename(legacy.archive), 'app.asar');
+  const webview = path.join(path.dirname(legacy.archive), 'webview.asar');
+  await rename(legacy.archive, webview);
+  await writeFile(legacy.archive, 'desktop process only');
+  const split = await readCodexRspackIdentity(appPath);
+  assert.equal(split.archive, webview);
+  assert.equal(split.key, legacy.key);
+  assert.equal((await readCodexRspack(appPath, { cache: false })).factories.get('item').source, native);
+  await writeArchive(appPath, 'updated renderer');
+  await rename(legacy.archive, webview);
+  assert.notEqual((await readCodexRspackIdentity(appPath)).key, split.key);
+});
+
 test('unchanged archive contents reuse adaptation after metadata changes, copies, and moves', async t => {
   const f = await fixture(t), spy = spies();
   const archive = path.join(f.appPath, 'Contents/Resources/app.asar');

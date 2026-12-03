@@ -1151,7 +1151,7 @@ pub async fn prepare(
     environment: &super::config::Environment,
 ) -> Result<super::adapters::Prepared, ApiError> {
     use base64::Engine;
-    let path = super::adapters::archive_path(app);
+    let path = super::adapters::archive_path(app)?;
     let entries = tokio::task::spawn_blocking(move || super::adapters::read_esm_sources(&path))
         .await
         .map_err(|error| ApiError::new(500, "NATIVE_ESM", error.to_string()))??;

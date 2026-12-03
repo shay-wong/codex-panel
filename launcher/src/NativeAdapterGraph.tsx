@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { Progress } from "@radix-ui/themes";
+import { Box, Callout, Progress } from "@radix-ui/themes";
+import { LinearIcon } from "../../web/src/components/LinearIcon";
 import "./NativeAdapterGraph.css";
 
 type AdapterFeature = { feature: string; phase: string; message: string };
@@ -264,6 +265,17 @@ export function NativeAdapterGraph({ enabled, phase, message, progress, features
     requestDraw.current?.();
   }
 
+  const failed = modules.filter(module => module.phase === "failed");
+  if (enabled && (phase === "failed" || phase === "partial" || (phase === "pendingStartup" && failed.length > 0))) {
+    return <Callout.Root className="native-adapter-notice" role="alert" color={phase === "failed" ? "red" : "amber"} size="1">
+      <Callout.Icon><LinearIcon name="alert" /></Callout.Icon>
+      <Box>
+        <Callout.Text weight="bold">{phase === "failed" ? "功能适配失败" : "部分功能适配失败"}</Callout.Text>
+        {message && (phase === "failed" || !failed.length) && <Callout.Text>{message}</Callout.Text>}
+        {failed.map(module => <Callout.Text key={module.feature}>{module.label}{module.message && ` · ${module.message}`}</Callout.Text>)}
+      </Box>
+    </Callout.Root>;
+  }
   if (!visible) return null;
   const selectedModule = modules.find(module => module.feature === (hovered ?? selected));
   const loading = modules.filter(module => module.phase === "loading" || module.phase === "applying");

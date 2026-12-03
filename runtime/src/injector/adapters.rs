@@ -90,7 +90,7 @@ fn identity(path: &Path) -> Result<String, ApiError> {
         return Err(ApiError::new(
             409,
             "ASAR_CHANGED",
-            "Codex app.asar 在读取期间发生变化",
+            "Codex 界面资源包在读取期间发生变化",
         ));
     }
     Ok(hex::encode(digest.finalize()))
@@ -217,7 +217,7 @@ fn cached_plan_revisions(
             return Err(ApiError::new(
                 409,
                 "ASAR_CHANGED",
-                "Codex app.asar 在准备适配期间发生变化",
+                "Codex 界面资源包在准备适配期间发生变化",
             ));
         }
         progress(json!({"phase":"write","moduleId":"main","completed":0,"total":1}));
@@ -411,7 +411,7 @@ impl Archive {
         let header = u32::from_le_bytes(prefix[4..8].try_into().unwrap()) as u64;
         let json_len = u32::from_le_bytes(prefix[12..16].try_into().unwrap()) as u64;
         if json_len > header || header + 8 > length {
-            return Err(ApiError::new(422, "ASAR_INDEX", "Codex app.asar 索引无效"));
+            return Err(ApiError::new(422, "ASAR_INDEX", "Codex 界面资源包索引无效"));
         }
         let mut bytes = vec![0; json_len as usize];
         file.read_exact(&mut bytes)?;
@@ -479,13 +479,19 @@ impl Archive {
     }
 }
 
-pub fn archive_path(app: &Path) -> PathBuf {
-    if app.extension().is_some_and(|extension| extension == "app") {
-        app.join("Contents/Resources/app.asar")
+pub fn archive_path(app: &Path) -> Result<PathBuf, ApiError> {
+    let resources = if app.extension().is_some_and(|extension| extension == "app") {
+        app.join("Contents/Resources")
     } else if app == Path::new("/usr/bin/chatgpt") {
-        PathBuf::from("/usr/lib/chatgpt/resources/app.asar")
+        PathBuf::from("/usr/lib/chatgpt/resources")
     } else {
-        app.parent().unwrap_or(app).join("resources/app.asar")
+        app.parent().unwrap_or(app).join("resources")
+    };
+    let webview = resources.join("webview.asar");
+    if webview.try_exists()? {
+        Ok(webview)
+    } else {
+        Ok(resources.join("app.asar"))
     }
 }
 
@@ -591,7 +597,7 @@ fn read_catalog_progress(
         return Err(ApiError::new(
             409,
             "ASAR_CHANGED",
-            "Codex app.asar 在读取期间发生变化",
+            "Codex 界面资源包在读取期间发生变化",
         ));
     }
     Ok(Some(Catalog {
@@ -1266,7 +1272,7 @@ pub async fn cached_startup_entry(
     app: &Path,
     environment: &Environment,
 ) -> Result<Option<StartupEntry>, ApiError> {
-    let path = archive_path(app);
+    let path = archive_path(app)?;
     let directory = environment.data_dir.join("codex-adapters");
     let cached = tokio::task::spawn_blocking(move || read_cached_startup_plan(&path, &directory))
         .await
@@ -1336,7 +1342,7 @@ async fn prepare_mode(
     pets_only: bool,
     progress: ProgressCallback,
 ) -> Result<Option<Prepared>, ApiError> {
-    let path = archive_path(app);
+    let path = archive_path(app)?;
     let directory = environment.data_dir.join("codex-adapters");
     let prepared = tokio::task::spawn_blocking(move || {
         cached_plan_progress(&path, &directory, pets_only, &progress)
@@ -1758,7 +1764,7 @@ mod tests {
                 .iter()
                 .filter(|event| event["phase"] == "feature")
                 .count(),
-            12
+            selected_features(false).len()
         );
         assert_eq!(events.last().unwrap()["phase"], "prepared");
     }

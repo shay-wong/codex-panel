@@ -341,16 +341,11 @@
       .codex-panel-usage-line { display: flex; align-items: center; justify-content: center; flex: none; }
       /* Keep present queues open when the native exit style remains applied. */
       [data-codex-panel-queued-messages][data-composer-rail-item="present"] { grid-template-rows: 1fr !important; }
-      .codex-panel-usage-toolbar { flex: 1 1 0; min-width: 0; margin-inline: 6px; white-space: nowrap; overflow: hidden; container-type: inline-size; }
-      .codex-panel-usage-toolbar + * { flex: 0 1 auto; }
+      [data-composer-footer-responsive]:has(> .codex-panel-usage-toolbar), [data-composer-rows]:has(> .codex-panel-usage-toolbar) { position: relative; }
+      .codex-panel-usage-toolbar { grid-column: 1 / -1; justify-self: center; width: max-content; max-width: 100%; white-space: nowrap; }
+      .codex-panel-usage-toolbar[data-inline] { position: absolute; inset-inline: 0; margin-inline: auto; top: var(--usage-controls-center); transform: translateY(-50%); }
       .codex-panel-usage-separator { margin-inline: 12px; }
-      .codex-panel-usage-toolbar > * { flex-shrink: 0; }
-      @container (max-width: 250px) { .codex-panel-usage-toolbar [data-usage-cache] > .codex-panel-usage-prefix { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); } }
-      /* 窄输入框让两项统计占两行，给原生操作按钮留足空间。 */
-      @container composer-footer (max-width: 600px) {
-        .codex-panel-usage-toolbar { display: grid; grid-template-rows: repeat(2, 14px); justify-items: center; line-height: 14px !important; }
-        .codex-panel-usage-toolbar > svg, .codex-panel-usage-toolbar > .codex-panel-usage-separator { display: none !important; }
-      }
+      @container composer-footer (max-width: 250px) { .codex-panel-usage-toolbar [data-usage-cache] > .codex-panel-usage-prefix { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); } }
       .codex-panel-usage-line > [data-usage-speed], .codex-panel-usage-line > [data-usage-cache] { display: inline-flex; align-items: center; }
       .codex-panel-usage-odometer { display: inline-flex; height: 14px; font-variant-numeric: tabular-nums; }
       .codex-panel-usage-reel { display: block; width: 0.64em; height: 14px; overflow: hidden; }
@@ -4013,6 +4008,7 @@
 
   const usageLines = new Map();
   const usageSpeedWindowMs = 3_000;
+  const usageNotificationMethods = ["turn/started", "item/agentMessage/delta", "thread/tokenUsage/updated", "turn/completed"];
   const usageValueAnimations = new WeakMap();
   const usageDigitPatterns = {
     "0": "01110/10001/10001/10001/10001/10001/01110",
@@ -4060,7 +4056,7 @@
       if (!current()) return;
       managers = services?.appServerManagers?.dup();
       if (!managers) { connection.stop(); return; }
-      // 新版正文只走原生 Manager RPC；沿用原生订阅及租约释放，不重播或修改会话。
+      // 新版可能只通过原生订阅发送轮次和正文；两者需从同一通道按序处理。
       managerPending = managers.subscribe("local", snapshot => {
         stopClient();
         if (!current() || snapshot.status !== "ready") return;
@@ -4068,7 +4064,7 @@
         const active = () => current() && client === subscribedClient;
         const broken = () => { if (active()) connection.stop(); };
         pending = client.subscribe({
-          type: "notification", key: { hostId: "local" }, methods: "item/agentMessage/delta",
+          type: "notification", key: { hostId: "local" }, methods: usageNotificationMethods,
           listener: (notification, receivedAtMs) => {
             if (active()) onUsageNotification({ source: null, origin: "", data: {
               type: "mcp-notification", hostId: "local", method: notification.method, params: notification.params,
@@ -4172,11 +4168,8 @@
     if (message?.type !== "mcp-notification" || message.hostId !== "local") return;
     const { method, params } = message;
     if (!params || typeof params.threadId !== "string") return;
-    // 思考摘要按批次到达，不能代表模型的连续输出；仅正文参与实时速度采样。
+    if (!usageNotificationMethods.includes(method) || (nativeUsageSubscription?.direct && !fromNative)) return;
     const delta = method === "item/agentMessage/delta";
-    // 两条通道可能并存；直连正文订阅生效后忽略旧广播，避免同一片段重复计数。
-    if (delta && nativeUsageSubscription?.direct && !fromNative) return;
-    if (!delta && !["turn/started", "turn/completed", "thread/tokenUsage/updated"].includes(method)) return;
     const turnId = params.turn?.id ?? params.turnId;
     if (typeof turnId !== "string") return;
     for (const [card, state] of usageLines) {
@@ -4324,28 +4317,39 @@
   }
 
   function renderUsagePlainMorph(label, number, prefix, suffix) {
-    const text = prefix + number + suffix;
-    const previous = usageValueAnimations.get(label);
+    let state = usageValueAnimations.get(label);
     let node = label.querySelector(".codex-panel-usage-plain-number");
-    if (node && previous?.mode === "morph" && previous.text === text) return;
-    const animate = Boolean(node && previous?.mode === "morph" && node.textContent !== String(number)
-      && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-    cancelUsageAnimations(previous);
-    if (!node) {
+    if (!node || state?.prefix !== prefix || state.suffix !== suffix) {
+      cancelUsageAnimations(state);
       node = document.createElement("span");
       node.className = "codex-panel-usage-plain-number";
+      node.textContent = String(number);
+      replaceUsageLabel(label, [node], prefix, suffix);
+      state = { mode: "morph", prefix, suffix, animations: [] };
+      usageValueAnimations.set(label, state);
     }
-    replaceUsageLabel(label, [node], prefix, suffix);
-    const state = { mode: "morph", text, animations: [] };
-    usageValueAnimations.set(label, state);
-    if (!animate) { node.textContent = String(number); return; }
+    state.target = String(number);
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      cancelUsageAnimations(state);
+      state.animations = [];
+      if (node.textContent !== state.target) node.textContent = state.target;
+      return;
+    }
+    // 让本次淡出和淡入播完，期间到达的读数只更新目标值。
+    if (state.animations.length || node.textContent === state.target) return;
     const fadeOut = node.animate([{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }], { duration: 120, easing: "ease-in", fill: "forwards" });
     state.animations.push(fadeOut);
     fadeOut.onfinish = () => {
       if (usageValueAnimations.get(label) !== state) return;
       fadeOut.cancel();
-      node.textContent = String(number);
-      state.animations = [node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" })];
+      node.textContent = state.target;
+      const fadeIn = node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+      state.animations = [fadeIn];
+      fadeIn.onfinish = () => {
+        if (usageValueAnimations.get(label) !== state) return;
+        state.animations = [];
+        if (node.textContent !== state.target) renderUsagePlainMorph(label, state.target, prefix, suffix);
+      };
     };
   }
 
@@ -4523,6 +4527,28 @@
     line.style.opacity = usage?.observedAt && Date.now() - usage.observedAt > 120_000 ? "0.55" : "1";
   }
 
+  function positionUsageInToolbar(footer, line) {
+    const footerBounds = footer.getBoundingClientRect();
+    const lineBounds = line.getBoundingClientRect();
+    const controls = [...footer.querySelectorAll('button, [role="button"], [tabindex="0"], [contenteditable="true"]')];
+    const boxes = controls.map(control => ({ control, bounds: control.getBoundingClientRect() }));
+    const row = boxes.findLast(({ control, bounds }) => bounds.height && control.closest("[data-composer-trailing-controls]"))?.bounds;
+    if (!row) {
+      line.removeAttribute("data-inline");
+      return;
+    }
+    const centerX = footerBounds.left + footerBounds.width / 2;
+    const centerY = row.top + row.height / 2;
+    // 两侧按钮宽度可不同。中线被占用时在同一工具栏末尾独占一行。
+    const overlaps = boxes.some(({ bounds }) => {
+      return bounds.width && bounds.height
+        && bounds.bottom > centerY - lineBounds.height / 2 && bounds.top < centerY + lineBounds.height / 2
+        && bounds.right + 6 > centerX - lineBounds.width / 2 && bounds.left - 6 < centerX + lineBounds.width / 2;
+    });
+    line.style.setProperty("--usage-controls-center", `${centerY - footerBounds.top}px`);
+    line.toggleAttribute("data-inline", !overlaps);
+  }
+
   async function pollThreadUsage() {
     if (destroyed || document.hidden || !showThreadUsage) return;
     const visible = new Set();
@@ -4543,12 +4569,12 @@
         usageLines.set(card, state);
         renderUsageLine(line, null);
       }
-      // 复用原生右侧操作行的空白，不占用编辑区或覆盖模型、发送按钮。
-      const toolbar = !threadUsageAboveComposer
-        && card.querySelector("[data-composer-trailing-controls] .flex.items-center.justify-end");
-      state.line.classList.toggle("codex-panel-usage-toolbar", Boolean(toolbar));
-      if (toolbar) {
-        if (toolbar.firstElementChild !== state.line) toolbar.prepend(state.line);
+      const footer = !threadUsageAboveComposer && card.querySelector("[data-composer-trailing-controls]")
+        ?.closest("[data-composer-footer-responsive], [data-composer-rows]");
+      state.line.classList.toggle("codex-panel-usage-toolbar", Boolean(footer));
+      if (footer) {
+        if (state.line.parentElement !== footer) footer.append(state.line);
+        positionUsageInToolbar(footer, state.line);
       } else if (threadUsageAboveComposer) {
         if (card.previousElementSibling !== state.line) card.before(state.line);
       } else if (card.nextElementSibling !== state.line) card.after(state.line);

@@ -112,7 +112,7 @@ test("host bridge validates thread identity and does not forward renderer file p
 test("composer status follows its own thread and removes values on Home", async () => {
   const source = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
   const block = source.slice(source.indexOf("  const usageLines = new Map();"), source.indexOf("  function mount() {"));
-  const dom = new JSDOM(`<html lang="zh"><body><div data-codex-composer-root data-composer-placement="thread"><span data-above-composer-conversation-id="local:${id}"></span><div data-composer-surface-variant="default"><textarea></textarea><div data-composer-trailing-controls><div class="flex items-center justify-end"><button>模型</button><button>发送</button></div></div></div></div></body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
+  const dom = new JSDOM(`<html lang="zh"><body><div data-codex-composer-root data-composer-placement="thread"><span data-above-composer-conversation-id="local:${id}"></span><div data-composer-surface-variant="default"><textarea></textarea><div data-composer-footer-responsive><div data-composer-leading-controls><button>权限</button></div><div data-composer-trailing-controls><div class="flex items-center justify-end"><button>模型</button><button>发送</button></div></div></div></div></div></body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
   try {
     dom.window.Element.prototype.getBoundingClientRect = () => ({ height: 100 });
     dom.window.matchMedia = () => ({ matches: true });
@@ -129,8 +129,8 @@ test("composer status follows its own thread and removes values on Home", async 
     const line = dom.window.document.querySelector(".codex-panel-usage-line");
     assert.match(line.textContent, /--\s*tok\/s.*缓存命中\s*81.0%/);
     assert.equal(line.querySelectorAll('svg[aria-hidden="true"][stroke="currentColor"]').length, 2);
-    assert.equal(line.parentElement.closest("[data-composer-trailing-controls]") != null, true);
-    assert.equal(line.nextElementSibling.textContent, "模型");
+    assert.equal(line.parentElement.hasAttribute("data-composer-footer-responsive"), true);
+    assert.equal(line.previousElementSibling.hasAttribute("data-composer-trailing-controls"), true);
     dom.window.renderUsage(line, { speed: null, cache: null, inProgress: true });
     assert.equal(line.querySelectorAll('.codex-panel-usage-dots i').length, 3);
     assert.match(line.querySelector('[data-usage-speed]').textContent, /--\s*tok\/s/);
@@ -221,15 +221,16 @@ test("native manager streams update TPS once and release every subscription when
     if (!dom.window.Symbol.dispose) Object.defineProperty(dom.window.Symbol, "dispose", { value: Symbol.dispose });
     let now = 10_000;
     const disposed = [];
-    let onManager, onDelta, breakStream;
+    let onManager, publish, breakStream;
     const resource = name => ({ [Symbol.dispose]() { disposed.push(name); }, onRpcBroken() {} });
     const stream = Object.assign(Promise.resolve(resource("stream lease")), resource("stream pending"));
     stream.onRpcBroken = callback => { breakStream = callback; };
     const client = { ...resource("client"), subscribe(options) {
       assert.equal(options.type, "notification");
       assert.equal(options.key.hostId, "local");
-      assert.equal(options.methods, "item/agentMessage/delta");
-      onDelta = options.listener;
+      publish = (method, params) => {
+        if (options.methods.includes(method)) options.listener({ method, params: { threadId: id, ...params } }, now - 500);
+      };
       return stream;
     } };
     const managers = { ...resource("managers"), subscribe(host, listener) {
@@ -244,28 +245,41 @@ test("native manager streams update TPS once and release every subscription when
       const nativeDesktopServices = async () => window.services;
       const normalizeThreadId = value => value.replace(/^local:/, "");
       ${block}\nwindow.state = { threadId: "${id}", line: document.getElementById("line"), pendingTokens: 0, revision: 0,
-        usage: { turnId: "turn", inProgress: true, outputTokens: 0, cache: 80 } };
+        usage: { turnId: "previous", inProgress: false, outputTokens: 0, cache: 80 } };
       usageLines.set(document.getElementById("card"), window.state);
       window.connectUsage = connectNativeUsage; window.notifyUsage = onUsageNotification;
       window.hideUsage = () => setThreadUsageVisible(false);`);
     await dom.window.connectUsage();
     onManager({ status: "ready", manager: { dup: () => client } });
     await Promise.resolve();
-    const notification = { method: "item/agentMessage/delta", params: { threadId: id, turnId: "turn", itemId: "body", delta: "a".repeat(400) } };
-    onDelta(notification, now - 500);
-    // 新版没有旧广播，直接 RPC 也必须让正文速度工作。
-    now += 1_000;
-    onDelta(notification, now - 500);
+    // 整轮在下一次日志轮询前结束，原生订阅须接收轮次、正文和用量。
+    publish("turn/started", { turn: { id: "turn" } });
+    assert.equal(dom.window.state.usage.turnId, "turn");
+    const body = { turnId: "turn", itemId: "body", delta: "a".repeat(400) };
+    const speed = dom.window.document.querySelector("[data-usage-speed]");
+    publish("item/agentMessage/delta", body);
+    assert.match(speed.textContent, /33.3\s*tok\/s/);
+    now += 100;
+    publish("item/agentMessage/delta", body);
     assert.equal(dom.window.state.speedSamples.at(-1).at, now - 500, "原生接收时刻独立于界面回调时间");
-    assert.match(dom.window.document.querySelector("[data-usage-speed]").textContent, /66.7\s*tok\/s/);
+    assert.match(speed.textContent, /66.7\s*tok\/s/);
     assert.equal(dom.window.state.pendingTokens, 200);
-    dom.window.notifyUsage({ source: null, origin: "", data: { type: "mcp-notification", hostId: "local", ...notification } });
+    dom.window.notifyUsage({ source: null, origin: "", data: { type: "mcp-notification", hostId: "local",
+      method: "item/agentMessage/delta", params: { threadId: id, ...body } } });
     assert.equal(dom.window.state.pendingTokens, 200, "原生直连和旧广播不得重复计数");
+    publish("thread/tokenUsage/updated", { turnId: "turn", tokenUsage: {
+      last: { outputTokens: 200, inputTokens: 100, cachedInputTokens: 81 }, total: { totalTokens: 300 },
+    } });
+    assert.equal(dom.window.state.pendingTokens, 0);
+    assert.match(dom.window.document.querySelector("[data-usage-cache]").textContent, /81.0%/);
+    publish("turn/completed", { turn: { id: "turn", durationMs: 100 } });
+    assert.equal(dom.window.state.usage.inProgress, false);
+    assert.match(speed.textContent, /66.7\s*tok\/s/);
     breakStream();
     assert.deepEqual(disposed.toSorted(), ["client", "manager lease", "manager pending", "managers", "stream lease", "stream pending"].toSorted());
     dom.window.hideUsage();
-    onDelta(notification);
-    assert.equal(dom.window.state.pendingTokens, 200, "关闭后晚到的正文回调不得更新");
+    publish("turn/started", { turn: { id: "late" } });
+    assert.equal(dom.window.state.usage.turnId, "turn", "关闭后晚到的轮次回调不得更新");
     assert.equal(new Set(disposed).size, disposed.length, "释放操作须可重复调用而不重复释放资源");
   } finally { dom.window.close(); }
 });
@@ -479,10 +493,20 @@ test("dot animation offers morphing while plain numbers always fade", async () =
     dom.window.showUsage(30, false, "smooth");
     dom.window.showUsage(40, false, "smooth");
     assert.ok(dom.window.document.querySelector(".codex-panel-usage-plain-number"));
-    assert.equal(animations.at(-1).options.duration, 120);
+    const fadeOut = animations.at(-1);
+    assert.equal(fadeOut.options.duration, 120);
+    dom.window.showUsage(43, false);
+    assert.equal(animations.at(-1), fadeOut);
+    fadeOut.onfinish();
+    const plain = dom.window.document.querySelector(".codex-panel-usage-plain-number");
+    assert.equal(plain.textContent, "43.0");
+    const fadeIn = animations.at(-1);
+    assert.equal(fadeIn.options.duration, 180);
+    dom.window.showUsage(50, false);
+    assert.equal(animations.at(-1), fadeIn);
+    fadeIn.onfinish();
     animations.at(-1).onfinish();
-    assert.equal(animations.at(-1).options.duration, 180);
-    assert.equal(dom.window.document.querySelector(".codex-panel-usage-plain-number").textContent, "40.0");
+    assert.equal(plain.textContent, "50.0");
     dom.window.showUsage(40, true);
     assert.ok(dom.window.document.querySelector("[data-usage-speed] svg circle"));
     assert.equal(dom.window.document.querySelector(".codex-panel-usage-plain-number"), null);

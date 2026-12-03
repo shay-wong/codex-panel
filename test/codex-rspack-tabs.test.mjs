@@ -85,7 +85,9 @@ test('semantic bindings survive shuffled fields, separated declarations and move
       .replace('))),v=(0,Route.scope)', ')));const unrelated=1;let v=(0,Route.scope)'),
     layout: fixtures.layout.replace('function focus(e,t){"chat"===t?Primary.focus(e):Other.focus(e,t)}', '').replace(',Mn:()=>focus', ''),
     detachedFocus: 'function(e,t,n){const Other=n("otherfocus"),Primary=n("primary");const focus=(root,view)=>{if(view!=="chat"){Other.focus(root,view)}else{Primary.focus(root)}};n.d(t,{moved:()=>focus})}',
-    focus: fixtures.focus.replace('composerId:id,expiresTimeoutId:0,focusAnimationFrameId:null', 'focusAnimationFrameId:null,composerId:id,extra:true,expiresTimeoutId:0'),
+    focus: fixtures.focus.replace('composerId:id,expiresTimeoutId:0,focusAnimationFrameId:null', 'focusAnimationFrameId:null,composerId:id,extra:true,expiresTimeoutId:0')
+      .replace('function register(input,id){inputs.set(input,{composerId:id})',
+        'function register(input,options){let {composerId:id}=options;inputs.set(input,{...options})'),
     state: fixtures.state.replace('contentSide:read(side),mode:"split"', 'mode:"split",contentSide:read(side)'),
   };
   const patched = rewriteRspackThreadTabs(sources.menu, context(sources));

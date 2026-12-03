@@ -76,17 +76,27 @@ fn provider_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         "Native recommendation config is ambiguous",
     )?;
     let config = ast.child(config_property, "object").ok_or_else(contract)?;
-    let choice = ast
-        .enclosing(check, |node| ast.kind(node) == "ConditionalExpression")
+    let function = ast
+        .enclosing(check, |node| ast.is_function(node))
         .ok_or_else(contract)?;
+    let choice = unique(
+        ast.all(function, |node| {
+            ast.kind(node) == "ConditionalExpression"
+                && ast
+                    .parent(node)
+                    .is_some_and(|parent| ast.kind(parent) == "ReturnStatement")
+                && ast.enclosing(node, |node| ast.is_function(node)) == Some(function)
+                && ast
+                    .child(node, "alternate")
+                    .is_some_and(|value| ast.kind(value) == "CallExpression")
+        }),
+        "Native recommendation account read is ambiguous",
+    )?;
     let read_account = ast
         .child(choice, "alternate")
         .filter(|node| ast.kind(*node) == "CallExpression")
         .ok_or_else(contract)?;
     let get = ast.child(read_account, "callee").ok_or_else(contract)?;
-    let function = ast
-        .enclosing(choice, |node| ast.is_function(node))
-        .ok_or_else(contract)?;
     let scope = ast
         .array(function, "params")
         .first()
@@ -108,8 +118,9 @@ fn provider_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         "Native reserve model check is ambiguous",
     )?;
     let statement = ast
-        .parent(choice)
-        .filter(|node| ast.kind(*node) == "ReturnStatement")
+        .enclosing(check, |node| {
+            matches!(ast.kind(node), "ReturnStatement" | "IfStatement")
+        })
         .ok_or_else(contract)?;
     let custom = format!(
         r#"if({config}!=null&&({provider})!=="openai"){{
@@ -133,8 +144,13 @@ fn provider_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         Edit {
             start: ast.start(statement),
             end: ast.start(statement),
-            text: format!("{custom}if(panelHostWithoutChatGpt)return null;"),
+            text: custom,
         },
+        replace(
+            ast,
+            read_account,
+            format!("(panelHostWithoutChatGpt?null:{})", ast.text(read_account)),
+        ),
     ])
 }
 
@@ -284,6 +300,14 @@ mod tests {
             return !config || (get('thread',conversationId) ?? config.model_provider ?? 'openai') !== 'openai'
                 || hasCatalog(config) || get('reserve',hostId) ? null : get('account');
         }"#;
+        let scoped_provider = r#"function({hostId,conversationId},{get}) {
+            if (hostId === 'local') {
+                let config=get('config');
+                if (!config || (get('thread',conversationId) ?? config.model_provider ?? 'openai') !== 'openai'
+                    || hasCatalog(config)) return null;
+            } else if (hostId !== 'managed') return null;
+            return get('reserve',hostId) ? null : get('account');
+        }"#;
         let picker = r#"function(state,scope) {
             const presets=read(state.cloud || state.authMethod !== 'chatgpt' || state.isAeon ? null : signal,scope);
             return presets;
@@ -297,6 +321,7 @@ mod tests {
                 provider,
                 provider_edits as fn(&Ast) -> Result<Vec<Edit>, ApiError>,
             ),
+            (scoped_provider, provider_edits),
             (picker, picker_edits),
             (selector, selection_edits),
         ]
@@ -312,8 +337,10 @@ mod tests {
                 [tier('missing','medium')],
                 [tier('accountLow','low'),tier('accountMedium','medium'),tier('accountHigh','high')]
             ]}}; let state;
-            const provider=({provider}), picker=({picker}), choose=({selector});
+            const choose=({selector});
             const hasCatalog=config=>config.catalog;
+            for (const provider of [({provider}),({scoped_provider})]) {{
+            const picker=({picker});
             const read=(atom,scope)=>atom===null?null:provider(scope,{{get:key=>state[key]}});
             const pick=(overrides={{}})=>{{
                 state={{config:{{model_provider:'custom',catalog:true}},account,authMethod:'apikey',...overrides}};
@@ -330,10 +357,12 @@ mod tests {
             assert.deepEqual(pick({{reserve:true}}),['native fallback']);
             assert.deepEqual(pick({{account:null}}),['native fallback']);
             assert.deepEqual(choose({{presets:[custom]}}),['native fallback']);
+            }}
         "#,
             provider = changed[0],
-            picker = changed[1],
-            selector = changed[2]
+            scoped_provider = changed[1],
+            picker = changed[2],
+            selector = changed[3]
         );
         let result = std::process::Command::new("node")
             .args(["-e", &script])
