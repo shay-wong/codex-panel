@@ -40,6 +40,8 @@ The **底部终端** (Bottom terminal) node shows its state in the adaptation gr
 
 ## Rspack-based Codex builds
 
+Current Codex 26.1123.101703 / build 33106 uses the same split Webview layout; all 13 adapters prepare successfully from its 26,107 modules in an isolated archive copy. Isolated execution of its actual speed settings and menu functions confirms that enabling the adapter exposes priority/ultrafast with native API-key permissions absent, and disabling it restores the hidden controls without changing the source model. This verifies the native functions with local state substitutes; installed-App interaction remains a separate acceptance step.
+
 Codex **26.1123.92249 / build 32874** on macOS arm64 uses `webview.asar`. Panel reads this archive when present and uses `app.asar` on older builds. All 13 adapters prepared successfully across 26,107 native modules. Isolated checks exercised update status, all eight speed menu variants and custom provider recommendations. Usage statistics subscribe to turn, response text and token usage events through the native manager. They stay centered at the bottom of the composer and move below the controls when the center is occupied.
 
 macOS arm64 版 Codex **26.1123.92249 / build 32874** 将界面移至 `webview.asar`。Panel 优先读取该包，旧布局沿用 `app.asar`。对实包的 26,107 个原生模块执行了全部 13 项适配，均准备成功。隔离环境另外执行了更新状态读取、8 种速度菜单及自定义服务推荐档位的选择逻辑。用量栏通过原生订阅接收轮次、正文和 Token 用量，随新回复更新读数。统计在输入框底部居中，中央空间被按钮占用时在按钮下方另起一行。

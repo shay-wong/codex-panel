@@ -1540,6 +1540,38 @@ mod tests {
         path
     }
 
+    #[test]
+    fn renderer_archive_prefers_split_webview_and_tracks_its_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = directory.path().join("Codex.app");
+        let resources = app.join("Contents/Resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        let legacy = fixture_archive(&resources);
+        assert_eq!(archive_path(&app).unwrap(), legacy);
+        assert!(read_catalog(&legacy).unwrap().is_some());
+
+        let webview = resources.join("webview.asar");
+        std::fs::rename(&legacy, &webview).unwrap();
+        // 原生主包不含前端入口，不能在独立前端存在时继续读取它。
+        std::fs::write(&legacy, b"native-only app archive").unwrap();
+        assert_eq!(archive_path(&app).unwrap(), webview);
+        let before = read_catalog(&archive_path(&app).unwrap()).unwrap().unwrap();
+        assert_eq!(before.main_url_path, "/assets/main.js");
+        assert_eq!(read_esm_sources(&webview).unwrap().len(), 2);
+        let mut bytes = std::fs::read(&webview).unwrap();
+        let marker = b"gate('3561799561')";
+        let position = bytes.windows(marker.len()).position(|value| value == marker).unwrap();
+        bytes[position..position + marker.len()].copy_from_slice(b"gate('3561799562')");
+        std::fs::write(&webview, bytes).unwrap();
+        let after = read_catalog(&archive_path(&app).unwrap()).unwrap().unwrap();
+        assert_ne!(before.digest, after.digest);
+        assert_eq!(before.main_source, after.main_source);
+
+        std::fs::write(&webview, b"invalid webview archive").unwrap();
+        assert_eq!(archive_path(&app).unwrap(), webview);
+        assert!(read_catalog(&webview).is_err(), "损坏的新包不能静默回退到旧包");
+    }
+
     fn recorded_progress() -> (ProgressCallback, Arc<Mutex<Vec<Value>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let captured = events.clone();
