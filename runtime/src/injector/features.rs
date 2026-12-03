@@ -1490,7 +1490,23 @@ pub fn ultrafast(
         .map(|node| ast.unwrap(node))
         .unwrap();
     let access_text=format!("((native)=>({{...native,serviceTierAccess:panelCustomSpeed?{{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}}:native.serviceTierAccess}}))({})",ast.text(access_call));
-    let model_text=format!("(panelCustomSpeed&&panelUltrafastModel?(model=>{{if(!model)return model;const missing=[{{id:\"priority\",name:\"Fast\",description:\"\"}},{{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}}:model}})({}):{})",ast.text(model),ast.text(model));
+    let adapt_model = "const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(model.model))return model;const missing=[{id:\"priority\",name:\"Fast\",description:\"\"},{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};";
+    let same_reference = |left, right| {
+        let left = ast.unwrap(left);
+        let right = ast.unwrap(right);
+        ast.same_binding(left, right)
+            || (ast.kind(left) == "MemberExpression" && ast.name(left) == ast.name(right)
+                && ast.child(left, "object").zip(ast.child(right, "object"))
+                    .is_some_and(|(left, right)| ast.same_binding(left, right)))
+    };
+    let selector = ast.child(model, "callee").unwrap();
+    // 首页菜单的嵌套回调会重新查目录；按每次查询的目标模型保留原支持边界。
+    let model_queries = ast.all(owner, |node| {
+        let arguments = ast.array(node, "arguments");
+        ast.kind(node) == "CallExpression" && arguments.len() == 2
+            && ast.child(node, "callee").is_some_and(|callee| same_reference(callee, selector))
+            && same_reference(arguments[0], args[0])
+    });
     let start = body_start(&ast, ast.root)?;
     let owner_start = body_start(&ast, owner)?;
     let parameters = ast.array(ast.root, "params");
@@ -1506,7 +1522,7 @@ pub fn ultrafast(
         Edit {
             start: owner_start,
             end: owner_start,
-            text: read,
+            text: read + adapt_model,
         },
         Edit {
             start: ast.start(scope),
@@ -1518,12 +1534,12 @@ pub fn ultrafast(
             end: ast.end(access_call),
             text: access_text,
         },
-        Edit {
-            start: ast.start(model),
-            end: ast.end(model),
-            text: model_text,
-        },
     ];
+    changes.extend(model_queries.into_iter().map(|model| Edit {
+        start: ast.start(model),
+        end: ast.end(model),
+        text: format!("panelSpeedModel({})", ast.text(model)),
+    }));
     changes.extend(result_access_edits(&ast));
     let _ = module;
     Ok(Some(edits(source, changes)?))
@@ -1757,7 +1773,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
         let rewritten = ultrafast(&source, "subject", &context).unwrap().unwrap();
         Ast::parse(&rewritten, true).unwrap();
         run_js(format!(
-            r#"const assert=require('node:assert/strict'),vm=require('node:vm');let enabled=true;const options={{model:'gpt-6-astra',hostId:'local',threadProvider:'custom',configProvider:'custom',models:[{{model:'gpt-6-astra',serviceTiers:[{{id:'standard'}}]}}]}};const dependencies={{react:{{use(){{}},useSyncExternalStore:(_,read)=>read()}},signal:{{read(atom){{if(atom==='target')return{{hostId:options.hostId,cwd:'/tmp'}};if(atom==='config')return{{data:{{model_provider:options.configProvider}}}};if(atom==='provider')return options.threadProvider;}}}},scope:{{target:()=>({{hostId:options.hostId}})}},access:{{read:()=>({{serviceTierAccess:{{ultrafast:false,standard:true}}}})}},model:{{select:(models,name)=>models.find(model=>model.model===name)}},extra:{{atom:'extra'}},'target-module':{{atom:'target'}},'config-module':{{atom:'config'}},'provider-module':{{atom:'provider'}}}},exports={{}},load=id=>dependencies[id];load.d=(exports,getters)=>{{for(const[name,get]of Object.entries(getters))Object.defineProperty(exports,name,{{get}})}};vm.runInNewContext('('+{}+')',{{__codexPanelProviderUltrafastV1__:{{subscribe(){{}},getSnapshot:()=>enabled}}}})({{}},exports,load);const settings=()=>exports.settings('thread',options);assert.equal(settings().serviceTierAccess.fast,true);assert.equal(settings().setServiceTier('ultrafast'),true);options.threadProvider='openai';assert.equal(settings().setServiceTier('ultrafast'),true);options.threadProvider=undefined;options.configProvider=undefined;assert.equal(settings().setServiceTier('ultrafast'),true);for(const invalid of['',' ',false,7,{{}},[]]){{options.threadProvider=invalid;assert.equal(settings().setServiceTier('ultrafast'),false);}}options.threadProvider='custom';options.hostId='remote';assert.equal(settings().setServiceTier('ultrafast'),false);options.hostId='local';enabled=false;assert.equal(settings().setServiceTier('ultrafast'),false);"#,
+            r#"const assert=require('node:assert/strict'),vm=require('node:vm');let enabled=true;const options={{model:'gpt-6-astra',hostId:'local',threadProvider:'custom',configProvider:'custom',models:[{{model:'gpt-6-astra',serviceTiers:[{{id:'standard'}}]}},{{model:'unsupported',serviceTiers:[]}}]}};const dependencies={{react:{{use(){{}},useSyncExternalStore:(_,read)=>read()}},signal:{{read(atom){{if(atom==='target')return{{hostId:options.hostId,cwd:'/tmp'}};if(atom==='config')return{{data:{{model_provider:options.configProvider}}}};if(atom==='provider')return options.threadProvider;}}}},scope:{{target:()=>({{hostId:options.hostId}})}},access:{{read:()=>({{serviceTierAccess:{{ultrafast:false,standard:true}}}})}},model:{{select:(models,name)=>models.find(model=>model.model===name)}},extra:{{atom:'extra'}},'target-module':{{atom:'target'}},'config-module':{{atom:'config'}},'provider-module':{{atom:'provider'}}}},exports={{}},load=id=>dependencies[id];load.d=(exports,getters)=>{{for(const[name,get]of Object.entries(getters))Object.defineProperty(exports,name,{{get}})}};vm.runInNewContext('('+{}+')',{{__codexPanelProviderUltrafastV1__:{{subscribe(){{}},getSnapshot:()=>enabled}}}})({{}},exports,load);const settings=()=>exports.settings('thread',options);assert.equal(settings().serviceTierAccess.fast,true);assert.equal(settings().serviceTierSettings.selectedServiceTierForModel(options.model),'ultrafast');assert.equal(settings().serviceTierSettings.selectedServiceTierForModel('unsupported'),null);assert.equal(settings().setServiceTier('ultrafast'),true);options.threadProvider='openai';assert.equal(settings().setServiceTier('ultrafast'),true);options.threadProvider=undefined;options.configProvider=undefined;assert.equal(settings().setServiceTier('ultrafast'),true);for(const invalid of['',' ',false,7,{{}},[]]){{options.threadProvider=invalid;assert.equal(settings().setServiceTier('ultrafast'),false);}}options.threadProvider='custom';options.hostId='remote';assert.equal(settings().setServiceTier('ultrafast'),false);options.hostId='local';enabled=false;assert.equal(settings().setServiceTier('ultrafast'),false);assert.equal(settings().serviceTierSettings.selectedServiceTierForModel(options.model),null);"#,
             json!(rewritten)
         ));
     }

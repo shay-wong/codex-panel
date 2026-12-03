@@ -13,7 +13,9 @@ const hookSource = `function(module,exports,load){
       let{serviceTierAccess:allowed}=(0,access.read)(context);
       let selected=(0,model.select)(options?.models,selection.model),other=null;
       let available=selected?.serviceTiers.filter(t=>t.id!=="ultrafast"||allowed.ultrafast).map(t=>({value:t.id}))??[];
-      return {hasManagedNewThreadSettings:false,serviceTierAccess:allowed,serviceTierSettings:{availableOptions:available,serviceTierForRequest:available.some(t=>t.value==="ultrafast")?"ultrafast":null},setServiceTier:t=>t!=="ultrafast"||allowed.ultrafast};
+      // 原生菜单回调会重新查找同一模型，必须同步使用扩展后的速度目录。
+      let selectedServiceTierForModel=name=>{let candidate=(0,model.select)(options.models,name);return allowed.ultrafast&&candidate?.serviceTiers.some(t=>t.id==="ultrafast")?"ultrafast":null};
+      return {hasManagedNewThreadSettings:false,serviceTierAccess:allowed,serviceTierSettings:{availableOptions:available,selectedServiceTierForModel,serviceTierForRequest:available.some(t=>t.value==="ultrafast")?"ultrafast":null},setServiceTier:t=>t!=="ultrafast"||allowed.ultrafast};
     }(thread,options,options.serviceTier);
     let{serviceTierAccess:chosen,...rest}=result;
     let set=value=>value!=="ultrafast"||chosen.ultrafast;return {...rest,setServiceTier:set};
@@ -90,9 +92,11 @@ test(`Rspack Ultrafast ${shape} results keep model/provider boundaries and the s
     assert.equal(settings('thread', options).setServiceTier('ultrafast'), true);
     assert.equal(settings('thread', options).serviceTierSettings.availableOptions.some(t => t.value === 'ultrafast'), true);
     assert.equal(settings('thread', options).serviceTierSettings.serviceTierForRequest, 'ultrafast');
+    assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel(model), 'ultrafast');
   }
   options.model = 'unsupported';
   assert.equal(settings('thread', options).serviceTierAccess.ultrafast, false);
+  assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel('unsupported'), null);
   options.model = 'gpt-6-astra';
   options.threadProvider = 'openai';
   assert.equal(settings('thread', options).setServiceTier('ultrafast'), true);
@@ -109,6 +113,7 @@ test(`Rspack Ultrafast ${shape} results keep model/provider boundaries and the s
   assert.equal(settings('thread', options).setServiceTier('ultrafast'), false);
   options.hostId = 'local'; enabled = false;
   assert.equal(settings('thread', options).setServiceTier('ultrafast'), false);
+  assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel('gpt-6-astra'), null);
 });
 }
 
@@ -153,6 +158,8 @@ test('compiled native menu selects OpenAI Ultrafast and produces the request ser
     assert.equal(row.props.setServiceTier('ultrafast'), true);
     const request = JSON.parse(JSON.stringify({serviceTier: settings('thread', options).serviceTierSettings.serviceTierForRequest}));
     assert.equal(request.serviceTier, 'ultrafast');
+    assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel(options.model), 'ultrafast');
+    assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel('unsupported'), null);
   }
   for (const provider of ['', ' ', 1]) {options.threadProvider = provider;assert.equal(menu().props.children.some(row => row?.props.serviceTier === 'ultrafast'), false);}
   options.threadProvider = 'openai';options.hostId = 'remote';
@@ -160,6 +167,7 @@ test('compiled native menu selects OpenAI Ultrafast and produces the request ser
   options.hostId = 'local';enabled = false;
   assert.equal(menu().props.children.some(row => row?.props.serviceTier === 'ultrafast'), false);
   assert.equal(settings('thread', options).serviceTierSettings.serviceTierForRequest, null);
+  assert.equal(settings('thread', options).serviceTierSettings.selectedServiceTierForModel(options.model), null);
   enabled = true;options.model = 'unsupported';
   assert.equal(menu().props.children.some(row => row?.props.serviceTier === 'ultrafast'), false);
   assert.equal(settings('thread', options).serviceTierSettings.serviceTierForRequest, null);

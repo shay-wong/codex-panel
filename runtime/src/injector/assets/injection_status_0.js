@@ -3,6 +3,7 @@
       version: window.__codexPanelInjection__?.version || null,
       sourceHash: window.__codexPanelInjection__?.sourceHash || null,
       ultrafastBootstrapPrepared: (window.__codexPanelRspack__?.prepared?.ultrafast ?? window.__codexPanelUltrafastBootstrapPrepared__) === true,
+      ultrafastCatalogStatus: window.__codexPanelProviderUltrafastV1__?.catalogStatus ?? null,
       dotBootstrapPrepared: (window.__codexPanelRspack__?.prepared?.dot ?? window.__codexPanelDotBootstrapPrepared__) === true,
       quotaBootstrapPrepared: (window.__codexPanelRspack__?.prepared?.quota ?? window.__codexPanelQuotaBootstrapPrepared__) === true,
       quotaApplied: window.__codexPanelProviderQuotaV1__?.applied === true,

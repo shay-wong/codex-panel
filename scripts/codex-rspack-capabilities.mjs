@@ -147,14 +147,23 @@ export function rewriteRspackUltrafast(source, context) {
   const read = `const panelSpeedScope=${ast.text(native.scopeCall)};const panelSpeedEnabled=(0,${reactNamespace(ast,native.fn)}.useSyncExternalStore)(${runtime}.subscribe,${runtime}.getSnapshot);const panelSpeedTarget=(0,${hook})(${atoms[0]},${thread});const panelSpeedConfig=(0,${hook})(${atoms[1]},panelSpeedTarget);const panelSpeedThreadProvider=(0,${hook})(${atoms[2]},${thread});const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??"openai";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId==="local"&&typeof panelSpeedProvider==="string"&&panelSpeedProvider.trim()!=="";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(${model});`;
   const accessCall = unwrap(native.access.init);
   const adaptedAccess = `((native)=>({...native,serviceTierAccess:panelCustomSpeed?{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}:native.serviceTierAccess}))(${ast.text(accessCall)})`;
-  const adaptedModel = `(panelCustomSpeed&&panelUltrafastModel?(model=>{if(!model)return model;const missing=[{id:"priority",name:"Fast",description:""},{id:"ultrafast",name:"Ultrafast",description:""}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model})(${ast.text(native.model)}):${ast.text(native.model)})`;
+  const adaptModel = `const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(model.model))return model;const missing=[{id:"priority",name:"Fast",description:""},{id:"ultrafast",name:"Ultrafast",description:""}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};`;
+  const sameReference = (left, right) => {
+    left = unwrap(left); right = unwrap(right);
+    return sameBinding(ast, left, right) || member(left, propertyName(right))
+      && sameBinding(ast, left.object, right?.object);
+  };
+  // 首页菜单会在嵌套回调里再次查同一目录，必须按回调目标模型补齐档位。
+  const modelQueries = ast.all(node => node.type === 'CallExpression' && node.arguments.length === 2
+    && sameReference(node.callee, native.model.callee)
+    && sameReference(node.arguments[0], native.model.arguments[0]), native.fn);
   const factoryStart = bodyStart(ast.factory), hookStart = bodyStart(native.fn);
   return applyEdits(source, [
     { start: factoryStart, end: factoryStart, text: `const panelSpeedRequire=${ast.text(ast.factory.params[2])};` },
-    { start: hookStart, end: hookStart, text: read },
+    { start: hookStart, end: hookStart, text: read + adaptModel },
     { start: native.scopeCall.start, end: native.scopeCall.end, text: 'panelSpeedScope' },
     { start: accessCall.start, end: accessCall.end, text: adaptedAccess },
-    { start: native.model.start, end: native.model.end, text: adaptedModel },
+    ...modelQueries.map(node => ({ start: node.start, end: node.end, text: `panelSpeedModel(${ast.text(node)})` })),
     ...settingsResultEdits(ast),
   ]);
 }
