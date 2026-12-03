@@ -6,6 +6,7 @@ pub mod error;
 pub mod injector;
 pub mod models;
 pub mod models_adapter;
+pub mod native_cli;
 pub mod pets;
 pub mod server;
 pub mod shared_session;

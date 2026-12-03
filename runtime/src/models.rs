@@ -531,7 +531,8 @@ async fn exec(executable: &Path, args: &[String], cwd: &Path) -> Result<Vec<u8>,
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null());
     for (name, _) in std::env::vars() {
-        if name.starts_with("CODEX_PANEL_") || name.starts_with("CODEX_TASKBOARD_") {
+        if name.starts_with("CODEX_PANEL_") || name.starts_with("CODEX_TASKBOARD_") || name == "CODEX_CLI_PATH" {
+            // 已选定真实 CLI，目录辅助进程不继承桌面的代理入口。
             command.env_remove(name);
         }
     }

@@ -1,6 +1,19 @@
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::args_os().next().is_some_and(|path| {
+        std::path::Path::new(&path)
+            .file_stem()
+            .is_some_and(|name| name == "codex-panel-cli-proxy")
+    }) {
+        match codex_panel_runtime::native_cli::run(&args).await {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{}", error.json());
+                std::process::exit(1);
+            }
+        }
+    }
     let Some((command, tail)) = args.split_first() else {
         eprintln!("Usage: codex-panel-runtime serve|inject|ctl|turn-owner|models|pet-animations [options]");
         std::process::exit(2);

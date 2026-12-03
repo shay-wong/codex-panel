@@ -536,6 +536,8 @@ Before a local `thread/start` or `thread/resume`, including the native extension
 
 On upgrade, the old adapter state is used once to restore only user-layer fields whose current value still matches the Panel-managed URL or file. Later user changes are never overwritten. Disabling Fast / Ultrafast stops adding request overrides and keeps saved speed preferences. The original catalog files and authentication remain unchanged.
 
+Managed launches also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum. Windows Store activation does not yet pass this environment override; the native CLI bridge applies to macOS and directly launched executables.
+
 The adapter replaces recognized native modules in memory without modifying the installed application. An unsupported client structure leaves native behavior intact and reports the unavailable adapter in the log.
 
 

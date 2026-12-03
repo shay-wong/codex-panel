@@ -4,6 +4,7 @@ use super::{
 };
 use crate::ApiError;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
@@ -61,6 +62,70 @@ pub fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     command
+}
+
+async fn native_cli_environment(
+    environment: &Environment,
+) -> Result<Vec<(String, std::ffi::OsString)>, ApiError> {
+    let enabled = match &environment.preferences_file {
+        Some(path) => match tokio::fs::read(path).await {
+            Ok(bytes) => {
+                serde_json::from_slice::<Value>(&bytes)?["customProviderUltrafast"] == true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        },
+        None => false,
+    };
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let real = std::env::var_os("CODEX_CLI_PATH")
+        .map(PathBuf::from)
+        .or_else(|| environment.codex_executable.clone())
+        .ok_or_else(|| ApiError::new(503, "CODEX_UNAVAILABLE", "Codex executable was not found"))?;
+    let real = tokio::fs::canonicalize(real).await?;
+    let runtime = std::env::current_exe()?;
+    let contents = tokio::fs::read(&runtime).await?;
+    // 按运行时内容固定别名路径，升级后不复用旧二进制，也不修改用户的 CLI 或模型配置。
+    let directory = environment
+        .data_dir
+        .join("native-cli")
+        .join(hex::encode(Sha256::digest(&contents)));
+    tokio::fs::create_dir_all(&directory).await?;
+    let alias = directory.join(if cfg!(windows) {
+        "codex-panel-cli-proxy.exe"
+    } else {
+        "codex-panel-cli-proxy"
+    });
+    if !alias.exists() {
+        if tokio::fs::hard_link(&runtime, &alias).await.is_err() {
+            tokio::fs::copy(&runtime, &alias).await?;
+        }
+    } else if tokio::fs::read(&alias).await? != contents {
+        return Err(ApiError::new(
+            500,
+            "CODEX_CLI_PROXY",
+            "Codex CLI proxy does not match the installed runtime",
+        ));
+    }
+    Ok(vec![
+        ("CODEX_CLI_PATH".into(), alias.into_os_string()),
+        ("CODEX_PANEL_NATIVE_CLI_REAL".into(), real.into_os_string()),
+        (
+            "CODEX_PANEL_NATIVE_CLI_DATA".into(),
+            environment.data_dir.as_os_str().to_owned(),
+        ),
+        (
+            "CODEX_PANEL_NATIVE_CLI_PREFERENCES".into(),
+            environment
+                .preferences_file
+                .as_ref()
+                .unwrap()
+                .as_os_str()
+                .to_owned(),
+        ),
+    ])
 }
 
 pub async fn executable(options: &Options) -> Result<PathBuf, ApiError> {
@@ -346,6 +411,11 @@ pub async fn launch_tcp(
         {
             cmd.args(["--env", "CODEX_SPARKLE_ENABLED=false"]);
         }
+        for (name, value) in native_cli_environment(environment).await? {
+            let mut setting = std::ffi::OsString::from(format!("{name}="));
+            setting.push(value);
+            cmd.arg("--env").arg(setting);
+        }
         cmd.args(["-W", "-n", "-a"])
             .arg(app)
             .arg("--args")
@@ -384,6 +454,7 @@ pub async fn launch_tcp(
         }
         Ok(ManagedProcess::Child(
             command(executable)
+                .envs(native_cli_environment(environment).await?)
                 .arg(format!("--user-data-dir={}", environment.profile.display()))
                 .arg("--remote-debugging-address=127.0.0.1")
                 .arg(format!("--remote-debugging-port={}", options.port))
@@ -434,6 +505,7 @@ pub async fn launch_pipe(
     if super::config::codex_auto_update_check_disabled(environment.preferences_file.as_deref()).await {
         cmd.env("CODEX_SPARKLE_ENABLED", "false");
     }
+    cmd.envs(native_cli_environment(environment).await?);
     cmd.arg(format!("--user-data-dir={}", environment.profile.display()))
         .args([
             "--remote-debugging-pipe",
@@ -502,4 +574,63 @@ pub async fn open_external(value: &str, reveal: bool) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn native_cli_alias_is_scoped_to_the_enabled_app_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let cli = directory.path().join("codex");
+        let preferences = directory.path().join("preferences.json");
+        tokio::fs::write(&cli, b"fixture CLI").await.unwrap();
+        tokio::fs::write(&preferences, br#"{"customProviderUltrafast":false}"#)
+            .await
+            .unwrap();
+        let environment = Environment {
+            app_root: directory.path().into(),
+            data_dir: directory.path().join("data"),
+            runtime_file: None,
+            preferences_file: Some(preferences.clone()),
+            profile: directory.path().join("profile"),
+            panel_port: 1,
+            token: None,
+            secret: None,
+            version: "fixture".into(),
+            capability: "fixture".into(),
+            codex_executable: Some(cli.clone()),
+        };
+        assert!(native_cli_environment(&environment)
+            .await
+            .unwrap()
+            .is_empty());
+        tokio::fs::write(&preferences, br#"{"customProviderUltrafast":true}"#)
+            .await
+            .unwrap();
+        let values = native_cli_environment(&environment).await.unwrap();
+        let alias = values
+            .iter()
+            .find(|(key, _)| key == "CODEX_CLI_PATH")
+            .unwrap()
+            .1
+            .clone();
+        assert!(Path::new(&alias).starts_with(&environment.data_dir));
+        assert_eq!(
+            Path::new(&alias).file_stem().unwrap(),
+            "codex-panel-cli-proxy"
+        );
+        assert_eq!(
+            tokio::fs::read(&alias).await.unwrap(),
+            tokio::fs::read(std::env::current_exe().unwrap())
+                .await
+                .unwrap()
+        );
+        assert_eq!(native_cli_environment(&environment).await.unwrap(), values);
+        assert_eq!(
+            tokio::fs::read(&preferences).await.unwrap(),
+            br#"{"customProviderUltrafast":true}"#
+        );
+    }
 }
