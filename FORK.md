@@ -1,5 +1,7 @@
 # Fork 维护说明
 
+macOS 启动器设置保存（2026-12-03，等待上游吸收）：Tauri 调用改用原生 `postMessage` 通道，避开自定义协议请求未完成时一直等待的路径；保留原鉴权、成功与失败回调、载荷序列化及 Channel 协议，不超时重发写入。会话用量弹窗保存期间允许关闭，关闭不取消或重复提交写入。代码为 `src-tauri/src/macos_ipc.js`、`src-tauri/src/main.rs` 和 `launcher/src/App.tsx`；针对性验证为 `test/launcher-macos-ipc.test.mjs` 与 `launcher/src/App.spec.tsx`，覆盖偏好消息、二进制与 Channel 载荷及保存未完成时关闭窗口；独立数据目录、独立 Bundle ID 且禁网的原生窗口已验证位置双向切换、保存后控件可操作、关闭并重开弹窗及偏好文件回读。用户入口同步中英文 README 与 `docs/fork-capabilities.md#native-composer-usage`，发布说明见中文 `CHANGELOG.md`。来源可用 `git log -S'macos_ipc.js' -- src-tauri/src/main.rs` 定位；合并时保留消息协议与单次写入语义，上游提供等价传输修复后移除对应差异。
+
 Codex 26.1123.92249（macOS arm64，build 32874）将界面移入同目录的 `webview.asar`。Rust 启动、后台适配和 Node 源码检查均按实际界面资源包读取并计算缓存摘要。会话菜单识别新版输入框注册参数，推荐档位识别本地 provider 的独立判断。启动器持续显示整体或逐项适配错误，普通数字在淡出时合并最新值，连续回复期间也会按动画节奏更新。输入框用量栏沿用[原生会话用量](docs/fork-capabilities.md#native-composer-usage)的布局。隔离读取该版本的 26,107 个模块后，13 项适配全部准备成功，更新列表据此标记该构建为已验证源码适配。补充验证当前 26.1123.101703 / build 33106：独立副本的 26,107 个模块全部可读取，13 项适配均准备成功；真实速度设置与菜单函数在原生权限为空、模型未声明速度档位时，隔离渲染在补丁开启后显示 priority/ultrafast，关闭后恢复隐藏，源模型数据不变。新增新旧资源包选择、内容摘要更新及损坏独立包不回退的回归检查。验证范围见[能力索引](docs/fork-capabilities.md#rspack-based-codex-builds)。合并上游时分别核对资源选择、各功能契约与错误展示，等价实现可替换对应差异。
 
 自定义服务推荐档位（等待上游吸收）。本地会话使用非 OpenAI provider 时，原生模型选择器读取已登录账号的推荐档位，并按推理强度合并 Panel 保存的自定义项。未覆盖的强度继承当前服务支持的账号推荐，清空后完全跟随账号。入口为启动器“偏好设置 → 模型与高级 → 配置上下文 → 推荐档位”。设置由现有模型配置命令保存在 `model-context.json` 的 `recommendedModelTiers`。Rust 注入器在 Codex 页面初始化时读取该字段，原生目录负责过滤可用模型与强度。针对 Codex 26.1120.50957 的隔离验证执行了安装包中的选择器模块，覆盖账号推荐以及自定义一档、两档。代码见 `launcher/src/ModelContextSettings.tsx`、`runtime/src/models.rs` 和 `runtime/src/injector/recommendations.rs`。用户说明见中英文 README、`docs/fork-capabilities.md#per-model-context-windows` 及中文变更日志。可用 `git log -S'recommendedModelTiers' -- runtime/src/models.rs` 定位引入提交。上游支持自定义 provider 的账号推荐与档位编辑后可移除此适配。
@@ -149,6 +151,7 @@ Free 侧边栏兼容（等待上游吸收）：没有插件、宠物及 destinat
 - 生命周期：等待上游吸收；目的：用户明确要求现有 UF 开关也适用于 `openai`，缺省 provider 沿用官方默认。保留仅本地、既有支持模型、默认关闭及关闭恢复的边界；额度放行开关仍只限自定义服务商。
 - 菜单与请求使用同一适配权限，OpenAI 使用受管本地模型目录保留原认证和目录设置，不改官方账号权益；实际支持、速度和计费由服务端决定。历史 UF 条目中的 local/custom 限定由本条更新，其他不变量继续保留。
 - 代码与验证：`runtime/src/injector/`、`runtime/src/models.rs`、`runtime/src/models_adapter.rs`，对应旧 JS 适配及定向测试；覆盖 OpenAI 显式/缺省 provider、菜单选择和请求档位、关闭恢复、远程与非支持模型。界面入口 `launcher/src/App.tsx` 同步“显示 Fast / Ultrafast 选项”，用户说明见中英文 README、`docs/fork-capabilities.md#custom-provider-ultrafast` 和中文更新日志。未把静态参数测试当作真实 OpenAI 请求成功。
+- 新版原生客户端的扩展新建与预热入口同样在入队前准备会话目录；扩展只修改嵌套 `request.config`，保留外层实验标记及预热专用回调。启动恢复等待宿主接口注册，主文档 interactive 时提前安装桥接，避免与原生初始化互锁。修复针对“菜单可选但会话未加载速度能力”的实际失败场景，已有内存会话仍需重启后恢复。
 - 合并时保持菜单、核心模型目录和配置恢复一致；上游等价支持后重新评估。来源分支 `codex/rust-runtime-migration`。
 
 ### 原生 Rust 运行时迁移
@@ -672,6 +675,7 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ### 输入框输出吞吐与缓存命中率
 
+- 工具栏重绘排序（2026-12-03，等待上游吸收）：原生 React 重绘可能把尾部控件追加在第三方用量栏之后，导致 Grid 将控件排入额外一行；`inject/codex-panel.user.js` 在用量栏已属于当前 footer 但不再是最后一个元素时，将原有用量栏重新移到末尾，保持运行时控件重绘后的排序，不重建控件或改变统计。真实 CSS 的隔离浏览器在 736px、360px 宽度均复现了控件落入左下方、footer 由 60px 增至 88px；修复后重绘保持 60px 且按钮坐标不变，11 项会话用量测试通过；定向用例在 `test/codex-thread-usage.test.mjs`。来源可用 `git log -S'footer.lastElementChild !== state.line' -- inject/codex-panel.user.js` 定位；合并时保留原生控件顺序，上游支持稳定的用量挂载槽后可移除。
 - 统计断连恢复（本次修复，等待上游吸收）：现场确认停止按钮仍在、日志仍追加 Token，但心跳停留在旧时间；`pollThreadUsage` 在读取失败或空结果时保留已有本轮身份/统计/估算，避免后续 delta 因 turnId 丢失被忽略。`CdpConnection.close` 主动标记 closed、拒绝 pending 请求/事件等待并清理定时器，允许 `injectAll` 移除旧连接、重新接入；不等待 WebSocket close 事件，不重启 Codex。用 fake socket 复现无关闭回执时挂起，隔离日志/DOM用例验证失败和空结果后持续增量及正常校准；源码与宿主检查共 54 项通过。现场旧连接是否卡在关闭握手未取内部堆证据，不将该推断当作已证实触发原因。代码 `scripts/codex-injector.mjs`、`inject/codex-panel.user.js`；测试 `test/injector.test.mjs`、`test/codex-thread-usage.test.mjs`、`test/injector-host-runtime.test.mjs`。用户说明同步中英文 README、中文 `CHANGELOG.md`、`docs/fork-capabilities.md#native-composer-usage`；来源 `git log -S'一次回读失败不能丢失' -- inject/codex-panel.user.js`。上游等价恢复连接并保留活动统计后移除。
 - 本次新增，等待上游吸收。参考 CodexPlusPlus 的本地 rollout 数据口径，按 Panel 宿主桥独立实现，不引入其扩展框架。代码：`scripts/codex-thread-usage.mjs`、`scripts/codex-injector-runtime.mjs`、`scripts/codex-injector.mjs`、`inject/codex-panel.user.js`；两条打包资源清单均包含新模块。
 - Launcher“偏好设置 → 聊天 → 配置会话用量 → 显示会话用量”通过 `showThreadUsage` 持久化，默认开启；缺少该字段的既有配置也视为开启。`launcher/src/App.tsx` → `src-tauri/src/main.rs` 的 `set_launcher_preference` → 偏好文件 → injector 可信 heartbeat → 注入层 `setThreadUsageVisible`。关闭时删除用量行、清空局部统计并停止日志轮询及流事件统计；重新开启即时挂载，无需重启；首个可信 heartbeat 前不显示，避免已关闭用户启动时闪现。同一区域的默认开启项 `usageDotMatrix`（使用点阵数字）经相同保存与心跳链路即时切换字形；两种字形共用滚轮动画、统计和 12px 字号，切换时取消旧动画并直接显示当前值。

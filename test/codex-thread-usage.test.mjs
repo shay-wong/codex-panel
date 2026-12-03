@@ -146,6 +146,14 @@ test("composer status follows its own thread and removes values on Home", async 
     contextGauge.getBoundingClientRect = () => bounds(360, 81, 16, 16);
     await dom.window.pollUsage();
     assert.equal(line.hasAttribute("data-inline"), false, "空档不足时才换行");
+    const footer = line.parentElement;
+    const trailingControls = footer.querySelector("[data-composer-trailing-controls]");
+    // 模拟原生发送区重绘后追加新控件，不能让统计留在控件前面参与网格排布。
+    trailingControls.replaceWith(trailingControls.cloneNode(true));
+    footer.append(footer.querySelector("[data-composer-trailing-controls]"));
+    await dom.window.pollUsage();
+    assert.equal(footer.lastElementChild, line);
+    assert.equal(line.previousElementSibling.hasAttribute("data-composer-trailing-controls"), true);
     dom.window.renderUsage(line, { speed: null, cache: null, inProgress: true });
     assert.equal(line.querySelectorAll('.codex-panel-usage-dots i').length, 3);
     assert.match(line.querySelector('[data-usage-speed]').textContent, /--\s*tok\/s/);

@@ -4591,7 +4591,8 @@
         ?.closest("[data-composer-footer-responsive], [data-composer-rows]");
       state.line.classList.toggle("codex-panel-usage-toolbar", Boolean(footer));
       if (footer) {
-        if (state.line.parentElement !== footer) footer.append(state.line);
+        // 原生控件重绘可能追加在统计后面；统计须保持最后一项，避免网格把控件挤到下一行。
+        if (footer.lastElementChild !== state.line) footer.append(state.line);
       } else if (threadUsageAboveComposer) {
         if (card.previousElementSibling !== state.line) card.before(state.line);
       } else if (card.nextElementSibling !== state.line) card.after(state.line);

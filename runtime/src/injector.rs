@@ -157,7 +157,7 @@ async fn source(environment: &Environment) -> Result<(String, String), ApiError>
     Ok((hash, source))
 }
 
-async fn wait_renderer(cdp: &cdp::Connection) -> Result<(), ApiError> {
+async fn wait_renderer(cdp: &cdp::Connection, allow_interactive: bool) -> Result<(), ApiError> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Ok(value) = cdp
@@ -167,7 +167,8 @@ async fn wait_renderer(cdp: &cdp::Connection) -> Result<(), ApiError> {
             )
             .await
         {
-            if value["readyState"] == "complete"
+            if (value["readyState"] == "complete"
+                || allow_interactive && value["readyState"] == "interactive")
                 && value["href"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("app://"))
@@ -283,7 +284,8 @@ async fn attach(
     client: &reqwest::Client,
     policies: Arc<crate::automation::PolicyManager>,
 ) -> Result<Target, ApiError> {
-    wait_renderer(&connection).await?;
+    // 先安装目录解析 API，避免原生预热等待解析器与 document complete 相互等待。
+    wait_renderer(&connection, true).await?;
     let previous = bridge::status(&connection).await?;
     let registration = connection
         .send(
@@ -399,7 +401,7 @@ async fn attach_avatar(
 ) -> Result<Avatar, ApiError> {
     connection.send("Page.enable", json!({})).await?;
     connection.send("Runtime.enable", json!({})).await?;
-    wait_renderer(&connection).await?;
+    wait_renderer(&connection, false).await?;
     let previous=connection.evaluate("({hash:globalThis.__codexPanelPetAnimationsInjectionHash__,script:globalThis.__codexPanelPetAnimationsScriptIdentifier__,prepared:Boolean(globalThis.__codexPanelRspack__&&globalThis.__codexPanelPetAnimations__)})",None).await?;
     let prepared = adapters::prepare_pets(&connection, &options.app_path, environment)
         .await?
@@ -713,7 +715,7 @@ async fn reload_renderer(connection: &cdp::Connection) -> Result<(), ApiError> {
     })
     .await
     .map_err(|_| ApiError::new(504, "CDP_RELOAD", "Timed out waiting for the Codex reload"))??;
-    wait_renderer(connection).await
+    wait_renderer(connection, false).await
 }
 
 fn native_adapters_applied(status: &Value, revision: &str, rspack: bool) -> bool {
@@ -1933,6 +1935,41 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn initial_attachment_accepts_interactive_but_reload_waits_for_complete() {
+        for allow_interactive in [true, false] {
+            let (client, server) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(client);
+            let connection = cdp::Connection::pipe(reader, writer);
+            let peer = tokio::spawn(async move {
+                let (reader, mut writer) = tokio::io::split(server);
+                let mut reader = BufReader::new(reader);
+                let states = if allow_interactive {
+                    [("interactive", "about:blank"), ("interactive", "app://-/index.html")]
+                } else {
+                    [("interactive", "app://-/index.html"), ("complete", "app://-/index.html")]
+                };
+                for (ready_state, href) in states {
+                    let mut bytes = Vec::new();
+                    reader.read_until(0, &mut bytes).await.unwrap();
+                    bytes.pop();
+                    let request: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(request["method"], "Runtime.evaluate");
+                    let response = json!({"id":request["id"],"result":{"result":{"value":{
+                        "readyState":ready_state,"href":href
+                    }}}});
+                    writer.write_all(format!("{response}\0").as_bytes()).await.unwrap();
+                }
+            });
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                wait_renderer(&connection, allow_interactive),
+            ).await.expect("初次挂载不能依赖原生异步入口完成").unwrap();
+            connection.close();
+            peer.await.unwrap();
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]

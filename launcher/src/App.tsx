@@ -630,7 +630,8 @@ export function App() {
     </main>
     </Tabs.Root>
     <Dialog.Root open={usageSettingsOpen} onOpenChange={open => {
-      if (!savingPreference) { setUsageSettingsOpen(open); if (!open) setError(""); }
+      // 即时设置保存不应锁住退出；关闭弹窗不会取消或重复提交已发出的写入。
+      setUsageSettingsOpen(open); if (!open) setError("");
     }}>
       <Dialog.Content className="usage-settings-dialog" maxWidth="540px" size="2" style={{ maxHeight: "calc(100dvh - 24px)", overflowY: "auto" }}>
         <Dialog.Title mb="1">会话用量设置</Dialog.Title>
@@ -669,7 +670,7 @@ export function App() {
           </>}
         </div>
         {error && <Text as="p" size="2" color="red" role="alert" mt="3">{error}</Text>}
-        <Flex justify="end" mt="3"><Dialog.Close><Button variant="soft" disabled={savingPreference}>关闭</Button></Dialog.Close></Flex>
+        <Flex justify="end" mt="3"><Dialog.Close><Button variant="soft">关闭</Button></Dialog.Close></Flex>
       </Dialog.Content>
     </Dialog.Root>
     <ModelContextSettings open={modelContextOpen} onOpenChange={setModelContextOpen} onSaved={() => {
