@@ -9,6 +9,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("can close usage settings while a position save is pending", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => {};
+  let finishSave!: (value: unknown) => void;
+  let preferences = { showThreadUsage: true, threadUsageAboveComposer: true, usageDotMatrix: false };
+  const invoke = vi.fn((command: string, args?: Record<string, unknown>) => {
+    if (command === "launcher_ui_state") return Promise.resolve({
+      snapshot: { phase: "waiting", childPid: 1, nativeAdaptersFeatures: [] }, preferences,
+      dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log",
+    });
+    if (command === "set_launcher_preference") return new Promise(resolve => {
+      preferences = { ...preferences, [args!.key as string]: args!.enabled };
+      finishSave = resolve;
+    });
+    return Promise.resolve([]);
+  });
+  vi.stubGlobal("__TAURI__", { core: { invoke }, event: { listen: async () => () => {} } });
+  try {
+    render(<Theme><App /></Theme>);
+    await act(async () => {});
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /偏好设置/ }), { button: 0 });
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /聊天/ }), { button: 0 });
+    fireEvent.click(screen.getByRole("button", { name: "配置会话用量" }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "会话用量位置" }), { key: "Enter" });
+    await act(async () => { fireEvent.click(screen.getByRole("option", { name: "输入框工具栏" })); });
+    expect(invoke).toHaveBeenLastCalledWith("set_launcher_preference", { key: "threadUsageAboveComposer", enabled: false });
+    expect((screen.getByRole("button", { name: "关闭" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => { finishSave(preferences); });
+    fireEvent.click(screen.getByRole("button", { name: "配置会话用量" }));
+    expect(screen.getByRole("combobox", { name: "会话用量位置" }).textContent).toBe("输入框工具栏");
+  } finally { HTMLElement.prototype.scrollIntoView = scroll; }
+});
+
 it("changes launcher preferences through their controls", async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
