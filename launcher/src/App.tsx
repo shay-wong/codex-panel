@@ -474,8 +474,8 @@ export function App() {
                   </Flex>
                   <div className="preference-rows">
                     <Setting id="disableCodexAutoUpdate" title="禁止 Codex 自动更新" detail={<>
-                      <span style={{ display: "block" }}>仅在通过 Panel 启动 Codex 时生效；保存后需重启，仍可在 Panel 手动更新。</span>
-                      <span style={{ display: "block" }}>已下载的原生更新仍可能在本次退出时安装。</span>
+                      <span style={{ display: "block" }}>保存时关闭 Codex 自动安装。通过 Panel 重启后停用内置更新器，仍可在 Panel 手动更新。</span>
+                      <span style={{ display: "block" }}>关闭开关可恢复原来的自动安装偏好。已下载的更新仍可能在本次退出时安装。</span>
                     </>} checked={preferences?.disableCodexAutoUpdate ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdate", enabled)} />
                   </div>
                 </div>}

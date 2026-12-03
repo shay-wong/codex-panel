@@ -48,7 +48,7 @@ features = [ "std", "libc", "NSAlert", "NSApplication", "NSButton", "NSControl",
 [target."cfg(target_os = \"macos\")".dependencies.objc2-foundation]
 version = "0.3.2"
 default-features = false
-features = [ "std", "NSData", "NSNotification", "NSGeometry", "NSObject", "NSString" ]
+features = [ "std", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObject", "NSPropertyList", "NSString", "NSUserDefaults", "NSValue" ]
 
 [target."cfg(target_os = \"windows\")".dependencies.windows]
 version = "0.61"

@@ -1,4 +1,9 @@
-use serde::Deserialize;
+use objc2::{rc::autoreleasepool, runtime::AnyObject, AllocAnyThread};
+use objc2_foundation::{
+    NSData, NSNumber, NSPropertyListFormat, NSPropertyListReadOptions,
+    NSPropertyListSerialization, NSString, NSUserDefaults,
+};
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -7,6 +12,132 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+pub(super) const CODEX_PREFERENCES_DOMAIN: &str = "com.openai.codex";
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum AutomaticInstallation {
+    Unset,
+    Value(Vec<u8>),
+}
+
+impl AutomaticInstallation {
+    fn capture(value: Option<&AnyObject>) -> Result<Self, String> {
+        let Some(value) = value else {
+            return Ok(Self::Unset);
+        };
+        // Preserve the native type, including older values written as strings.
+        let data = unsafe {
+            NSPropertyListSerialization::dataWithPropertyList_format_options_error(
+                value,
+                NSPropertyListFormat::BinaryFormat_v1_0,
+                0,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(Self::Value(data.to_vec()))
+    }
+
+    fn store(&self, defaults: &NSUserDefaults, key: &NSString) -> Result<(), String> {
+        match self {
+            Self::Unset => defaults.removeObjectForKey(key),
+            Self::Value(data) => {
+                let value = unsafe {
+                    NSPropertyListSerialization::propertyListWithData_options_format_error(
+                        &NSData::with_bytes(data),
+                        NSPropertyListReadOptions::Immutable,
+                        std::ptr::null_mut(),
+                    )
+                }
+                .map_err(|error| error.to_string())?;
+                // The deserialized object is a valid property list value.
+                unsafe { defaults.setObject_forKey(Some(&value), key) };
+            }
+        }
+        if !defaults.synchronize() {
+            return Err("无法保存 Codex 自动安装偏好".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn set_automatic_installation_blocked(
+    path: &Path,
+    preferences: &mut super::LauncherPreferences,
+    domain: &str,
+    blocked: bool,
+) -> Result<(), String> {
+    let mut next = preferences.clone();
+    next.disable_codex_auto_update = blocked;
+    if !blocked && preferences.codex_automatic_installation_before_block.is_none() {
+        if preferences.disable_codex_auto_update {
+            super::write_preferences(path, &next)?;
+            *preferences = next;
+        }
+        return Ok(());
+    }
+
+    autoreleasepool(|_| {
+        let previous = preferences.codex_automatic_installation_before_block.as_ref();
+        let domain = NSString::from_str(domain);
+        let key = NSString::from_str("SUAutomaticallyUpdate");
+        let defaults = NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&domain))
+            .ok_or("无法打开 Codex 自动安装偏好")?;
+        let current = AutomaticInstallation::capture(
+            defaults
+                .persistentDomainForName(&domain)
+                .and_then(|values| values.objectForKey(&key))
+                .as_deref(),
+        )?;
+        let disabled = AutomaticInstallation::capture(Some(&NSNumber::numberWithBool(false)))?;
+        let target = if blocked {
+            if previous.is_none() {
+                next.codex_automatic_installation_before_block = Some(current.clone());
+            }
+            &disabled
+        } else {
+            next.codex_automatic_installation_before_block = None;
+            previous.filter(|_| current == disabled).unwrap_or(&current)
+        };
+        let changed = &current != target;
+
+        // 开启时先保存原值，确保进程退出后仍可恢复。
+        let save_before_block =
+            blocked && (!preferences.disable_codex_auto_update || previous.is_none());
+        if save_before_block {
+            super::write_preferences(path, &next)?;
+        }
+        let result = (|| {
+            if changed {
+                target.store(&defaults, &key)?;
+            }
+            if !blocked {
+                super::write_preferences(path, &next)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if changed {
+                if let Err(restore) = current.store(&defaults, &key) {
+                    if save_before_block {
+                        *preferences = next;
+                    }
+                    return Err(format!("{error}。无法恢复 Codex 自动安装偏好。{restore}"));
+                }
+            }
+            if save_before_block {
+                if let Err(restore) = super::write_preferences(path, preferences) {
+                    *preferences = next;
+                    return Err(format!("{error}。无法恢复 Panel 偏好。{restore}"));
+                }
+            }
+            return Err(error);
+        }
+        *preferences = next;
+        Ok(())
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,6 +405,59 @@ pub(super) fn wait_for_installation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_installation_block_round_trips_the_system_preference() {
+        let id = Uuid::new_v4();
+        let domain = format!("com.shay.codex-panel.tests.{id}");
+        let path = std::env::temp_dir()
+            .join(format!("panel-sparkle-{id}"))
+            .join("preferences.json");
+        let key = "SUAutomaticallyUpdate";
+        let defaults = |args: &[&str]| Command::new("/usr/bin/defaults").args(args).output().unwrap();
+        let read = |key| {
+            let output = defaults(&["read", &domain, key]);
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+        };
+        assert!(
+            defaults(&["write", &domain, "SUEnableAutomaticChecks", "-bool", "true"])
+                .status.success()
+        );
+        assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
+
+        let mut preferences = super::super::LauncherPreferences::default();
+        preferences.disable_codex_auto_update = true; // 已开启开关的旧版配置。
+        super::super::write_preferences(&path, &preferences).unwrap();
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
+        assert_eq!(read(key).as_deref(), Some("0"));
+        assert_eq!(read("SUEnableAutomaticChecks").as_deref(), Some("1"));
+        let mut preferences = super::super::read_preferences(&path).unwrap();
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
+        assert_eq!(read(key).as_deref(), Some("1"));
+
+        assert!(defaults(&["delete", &domain, key]).status.success());
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
+        assert_eq!(read(key).as_deref(), Some("0"));
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
+        assert_eq!(read(key), None);
+
+        assert!(defaults(&["write", &domain, key, "-string", "false"]).status.success());
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
+        assert_eq!(read(key).as_deref(), Some("0"));
+        let mut preferences = super::super::read_preferences(&path).unwrap();
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
+        assert_eq!(read(key).as_deref(), Some("false"));
+
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, true).unwrap();
+        assert!(defaults(&["write", &domain, key, "-bool", "true"]).status.success());
+        set_automatic_installation_blocked(&path, &mut preferences, &domain, false).unwrap();
+        assert_eq!(read(key).as_deref(), Some("1"));
+        assert!(defaults(&["delete", &domain]).status.success());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     fn fixture() -> (PathBuf, PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("codex-update-swap-{}", Uuid::new_v4()));

@@ -276,7 +276,7 @@ impl LauncherWindowSize {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LauncherPreferences {
     auto_connect_codex: bool,
@@ -305,6 +305,9 @@ struct LauncherPreferences {
     show_custom_provider_dot: bool,
     #[serde(default)]
     disable_codex_auto_update: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_automatic_installation_before_block: Option<codex_update::AutomaticInstallation>,
     #[serde(default = "enabled_by_default")]
     pet_sounds: bool,
     #[serde(default)]
@@ -347,6 +350,8 @@ impl Default for LauncherPreferences {
             custom_provider_ultrafast: false,
             show_custom_provider_dot: false,
             disable_codex_auto_update: false,
+            #[cfg(target_os = "macos")]
+            codex_automatic_installation_before_block: None,
             shared_session_backend: false,
             default_projectless_chat: false,
             native_settings_mode: NativeSettingsMode::System,
@@ -660,7 +665,7 @@ fn read_preferences(path: &Path) -> Result<LauncherPreferences, String> {
     }
 }
 
-fn write_preferences(path: &Path, preferences: LauncherPreferences) -> Result<(), String> {
+fn write_preferences(path: &Path, preferences: &LauncherPreferences) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "偏好设置路径无效".to_string())?;
@@ -673,7 +678,7 @@ fn write_preferences(path: &Path, preferences: LauncherPreferences) -> Result<()
     let mut file = options
         .open(&temporary_path)
         .map_err(|error| error.to_string())?;
-    let content = serde_json::to_vec_pretty(&preferences).map_err(|error| error.to_string())?;
+    let content = serde_json::to_vec_pretty(preferences).map_err(|error| error.to_string())?;
     file.write_all(&content)
         .map_err(|error| error.to_string())?;
     file.write_all(b"\n").map_err(|error| error.to_string())?;
@@ -689,13 +694,28 @@ fn update_preferences(
     update: impl FnOnce(&mut LauncherPreferences),
 ) -> Result<LauncherPreferences, String> {
     let mut preferences = state.preferences.lock().unwrap();
-    let previous = *preferences;
+    let previous = preferences.clone();
     update(&mut preferences);
-    if let Err(error) = write_preferences(&state.preferences_path, *preferences) {
+    if let Err(error) = write_preferences(&state.preferences_path, &preferences) {
         *preferences = previous;
         return Err(error);
     }
-    Ok(*preferences)
+    Ok(preferences.clone())
+}
+
+#[cfg(target_os = "macos")]
+fn apply_saved_codex_automatic_installation(state: &LauncherState) {
+    let mut preferences = state.preferences.lock().unwrap();
+    if preferences.disable_codex_auto_update {
+        if let Err(error) = codex_update::set_automatic_installation_blocked(
+            &state.preferences_path,
+            &mut preferences,
+            codex_update::CODEX_PREFERENCES_DOMAIN,
+            true,
+        ) {
+            append_log(state, &format!("无法同步 Codex 自动安装偏好。{error}"));
+        }
+    }
 }
 
 fn process_environment_key_is_blocked(key: &str, case_insensitive: bool) -> bool {
@@ -3056,7 +3076,7 @@ fn current_ui_state(app: &AppHandle, state: &LauncherState) -> Result<LauncherUi
     };
     Ok(LauncherUiState {
         snapshot: state.snapshot.lock().unwrap().clone(),
-        preferences: *state.preferences.lock().unwrap(),
+        preferences: state.preferences.lock().unwrap().clone(),
         autostart: app
             .autolaunch()
             .is_enabled()
@@ -3573,6 +3593,23 @@ async fn set_launcher_preference(
             return Err("仅 Ultrafast 开关可修改模型发现配置".into());
         }
         run_model_configuration(app.clone(), if enabled { "enable-discovery" } else { "remove-discovery" }, None, None).await?;
+    }
+    #[cfg(target_os = "macos")]
+    if key == "disableCodexAutoUpdate" {
+        let preferences = {
+            let mut preferences = state.preferences.lock().unwrap();
+            codex_update::set_automatic_installation_blocked(
+                &state.preferences_path,
+                &mut preferences,
+                codex_update::CODEX_PREFERENCES_DOMAIN,
+                enabled,
+            )?;
+            preferences.clone()
+        };
+        if let Err(error) = mark_codex_restart_required(&app, &state, "Codex 自动更新") {
+            append_log(&state, &format!("无法保存 Codex 自动更新的重启提醒。{error}"));
+        }
+        return Ok(preferences);
     }
     let preferences = update_preferences(&state, |preferences| match key.as_str() {
         "autoConnectCodex" => preferences.auto_connect_codex = enabled,
@@ -4290,11 +4327,13 @@ fn main() {
                 data_directory,
                 log_path,
                 preferences_path,
-                preferences,
+                preferences.clone(),
                 version.clone(),
                 instance_lock,
             ));
             app.manage(state.clone());
+            #[cfg(target_os = "macos")]
+            apply_saved_codex_automatic_installation(&state);
             if let (Some(window), Some(size)) = (app.get_webview_window("main"), preferences.window_size.filter(|size| size.valid())) {
                 window.set_size(tauri::LogicalSize::new(size.width, size.height))?;
             }
@@ -4600,7 +4639,7 @@ fn main() {
 
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let preferences = *state.preferences.lock().unwrap();
+                let preferences = state.preferences.lock().unwrap().clone();
                 if preferences.auto_connect_codex {
                     if let Err(error) =
                         start_launcher(&app_handle, &state, preferences.auto_open_panel)
@@ -4785,7 +4824,7 @@ mod tests {
         preferences.default_projectless_chat = true;
         preferences.native_settings_mode = super::NativeSettingsMode::Dialog;
         preferences.pet_sounds = false;
-        super::write_preferences(&path, preferences).unwrap();
+        super::write_preferences(&path, &preferences).unwrap();
         let restored = super::read_preferences(&path).unwrap();
         let size = restored.window_size.unwrap();
         assert!(size.valid());
