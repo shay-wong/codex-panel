@@ -17,7 +17,20 @@ function wrapper(e){let l=settings(e),u,d;({serviceTierAccess:d,...u}=l);let p=a
 `;
 const primary = `function menu(e){let{serviceTierSettings:rt,setServiceTier:it}=wrapper(e),at;let{serviceTierAccess:ot}=account(at),s;let Kt=rt.selectedServiceTier,Qt=true&&supported(model,Kt),show=ot!=null&&rt.availableOptions.length>1,command=\`composer.openModelPicker\`;return {show,icon:Qt,access:ot,options:rt.availableOptions,select:it}}`;
 
-const requestClient = `class Client{constructor(hostId){this.hostId=hostId}createRequest(){console.debug("mcp_request_enqueued")}async sendRequest(method,params,options){return method==="config/read"?this.sendConfigReadRequest(params,options):this.enqueueRequest(method,params,options)}enqueueRequest(method,params){if(method==="thread/read")return {thread:{cwd:"/project/resumed",modelProvider:"custom"}};return {method,params}}}`;
+const requestClient = `class Client{
+  constructor(hostId){this.hostId=hostId;this.sent=[];this.prewarmed=[]}
+  createRequest(){console.debug("mcp_request_enqueued")}
+  async sendRequest(method,params,options){return method==="config/read"?this.sendConfigReadRequest(params,options):this.enqueueRequest(method,params,options)}
+  async sendAppServerExtensionRequest(...[method,payload,options]){
+    if(method!=="turn/addUserMessage"){let{request,...extra}=payload;return this.enqueueRequest(method,{...request,...extra},options)}
+    return this.enqueueRequest(method,payload,options)
+  }
+  async prewarmThreadStart(request,options){return await this.enqueueRequest("thread/start",request,options,request=>this.prewarmed.push(request))}
+  enqueueRequest(method,params,options,dispatch){
+    if(method==="thread/read")return {thread:{cwd:"/project/resumed",modelProvider:"custom"}};
+    const request={method,params,options};this.sent.push(request);dispatch?.(request);return request
+  }
+}`;
 
 function fixture(enabled = true, modelId = "gpt-6-astra", sources = {initial,primary}) {
   let providerValue = "custom", threadProvider, hostId = "local", tier = null;
@@ -214,4 +227,40 @@ test("native RPC prepares a project catalog without modifying the original reque
   enabled = true;
   assert.equal((await new Client("remote").sendRequest("thread/start", params)).params, params);
   assert.equal((await client.sendRequest("turn/start", params)).params, params);
+});
+
+test("native extension and prewarm startup prepare catalogs before their own dispatch paths", async () => {
+  const patched = rewriteUltrafastCatalogRequests(requestClient);
+  assert.ok(patched);
+  assert.equal(rewriteUltrafastCatalogRequests(patched), null);
+  let enabled = true;
+  const attach = vm.runInNewContext(`(${await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8")})`);
+  const runtime = attach({ getSnapshot: () => enabled });
+  const scopes = [];
+  runtime.resolveCatalog = async scope => { scopes.push(scope); return { catalogPath: `${scope.cwd}/session.json` }; };
+  const Client = vm.runInNewContext(`${patched};Client`, { __codexPanelProviderUltrafastV1__: runtime });
+  const client = new Client("local"), request = { cwd: "/project/native", config: { custom: true } };
+  const wrapper = { request, daybreakProgramPropagationEnrolled: true };
+  const options = { priority: "critical", trace: { traceparent: "fixture-trace" } };
+  const extension = await client.sendAppServerExtensionRequest("thread/start", wrapper, options);
+  assert.equal(extension.params.config.model_catalog_json, "/project/native/session.json");
+  assert.equal(extension.params.config.custom, true);
+  assert.equal(extension.params.daybreakProgramPropagationEnrolled, true);
+  assert.equal(extension.options, options);
+  assert.equal(wrapper.request, request);
+  assert.equal(request.config.model_catalog_json, undefined);
+  const prewarmed = await client.prewarmThreadStart(request, options);
+  assert.equal(prewarmed.params.config.model_catalog_json, "/project/native/session.json");
+  assert.equal(prewarmed.options, options);
+  assert.equal(client.prewarmed[0], prewarmed);
+  assert.equal(scopes.length, 2);
+  enabled = false;
+  assert.equal((await client.prewarmThreadStart(request, options)).params, request);
+  enabled = true;
+  assert.equal((await new Client("remote").prewarmThreadStart(request, options)).params, request);
+  const sentBefore = client.sent.length;
+  runtime.resolveCatalog = async () => { throw new Error("catalog failed"); };
+  await assert.rejects(client.sendAppServerExtensionRequest("thread/start", wrapper, options), /catalog failed/);
+  await assert.rejects(client.prewarmThreadStart(request, options), /catalog failed/);
+  assert.equal(client.sent.length, sentBefore);
 });

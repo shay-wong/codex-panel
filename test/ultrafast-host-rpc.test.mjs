@@ -59,3 +59,24 @@ test("catalog preparation failure does not send an unadapted request", async () 
   assert.equal(sent.length, 0);
   assert.equal(listeners.size, 0);
 });
+
+test("native extension prepares the nested start request without changing its envelope", async () => {
+  const resolved = [];
+  const { request, sent } = fixture(scope => {
+    resolved.push(scope);
+    return { catalogPath: "/fixture/extension.json" };
+  });
+  const original = {
+    request: { cwd: "/fixture/project", modelProvider: "custom", config: { model_reasoning_effort: "high" } },
+    daybreakProgramPropagationEnrolled: false,
+  };
+  assert.equal((await request("thread/start", original)).ok, true);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].cwd, "/fixture/project");
+  assert.equal(resolved[0].modelProvider, "custom");
+  assert.equal(sent[0].params.request.config.model_catalog_json, "/fixture/extension.json");
+  assert.equal(sent[0].params.request.config.model_reasoning_effort, "high");
+  assert.equal(sent[0].params.daybreakProgramPropagationEnrolled, false);
+  assert.equal(sent[0].params.config, undefined);
+  assert.equal(original.request.config.model_catalog_json, undefined);
+});

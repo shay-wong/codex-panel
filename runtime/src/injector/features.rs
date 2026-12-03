@@ -1290,13 +1290,58 @@ pub fn ultrafast(
             let owner = unique(candidates, "Native request entry is ambiguous")?;
             let method_name = ast.name(ast.parent(owner).unwrap()).unwrap();
             let parameters = ast.array(owner, "params");
-            let start = body_start(&ast, owner)?;
-            // 在异步发送入口准备实际项目的会话目录，沿用原生队列和请求错误传播。
-            return Ok(Some(edits(source, vec![Edit {
-                start,
-                end: start,
-                text: format!("{}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,{},{},(method,params)=>this[{}](method,params))??{};", ast.text(parameters[1]), ast.text(parameters[0]), ast.text(parameters[1]), json!(method_name), ast.text(parameters[1])),
-            }])?));
+            let mut entries = vec![(owner, ast.text(parameters[0]).to_owned(), parameters[1])];
+            if let Some(class) = ast.parent(owner).and_then(|method| ast.parent(method)) {
+                for sibling in ast.all(class, |node| {
+                    node != owner && ast.is_function(node) && ast.boolean(node, "async")
+                        && ast.parent(node).and_then(|method| ast.parent(method)) == Some(class)
+                }) {
+                    let parameters = ast.array(sibling, "params");
+                    let enqueues = ast.all(sibling, |node| {
+                        ast.kind(node) == "CallExpression" && function(&ast, node) == Some(sibling)
+                            && ast.child(node, "callee").is_some_and(|callee| {
+                                ast.name(callee).as_deref() == Some("enqueueRequest")
+                                    && ast.child(callee, "object").is_some_and(|object| ast.kind(object) == "ThisExpression")
+                            })
+                    });
+                    let tuple = parameters.first()
+                        .filter(|parameter| ast.kind(**parameter) == "RestElement")
+                        .and_then(|parameter| ast.child(*parameter, "argument"))
+                        .filter(|argument| ast.kind(*argument) == "ArrayPattern")
+                        .map(|argument| ast.array(argument, "elements")).unwrap_or_default();
+                    let extension = tuple.len() >= 2
+                        && tuple[..2].iter().all(|parameter| ast.kind(*parameter) == "Identifier")
+                        && enqueues.iter().any(|call| ast.array(*call, "arguments").first()
+                            .is_some_and(|method| ast.same_binding(*method, tuple[0])))
+                        && !ast.all(sibling, |node| {
+                            ast.kind(node) == "VariableDeclarator" && function(&ast, node) == Some(sibling)
+                                && ast.child(node, "id").is_some_and(|pattern| ast.kind(pattern) == "ObjectPattern" && ast.property(pattern, "request").is_some())
+                                && ast.child(node, "init").is_some_and(|value| ast.same_binding(value, tuple[1]))
+                        }).is_empty();
+                    if extension {
+                        entries.push((sibling, ast.text(tuple[0]).to_owned(), tuple[1]));
+                    } else if let Some(parameter) = parameters.first().filter(|parameter| ast.kind(**parameter) == "Identifier") {
+                        if enqueues.iter().any(|call| {
+                            let args = ast.array(*call, "arguments");
+                            args.len() >= 2 && ast.field(args[0], "value") == "thread/start"
+                                && ast.same_binding(args[1], *parameter)
+                        }) {
+                            entries.push((sibling, json!("thread/start").to_string(), *parameter));
+                        }
+                    }
+                }
+            }
+            // 扩展和预热绕过普通发送入口，分别准备目录并保留原生派发回调。
+            let mut changes = Vec::new();
+            for (entry, method, params) in entries {
+                let start = body_start(&ast, entry)?;
+                changes.push(Edit {
+                    start,
+                    end: start,
+                    text: format!("{}=await globalThis.__codexPanelProviderUltrafastV1__?.prepareCatalog?.(this.hostId,{method},{},(method,params)=>this[{}](method,params))??{};", ast.text(params), ast.text(params), json!(method_name), ast.text(params)),
+                });
+            }
+            return Ok(Some(edits(source, changes)?));
         }
     }
     if source.contains("serviceTier.ultrafast.description") {
@@ -1633,6 +1678,52 @@ assert.equal(local.sent.length,sentBefore);
 enabled=false;assert.equal((await local.sendRequest('thread/start',original)).params,original);
 }})().catch(error=>{{console.error(error);process.exitCode=1}});
 "#, json!(rewritten), include_str!("assets/ultrafast_runtime.js")));
+    }
+
+    #[test]
+    fn ultrafast_catalog_covers_extension_and_prewarm_requests() {
+        let fixtures = include_str!("../../../test/codex-provider-ultrafast.test.mjs");
+        let marker = "const requestClient = `";
+        let start = fixtures.find(marker).unwrap() + marker.len();
+        let source = format!("function(module){{{};module.exports=Client}}", &fixtures[start..start + fixtures[start..].find('`').unwrap()]);
+        let catalog = catalog(vec![("requests", source.clone())]);
+        let rewritten = ultrafast(&source, "requests", &Context::new(&catalog)).unwrap().unwrap();
+        Ast::parse(&rewritten, true).unwrap();
+        assert_eq!(rewritten.matches(".prepareCatalog?.(").count(), 3);
+        run_js(format!(r#"
+const assert=require('node:assert/strict'),vm=require('node:vm');
+(async()=>{{
+  const state={{}},module={{}};
+  let enabled=true;
+  state.__codexPanelProviderUltrafastV1__=({})({{getSnapshot:()=>enabled}});
+  const runtime=state.__codexPanelProviderUltrafastV1__,scopes=[];
+  runtime.resolveCatalog=async scope=>{{scopes.push(scope);return {{catalogPath:scope.cwd+'/session.json'}}}};
+  vm.runInNewContext('('+{}+')',state)(module);
+  const client=new module.exports('local');
+  const request={{cwd:'/fixture',config:{{custom:true}}}},wrapper={{request,daybreakProgramPropagationEnrolled:true}},options={{trace:'trace'}};
+  const extension=await client.sendAppServerExtensionRequest('thread/start',wrapper,options);
+  assert.equal(extension.params.config.model_catalog_json,'/fixture/session.json');
+  assert.equal(extension.params.config.custom,true);
+  assert.equal(extension.params.daybreakProgramPropagationEnrolled,true);
+  assert.equal(extension.options,options);
+  assert.equal(wrapper.request,request);
+  assert.equal(request.config.model_catalog_json,undefined);
+  const prewarmed=await client.prewarmThreadStart(request,options);
+  assert.equal(prewarmed.params.config.model_catalog_json,'/fixture/session.json');
+  assert.equal(prewarmed.options,options);
+  assert.equal(client.prewarmed[0],prewarmed);
+  assert.equal(scopes.length,2);
+  enabled=false;
+  assert.equal((await client.prewarmThreadStart(request,options)).params,request);
+  enabled=true;
+  assert.equal((await new module.exports('remote').prewarmThreadStart(request,options)).params,request);
+  const before=client.sent.length;
+  runtime.resolveCatalog=async()=>{{throw Error('catalog failed')}};
+  await assert.rejects(client.sendAppServerExtensionRequest('thread/start',wrapper,options),/catalog failed/);
+  await assert.rejects(client.prewarmThreadStart(request,options),/catalog failed/);
+  assert.equal(client.sent.length,before);
+}})().catch(error=>{{console.error(error);process.exitCode=1}});
+"#, include_str!("assets/ultrafast_runtime.js"), json!(rewritten)));
     }
 
     #[test]
