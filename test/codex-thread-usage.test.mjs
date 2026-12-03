@@ -112,9 +112,19 @@ test("host bridge validates thread identity and does not forward renderer file p
 test("composer status follows its own thread and removes values on Home", async () => {
   const source = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
   const block = source.slice(source.indexOf("  const usageLines = new Map();"), source.indexOf("  function mount() {"));
-  const dom = new JSDOM(`<html lang="zh"><body><div data-codex-composer-root data-composer-placement="thread"><span data-above-composer-conversation-id="local:${id}"></span><div data-composer-surface-variant="default"><textarea></textarea><div data-composer-footer-responsive><div data-composer-leading-controls><button>权限</button></div><div data-composer-trailing-controls><div class="flex items-center justify-end"><button>模型</button><button>发送</button></div></div></div></div></div></body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
+  const dom = new JSDOM(`<html lang="zh"><body><div data-codex-composer-root data-composer-placement="thread"><span data-above-composer-conversation-id="local:${id}"></span><div data-composer-surface-variant="default"><textarea></textarea><div data-composer-footer-responsive><div data-composer-leading-controls><button>权限</button></div><div data-composer-trailing-controls><div class="flex items-center justify-end"><span role="img" aria-label="上下文窗口"></span><button>模型</button><button>发送</button></div></div></div></div></div></body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
   try {
-    dom.window.Element.prototype.getBoundingClientRect = () => ({ height: 100 });
+    const bounds = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+    const doc = dom.window.document;
+    doc.querySelector("[data-composer-surface-variant]").getBoundingClientRect = () => bounds(10, 13, 736, 98);
+    doc.querySelector("[data-composer-footer-responsive]").getBoundingClientRect = () => bounds(10, 27, 736, 76);
+    const [permissions, model, send] = doc.querySelectorAll("button");
+    permissions.getBoundingClientRect = () => bounds(18, 75, 96, 28);
+    model.getBoundingClientRect = () => bounds(516, 75, 146, 28);
+    send.getBoundingClientRect = () => bounds(710, 75, 28, 28);
+    const contextGauge = doc.querySelector('[role="img"]');
+    contextGauge.getBoundingClientRect = () => bounds(490, 81, 16, 16);
+    dom.window.Element.prototype.getBoundingClientRect = () => bounds(256, 77, 244, 24);
     dom.window.matchMedia = () => ({ matches: true });
     dom.window.eval(`let destroyed = false; let showThreadUsage = true; let threadUsageAboveComposer = false; let usageDotMatrix = true; let usageAnimationMode = "smooth"; let usageAnimationMinSpeed = 5; let usageAnimationMaxSpeed = 40; const OWNED_ATTRIBUTE = "data-codex-panel-owned";
       const normalizeThreadId = value => value.replace(/^local:/, "");
@@ -131,6 +141,11 @@ test("composer status follows its own thread and removes values on Home", async 
     assert.equal(line.querySelectorAll('svg[aria-hidden="true"][stroke="currentColor"]').length, 2);
     assert.equal(line.parentElement.hasAttribute("data-composer-footer-responsive"), true);
     assert.equal(line.previousElementSibling.hasAttribute("data-composer-trailing-controls"), true);
+    assert.equal(line.hasAttribute("data-inline"), true);
+    assert.equal(line.style.getPropertyValue("--usage-controls-center-x"), "292px", "在权限按钮和上下文圆环之间等距居中");
+    contextGauge.getBoundingClientRect = () => bounds(360, 81, 16, 16);
+    await dom.window.pollUsage();
+    assert.equal(line.hasAttribute("data-inline"), false, "空档不足时才换行");
     dom.window.renderUsage(line, { speed: null, cache: null, inProgress: true });
     assert.equal(line.querySelectorAll('.codex-panel-usage-dots i').length, 3);
     assert.match(line.querySelector('[data-usage-speed]').textContent, /--\s*tok\/s/);
@@ -275,11 +290,17 @@ test("native manager streams update TPS once and release every subscription when
     publish("turn/completed", { turn: { id: "turn", durationMs: 100 } });
     assert.equal(dom.window.state.usage.inProgress, false);
     assert.match(speed.textContent, /66.7\s*tok\/s/);
+    publish("item/agentMessage/delta", body);
+    assert.equal(dom.window.state.pendingTokens, 0, "结束后的同轮正文不再采样");
+    now += 100;
+    publish("item/agentMessage/delta", { ...body, turnId: "late-subscription" });
+    assert.equal(dom.window.state.usage.turnId, "late-subscription");
+    assert.match(speed.textContent, /33.3\s*tok\/s/, "错过轮次开始时收到的首段正文也能显示速率");
     breakStream();
     assert.deepEqual(disposed.toSorted(), ["client", "manager lease", "manager pending", "managers", "stream lease", "stream pending"].toSorted());
     dom.window.hideUsage();
     publish("turn/started", { turn: { id: "late" } });
-    assert.equal(dom.window.state.usage.turnId, "turn", "关闭后晚到的轮次回调不得更新");
+    assert.equal(dom.window.state.usage.turnId, "late-subscription", "关闭后晚到的轮次回调不得更新");
     assert.equal(new Set(disposed).size, disposed.length, "释放操作须可重复调用而不重复释放资源");
   } finally { dom.window.close(); }
 });

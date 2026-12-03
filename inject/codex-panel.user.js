@@ -343,7 +343,7 @@
       [data-codex-panel-queued-messages][data-composer-rail-item="present"] { grid-template-rows: 1fr !important; }
       [data-composer-footer-responsive]:has(> .codex-panel-usage-toolbar), [data-composer-rows]:has(> .codex-panel-usage-toolbar) { position: relative; }
       .codex-panel-usage-toolbar { grid-column: 1 / -1; justify-self: center; width: max-content; max-width: 100%; white-space: nowrap; }
-      .codex-panel-usage-toolbar[data-inline] { position: absolute; inset-inline: 0; margin-inline: auto; top: var(--usage-controls-center); transform: translateY(-50%); }
+      .codex-panel-usage-toolbar[data-inline] { position: absolute; grid-column: auto; left: var(--usage-controls-center-x); top: var(--usage-controls-center-y); transform: translate(-50%, -50%); }
       .codex-panel-usage-separator { margin-inline: 12px; }
       @container composer-footer (max-width: 250px) { .codex-panel-usage-toolbar [data-usage-cache] > .codex-panel-usage-prefix { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); } }
       .codex-panel-usage-line > [data-usage-speed], .codex-panel-usage-line > [data-usage-cache] { display: inline-flex; align-items: center; }
@@ -4007,6 +4007,13 @@
   }
 
   const usageLines = new Map();
+  const usageLineObserver = typeof ResizeObserver === "function" ? new ResizeObserver(entries => {
+    for (const { target: line } of entries) {
+      if (line.parentElement && line.classList.contains("codex-panel-usage-toolbar")) {
+        positionUsageInToolbar(line.parentElement, line);
+      }
+    }
+  }) : null;
   const usageSpeedWindowMs = 3_000;
   const usageNotificationMethods = ["turn/started", "item/agentMessage/delta", "thread/tokenUsage/updated", "turn/completed"];
   const usageValueAnimations = new WeakMap();
@@ -4098,6 +4105,7 @@
       void pollThreadUsage();
     } else {
       disconnectNativeUsage();
+      usageLineObserver?.disconnect();
       for (const { line } of usageLines.values()) line.remove();
       usageLines.clear();
     }
@@ -4169,54 +4177,55 @@
     const { method, params } = message;
     if (!params || typeof params.threadId !== "string") return;
     if (!usageNotificationMethods.includes(method) || (nativeUsageSubscription?.direct && !fromNative)) return;
+    const starting = method === "turn/started";
     const delta = method === "item/agentMessage/delta";
+    if (delta && (typeof params.delta !== "string" || !params.delta)) return;
     const turnId = params.turn?.id ?? params.turnId;
     if (typeof turnId !== "string") return;
+    const receivedAt = Number.isFinite(receivedAtMs) ? receivedAtMs : Date.now();
     for (const [card, state] of usageLines) {
       if (state.threadId !== params.threadId || usageComposerThread(card) !== params.threadId) continue;
-      if (method === "turn/started") {
-        if (state.usage?.turnId === turnId) continue;
+      if (state.usage?.turnId !== turnId) {
+        // 原生订阅不重放已开始的轮次。第一段正文也能为当前会话建立采样。
+        const previousAt = state.usage?.endedAt ?? state.usage?.startedAt ?? state.turnSeenAt ?? 0;
+        if (!starting && (!delta || receivedAt < previousAt)) continue;
         state.usage = {
-          turnId, startedAt: Number.isFinite(params.turn.startedAt) ? params.turn.startedAt * 1000 : Date.now(),
+          turnId, startedAt: Number.isFinite(params.turn?.startedAt) ? params.turn.startedAt * 1000 : starting ? receivedAt : null,
           endedAt: null, inProgress: true, outputTokens: 0, inputTokens: 0, cachedInputTokens: 0,
           totalTokens: state.usage?.totalTokens ?? null, cache: null,
         };
+        state.turnSeenAt = receivedAt;
         state.pendingTokens = 0;
         state.speedSamples = [];
         state.speedItemId = null;
         state.lastSpeed = null;
-      } else {
-        if (state.usage?.turnId !== turnId) continue;
-        const usage = state.usage;
-        if (delta) {
-          if (!usage.inProgress || typeof params.delta !== "string" || !params.delta) continue;
-          // shortcut: ASCII 约 4 字符/token，其他字符约 1；若原生提供逐 token 用量则替换估算。
-          let tokens = 0;
-          for (const character of params.delta) tokens += character.codePointAt(0) < 128 ? 0.25 : 1;
-          state.pendingTokens += tokens;
-          recordUsageDelta(state, tokens, params.itemId, receivedAtMs);
-          state.revision++;
-          renderUsageState(state);
-          continue;
-        }
-        if (method === "thread/tokenUsage/updated") {
-          const { last, total } = params.tokenUsage ?? {};
-          if (!last || !total || !Number.isFinite(total.totalTokens) || total.totalTokens < 0
-            || ![last.outputTokens, last.inputTokens, last.cachedInputTokens].every(value => Number.isFinite(value) && value >= 0)
-            || total.totalTokens === usage.totalTokens) continue;
-          usage.outputTokens += last.outputTokens;
-          usage.inputTokens += last.inputTokens;
-          usage.cachedInputTokens += Math.min(last.cachedInputTokens, last.inputTokens);
-          usage.cache = usage.inputTokens > 0 ? usage.cachedInputTokens / usage.inputTokens * 100 : null;
-          usage.totalTokens = total.totalTokens;
-          usage.observedAt = Date.now();
-          state.pendingTokens = 0;
-        } else {
-          usage.inProgress = false;
-          usage.endedAt = Number.isFinite(params.turn.durationMs) && usage.startedAt != null
-            ? usage.startedAt + params.turn.durationMs
-            : Number.isFinite(params.turn.completedAt) ? params.turn.completedAt * 1000 : Date.now();
-        }
+      } else if (starting) continue;
+
+      const usage = state.usage;
+      if (delta) {
+        if (!usage.inProgress) continue;
+        // shortcut: ASCII 约 4 字符/token，其他字符约 1；若原生提供逐 token 用量则替换估算。
+        let tokens = 0;
+        for (const character of params.delta) tokens += character.codePointAt(0) < 128 ? 0.25 : 1;
+        state.pendingTokens += tokens;
+        recordUsageDelta(state, tokens, params.itemId, receivedAt);
+      } else if (method === "thread/tokenUsage/updated") {
+        const { last, total } = params.tokenUsage ?? {};
+        if (!last || !total || !Number.isFinite(total.totalTokens) || total.totalTokens < 0
+          || ![last.outputTokens, last.inputTokens, last.cachedInputTokens].every(value => Number.isFinite(value) && value >= 0)
+          || total.totalTokens === usage.totalTokens) continue;
+        usage.outputTokens += last.outputTokens;
+        usage.inputTokens += last.inputTokens;
+        usage.cachedInputTokens += Math.min(last.cachedInputTokens, last.inputTokens);
+        usage.cache = usage.inputTokens > 0 ? usage.cachedInputTokens / usage.inputTokens * 100 : null;
+        usage.totalTokens = total.totalTokens;
+        usage.observedAt = Date.now();
+        state.pendingTokens = 0;
+      } else if (method === "turn/completed") {
+        usage.inProgress = false;
+        usage.endedAt = Number.isFinite(params.turn?.durationMs) && usage.startedAt != null
+          ? usage.startedAt + params.turn.durationMs
+          : Number.isFinite(params.turn?.completedAt) ? params.turn.completedAt * 1000 : receivedAt;
       }
       state.revision++;
       renderUsageState(state);
@@ -4530,23 +4539,28 @@
   function positionUsageInToolbar(footer, line) {
     const footerBounds = footer.getBoundingClientRect();
     const lineBounds = line.getBoundingClientRect();
-    const controls = [...footer.querySelectorAll('button, [role="button"], [tabindex="0"], [contenteditable="true"]')];
-    const boxes = controls.map(control => ({ control, bounds: control.getBoundingClientRect() }));
-    const row = boxes.findLast(({ control, bounds }) => bounds.height && control.closest("[data-composer-trailing-controls]"))?.bounds;
+    const controls = [...footer.querySelectorAll('button, [role="button"], [tabindex="0"], [contenteditable="true"], [data-composer-trailing-controls] [role="img"]')];
+    const boxes = controls.map(control => ({
+      bounds: control.getBoundingClientRect(),
+      trailing: Boolean(control.closest("[data-composer-trailing-controls]")),
+      visible: getComputedStyle(control).visibility === "visible",
+    })).filter(({ bounds, visible }) => visible && bounds.width && bounds.height);
+    const row = boxes.findLast(({ trailing }) => trailing)?.bounds;
     if (!row) {
       line.removeAttribute("data-inline");
       return;
     }
-    const centerX = footerBounds.left + footerBounds.width / 2;
     const centerY = row.top + row.height / 2;
-    // 两侧按钮宽度可不同。中线被占用时在同一工具栏末尾独占一行。
-    const overlaps = boxes.some(({ bounds }) => {
-      return bounds.width && bounds.height
-        && bounds.bottom > centerY - lineBounds.height / 2 && bounds.top < centerY + lineBounds.height / 2
-        && bounds.right + 6 > centerX - lineBounds.width / 2 && bounds.left - 6 < centerX + lineBounds.width / 2;
-    });
-    line.style.setProperty("--usage-controls-center", `${centerY - footerBounds.top}px`);
-    line.toggleAttribute("data-inline", !overlaps);
+    let left = footerBounds.left;
+    let right = footerBounds.right;
+    for (const { bounds, trailing } of boxes) {
+      if (bounds.bottom <= centerY - lineBounds.height / 2 || bounds.top >= centerY + lineBounds.height / 2) continue;
+      if (trailing) right = Math.min(right, bounds.left);
+      else left = Math.max(left, bounds.right);
+    }
+    line.style.setProperty("--usage-controls-center-x", `${(left + right) / 2 - footerBounds.left}px`);
+    line.style.setProperty("--usage-controls-center-y", `${centerY - footerBounds.top}px`);
+    line.toggleAttribute("data-inline", right - left >= lineBounds.width + 12);
   }
 
   async function pollThreadUsage() {
@@ -4559,7 +4573,10 @@
       visible.add(card);
       let state = usageLines.get(card);
       if (!state || state.threadId !== threadId) {
-        state?.line.remove();
+        if (state) {
+          usageLineObserver?.unobserve(state.line);
+          state.line.remove();
+        }
         const line = document.createElement("div");
         line.setAttribute(OWNED_ATTRIBUTE, "true");
         line.className = "codex-panel-usage-line";
@@ -4567,6 +4584,7 @@
         line.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:6px"><path d="M3 18a9 9 0 1 1 18 0"/><path data-usage-needle d="M12 15V8" transform="rotate(-90 12 15)"/><circle cx="12" cy="15" r="1"/></svg><span data-usage-speed></span><span class="codex-panel-usage-separator" aria-hidden="true">·</span><svg aria-hidden="true" width="14" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:4px"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 4 14 4 14 0V5M5 12c0 4 14 4 14 0"/></svg><span data-usage-cache></span>';
         state = { threadId, line, usage: null, pendingTokens: 0, revision: 0 };
         usageLines.set(card, state);
+        usageLineObserver?.observe(line);
         renderUsageLine(line, null);
       }
       const footer = !threadUsageAboveComposer && card.querySelector("[data-composer-trailing-controls]")
@@ -4574,14 +4592,15 @@
       state.line.classList.toggle("codex-panel-usage-toolbar", Boolean(footer));
       if (footer) {
         if (state.line.parentElement !== footer) footer.append(state.line);
-        positionUsageInToolbar(footer, state.line);
       } else if (threadUsageAboveComposer) {
         if (card.previousElementSibling !== state.line) card.before(state.line);
       } else if (card.nextElementSibling !== state.line) card.after(state.line);
       renderUsageState(state);
+      if (footer) positionUsageInToolbar(footer, state.line);
     }
     for (const [card, state] of usageLines) {
       if (!visible.has(card)) {
+        usageLineObserver?.unobserve(state.line);
         state.line.remove();
         usageLines.delete(card);
       }
@@ -4608,13 +4627,15 @@
             // 一次回读失败不能丢失正在接收增量的轮次身份和统计。
             if (!usage && state.usage) continue;
             if (usage && state.usage) {
-              if (usage.turnId !== state.usage.turnId && state.usage.startedAt > (usage.startedAt ?? 0)) continue;
+              const currentStartedAt = state.usage.startedAt ?? state.turnSeenAt ?? 0;
+              if (usage.turnId !== state.usage.turnId && currentStartedAt > (usage.startedAt ?? 0)) continue;
               if (usage.turnId === state.usage.turnId && (usage.outputTokens < state.usage.outputTokens
                 || (!state.usage.inProgress && usage.inProgress))) continue;
             }
             if (!usage || !usage.inProgress || usage.turnId !== state.usage?.turnId
               || usage.outputTokens > (state.usage?.outputTokens ?? 0)) state.pendingTokens = 0;
             if (usage?.turnId !== state.usage?.turnId) {
+              state.turnSeenAt = null;
               state.speedSamples = [];
               state.speedItemId = null;
               state.lastSpeed = null;
@@ -4673,6 +4694,7 @@
     quickPhraseLabelsController = null;
     quickPhrasesEditor?.view.destroy();
     quickPhrasesEditor = null;
+    usageLineObserver?.disconnect();
     for (const { line } of usageLines.values()) line.remove();
     usageLines.clear();
     if (reattachTimer !== null) window.clearTimeout(reattachTimer);
