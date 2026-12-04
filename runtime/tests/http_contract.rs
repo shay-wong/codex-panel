@@ -100,6 +100,41 @@ impl Server {
 }
 
 #[tokio::test]
+async fn native_planning_prefers_the_installed_manage_panel_skill() {
+    let server = Server::start().await;
+    let skill_path = std::path::PathBuf::from_iter(["skills", "manage-panel", "SKILL.md"]);
+    let bundled = server._data.path().join("workspace").join(&skill_path);
+    let installed = server._data.path().join(".agents").join(&skill_path);
+    for path in [&bundled, &installed] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "# Isolated Manage Panel fixture\n").unwrap();
+    }
+    let (status, created) = server
+        .request(
+            "POST",
+            "/api/tasks",
+            Some(json!({"title":"planning fixture"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{created}");
+    let id = created["task"]["id"].as_str().unwrap();
+    let route = format!("/api/local/tasks/{id}/prepare-planning");
+    let (status, prepared) = server.request("POST", &route, None).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(
+        prepared["skillReferences"],
+        json!([{"name":"manage-panel","displayName":"Manage Panel","path":installed}]),
+    );
+    assert_eq!(prepared["collaborationMode"], "plan");
+    assert_eq!(prepared["autoSubmit"], false);
+
+    std::fs::remove_file(installed).unwrap();
+    let (status, prepared) = server.request("POST", &route, None).await;
+    assert_eq!(status, 200, "{prepared}");
+    assert_eq!(prepared["skillReferences"][0]["path"], json!(bundled));
+}
+
+#[tokio::test]
 async fn native_server_keeps_task_versions_and_relation_transactions() {
     let server = Server::start().await;
     let project = json!({"id":"project","name":"迁移验证","issueKey":"RUST"});

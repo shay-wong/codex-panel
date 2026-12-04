@@ -98,8 +98,7 @@ pub(super) async fn dispatch(
             if !configured_trust {
                 value["managePanelSkillPath"] = json!(state
                     .config
-                    .project_root
-                    .join("skills/manage-panel/SKILL.md")
+                    .native_manage_panel_skill_path()
                     .to_string_lossy());
             }
             if cloud["remoteUrl"].is_string() {

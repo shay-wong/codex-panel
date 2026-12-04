@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 修复 macOS 的「AI 规划」因已安装的 `manage-panel` 路径与包内副本不同而无法预填草稿的问题。
+
 - Windows 的「Codex 更新」新增「禁止 Codex 自动更新」，通过 Panel 重启 Codex 后可停用内置更新器。macOS 和 Windows 在没有已保存的选择时默认开启。商店更新由 Microsoft Store 管理。
 
 ## 0.7.7-fork

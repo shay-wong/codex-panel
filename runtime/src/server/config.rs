@@ -20,11 +20,15 @@ fn environment(primary: &str, legacy: &str) -> Option<String> {
     env::var(primary).ok().or_else(|| env::var(legacy).ok())
 }
 
+fn home_directory() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 impl Config {
     pub fn from_args(args: &[String]) -> Result<Self, ApiError> {
-        let home = env::var_os("HOME")
-            .or_else(|| env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
+        let home = home_directory()
             .ok_or_else(|| ApiError::new(500, "MISSING_HOME", "Home directory is unavailable"))?;
         let support = env::var_os("CODEX_PANEL_HOME")
             .map(PathBuf::from)
@@ -174,6 +178,15 @@ impl Config {
             config.static_dir = cwd.join(&config.static_dir);
         }
         Ok(config)
+    }
+
+    pub(super) fn native_manage_panel_skill_path(&self) -> PathBuf {
+        let skill_path = PathBuf::from_iter(["skills", "manage-panel", "SKILL.md"]);
+        // The installer copies the bundled Skill into Codex's user Skill directory.
+        home_directory()
+            .map(|home| home.join(".agents").join(&skill_path))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| self.project_root.join(skill_path))
     }
 
     pub fn route_prefix(&self) -> String {

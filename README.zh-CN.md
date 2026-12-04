@@ -88,6 +88,8 @@ Jira 会话绑定、规划初始化和聊天模型选择统一使用分页模型
 
 普通任务（包括 backlog 主任务）也可以使用 **AI 规划**：默认预填原生 Plan 草稿，手动发送后只绑定会话，不进入执行。详情页的 **规划 Spec** 支持编写、编辑与持久化查看；Agent 使用 `panelctl issue planning get/save`，保存前读取 `plan.version`，过期版本会拒绝覆盖。Spec 保留在主任务，不替换描述。确认拆分后，可用 `issue create --status backlog` 和 `issue relation` 创建同一项目内的多个子任务及前置依赖，已有子任务继续复用，创建不会启动执行。之后明确授权实现时，可以在原会话继续，并读取已保存的 Spec。只有 Jira 需求才增加关联仓库、Jira 状态同步和 `jira planning publish` 发布处理。
 
+macOS 的「AI 规划」准备原生草稿时优先使用已安装的用户级 `manage-panel`。在 Codex 输入框核对后即可手动发送。详见[任务规划](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)。
+
 项目模型选择支持 **6 Astra**（`gpt-6-astra`），思考强度包含 `max` 和 `ultra`。
 
 在原规划对话里明确要求实现后，Agent 按 Manage Panel 规则先保留原绑定、回写“处理中”，再开始改代码；验证完成后回写“待审核”，不需要再点 Panel 的执行按钮。Jira 规划也可在明确授权后沿用当前会话，先确认已发布的仓库执行 Issue 并完成绑定和领取，不接管其他会话的任务。规划讨论、保存 Spec 和发布任务本身不启动实现。这是 Agent 主动回写，已有对话需读取更新后的 Manage Panel 或执行阶段配置才能采用新规则。

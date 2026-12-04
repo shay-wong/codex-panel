@@ -329,6 +329,8 @@ Fork 使用独立的 `X.Y.Z-fork` 版本，从 `0.0.1-fork` 开始，发布标�
 - 移除条件：上游提供等价的全局阶段选择及默认流程后吸收；当前原生 composer 与 CLI 版本耦合仍需维护。
 - 验证：仅在隔离数据和 fake catalog 下保存、重读及解析四阶段配置，检查缺失 Skill 的整阶段默认行为；在隔离 UI 中选择、排序、清空、保存后重新打开，核对未发送的 Plan 草稿与自定义 Skill 路径。
 
+原生规划草稿的 Manage Panel 路径（本次修复，等待上游吸收）。macOS 安装器的用户级副本和包内副本位于不同路径。Rust `Config::native_manage_panel_skill_path` 优先解析已安装的用户级 `manage-panel/SKILL.md`，找不到时使用包内路径。规划准备 `planning::prepare_local`、手动与队列准备 `claims::{prepare_manual,reserve}` 以及 `GET /api/meta` 共用原生引用路径。`runtime/src/injector/bridge.rs` 的 `prefill` 核对原生编辑器中选中 Skill 的名称及真实路径，通过后填入草稿供用户手动发送。路径冲突会返回 `Codex selected a different Skill`。CLI 的 Skill 文本入口使用包内路径。隔离的 `runtime/tests/http_contract.rs` 检查路径选择，原生编辑器脚本 `prefill_2.js` 的夹具核对安装路径与同名包内路径。用户入口为中英文 README、`docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues` 和中文 `CHANGELOG.md`。来源可用 `git log -S'native_manage_panel_skill_path' -- runtime/src/server/config.rs` 定位。合并时保留已安装 Skill 与原生引用路径一致、草稿手动发送的边界。上游具备等价路径解析后可移除。
+
 ### 额度耗尽横幅显示偏好
 
 - 额度提示按 React 当前生效组件的 `banner.banner_type` 识别，移除标题列表；限定已核实的账户与工作区额度耗尽类型，保留单模型限制、未知通知及无组件类型的通知。遍历止于下一个 DOM 祖先，避免匹配到外层其他横幅；通过 DOM 的 React props 选择当前 alternate。代码与验证：`inject/codex-panel.user.js`、`test/inject-usage-banner.test.mjs`；隔离浏览器验证实际 React 重渲染、标题与类型变化、开关恢复。沿用本节生命周期与用户文档。
