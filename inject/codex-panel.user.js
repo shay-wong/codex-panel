@@ -121,6 +121,7 @@
   let quickPhrasesSyncFrame = 0;
   let quickPhrasesProjectId = "";
   let quickPhrasesProjectRevision = 0;
+  let quickPhrasesWorkspaceLookup = null;
   let repositoryBranchPrefixDialog = null;
 
   function isExhaustedUsageBanner(banner) {
@@ -1587,7 +1588,7 @@
     };
   }
 
-  async function resolveNativeProject(requestedProjectId, workspacePath) {
+  async function resolveNativeProject(requestedProjectId, workspacePath, { requireUniqueProject = false } = {}) {
     const context = await nativeProjectContext();
     const normalizedWorkspacePath = normalizeNativeRootPath(workspacePath);
     let project = context.projects.find((candidate) => candidate.id === requestedProjectId) ?? null;
@@ -1601,10 +1602,10 @@
         workspacePath,
         ...projectRoots.map(({ root }) => root),
       ]);
-      const matchingRootIndex = canonicalRoots.slice(1).findIndex((root) => (
-        root === canonicalRoots[0]
-      ));
-      if (matchingRootIndex >= 0) project = projectRoots[matchingRootIndex].project;
+      const matchingProjects = new Set(projectRoots
+        .filter((_, index) => canonicalRoots[index + 1] === canonicalRoots[0])
+        .map(({ project }) => project));
+      if (!requireUniqueProject || matchingProjects.size === 1) project = matchingProjects.values().next().value ?? null;
     }
     const targetRoot = normalizedWorkspacePath ? workspacePath : project?.rootPaths[0];
     return project && typeof targetRoot === "string" && normalizeNativeRootPath(targetRoot)
@@ -3245,7 +3246,7 @@
     return null;
   }
 
-  function requestQuickPhraseSkills(hostId, cwds) {
+  function requestQuickPhraseRpc(hostId, method, params, timeout = 10_000) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const finish = (error, result) => {
@@ -3260,34 +3261,36 @@
         event.stopImmediatePropagation();
         finish(response.message.error, response.message.result);
       };
-      const timer = setTimeout(() => finish(new Error("Skill request timed out")), 10000);
+      const timer = setTimeout(() => finish(new Error(`${method} request timed out`)), timeout);
       window.addEventListener("message", receive, true);
       Promise.resolve().then(() => window.electronBridge.sendMessageFromView({
         type: "mcp-request", hostId,
-        request: { id, method: "skills/list", params: cwds.length ? { cwds } : {} },
+        request: { id, method, params },
       })).catch(error => finish(error));
     });
   }
 
-  async function quickPhraseSkills() {
+  async function quickPhraseSkills(composer, projectId, workspaceLookup) {
     let client, hostId, cwd;
-    for (const props of quickPhraseComposerProps()) {
+    for (const props of quickPhraseComposerProps(composer)) {
       client ??= [props?.client, props?.queryClient, props?.value]
         .find(value => typeof value?.getQueryCache === "function");
       hostId ??= props?.hostId ?? props?.input?.hostId;
       cwd ??= props?.cwd ?? props?.input?.cwd;
     }
-    const projectId = quickPhrasesProjectId;
     const project = projectId && (codexProjectMetadata.get(projectId) ?? (await readCodexProjectMetadata()).get(projectId));
     const host = hostId ?? project?.hostId ?? "local";
+    if (!cwd && workspaceLookup?.threadId) cwd = await quickPhraseThreadWorkspace(workspaceLookup, host);
     const root = cwd || project?.workspacePath;
     const cwds = root ? [root] : [];
-    const query = client?.getQueryCache().findAll({ queryKey: ["skills", host] }).find(query =>
-      root ? query.queryKey[2]?.some(path => normalizeNativeRootPath(path) === normalizeNativeRootPath(root))
-        : query.queryKey[2]?.length === 0);
+    const query = client?.getQueryCache().findAll({ queryKey: ["skills", host] }).find(query => {
+      const roots = query.queryKey[2];
+      return roots?.length === cwds.length
+        && (!root || normalizeNativeRootPath(roots[0]) === normalizeNativeRootPath(root));
+    });
     let result = query?.state.data;
     if (!result?.data?.some(entry => entry.skills?.length)) {
-      result = query ? await query.fetch() : await requestQuickPhraseSkills(host, cwds);
+      result = query ? await query.fetch() : await requestQuickPhraseRpc(host, "skills/list", cwds.length ? { cwds } : {});
     }
     const skills = new Map();
     for (const entry of result?.data ?? []) {
@@ -3336,7 +3339,10 @@
   function renderQuickPhrases() {
     if (!quickPhrasesPanel) return;
     const list = quickPhrasesPanel.querySelector(".codex-panel-phrases-list");
-    const phrases = readQuickPhrases();
+    const composer = quickPhraseComposer();
+    const threadId = quickPhraseComposerThreadId(composer);
+    const projectId = quickPhrasesWorkspaceLookup?.threadId === threadId ? quickPhrasesProjectId : "";
+    const phrases = readQuickPhrases(projectId);
     const action = quickPhraseAction();
     for (const root of [quickPhrasesPanel, quickPhrasesDialog]) {
       const mode = root?.querySelector(".codex-panel-phrases-action-mode");
@@ -3350,7 +3356,7 @@
     const actionLabel = action === "fill" ? hostText("填入：", "Fill: ")
       : action === "steer" ? hostText("引导：", "Steer: ") : hostText("排队：", "Queue: ");
     disposeQuickPhraseLabels?.();
-    const controller = quickPhraseController();
+    const controller = quickPhraseController(composer);
     quickPhraseLabelsController = controller;
     const registry = controller?.inlineMentionIconRegistry;
     const mentions = [];
@@ -3379,7 +3385,7 @@
       } else label.textContent = quickPhraseLabel(phrase);
       button.append(label);
       button.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>');
-      button.addEventListener("click", () => void sendQuickPhrase(phrase));
+      button.addEventListener("click", () => void sendQuickPhrase(phrase, composer, threadId));
       list.append(button);
     }
     registry?.publish();
@@ -3387,7 +3393,8 @@
   }
 
   function configureQuickPhrases() {
-    const controller = quickPhraseController();
+    const composer = quickPhraseComposer();
+    const controller = quickPhraseController(composer);
     if (!controller) {
       setQuickPhraseStatus(quickPhrasesPanel.querySelector('[role="status"]'), hostText("当前会话输入框尚未就绪", "The current composer is not ready"));
       return;
@@ -3482,6 +3489,7 @@
     tabs.replaceChildren();
     tabs.dataset.projectId = quickPhrasesProjectId;
     const currentProjectId = quickPhrasesProjectId;
+    const workspaceLookup = quickPhrasesWorkspaceLookup;
     const name = readCodexProjects().find(project => project.id === currentProjectId)?.name;
     const currentLabel = name && name !== currentProjectId
       ? hostText("当前仓库：", "Current repository: ") + name : hostText("当前仓库", "Current repository");
@@ -3562,7 +3570,7 @@
       const identity = `${from}:${selection.from}:${match[0]}`;
       if (identity === dismissedCommand) { closeCommands(); return; }
       dismissedCommand = undefined;
-      loadingSkills ??= quickPhraseSkills().then(result => { skills = result; }).catch(error => { commandError = error; }).finally(() => {
+      loadingSkills ??= quickPhraseSkills(composer, currentProjectId, workspaceLookup).then(result => { skills = result; }).catch(error => { commandError = error; }).finally(() => {
         commandsLoaded = true;
         if (quickPhrasesEditor?.view === view) updateCommands();
       });
@@ -3878,22 +3886,65 @@
     return "";
   }
 
-  async function syncQuickPhrasesProject() {
+  function quickPhraseComposerThreadId(composer) {
+    const marker = composer?.querySelector("[data-above-composer-conversation-id]");
+    return normalizeThreadId(marker?.getAttribute("data-above-composer-conversation-id"));
+  }
+
+  function quickPhraseThreadWorkspace(lookup, hostId) {
+    return lookup.workspace ??= requestQuickPhraseRpc(hostId, "thread/read", { threadId: lookup.threadId, includeTurns: false }, 3_000)
+      .then(({ thread }) => thread?.id === lookup.threadId && typeof thread.cwd === "string" ? thread.cwd : "")
+      .catch(() => "");
+  }
+
+  async function resolveQuickPhraseThreadProject(composer, lookup, refreshWorkspace) {
+    const { threadId } = lookup;
+    const sidebarProject = quickPhraseThreadProjectId(threadId);
+    if (sidebarProject) return sidebarProject;
+    const memberships = await (await nativeDesktopServices())?.threadProjectAssignments?.readMemberships();
+    const assignedProject = memberships?.assignments?.[threadId]?.projectId;
+    const projectless = memberships?.projectlessThreadIds;
+    if (Array.isArray(projectless) && projectless.includes(threadId)) return "";
+    if (assignedProject || !Array.isArray(projectless)) return assignedProject || "";
+
+    const hostId = Array.from(quickPhraseComposerProps(composer))
+      .map(props => props?.hostId ?? props?.input?.hostId).find(Boolean);
+    if (hostId !== "local") return "";
+    if (!lookup.promise || (refreshWorkspace && lookup.finished)) {
+      // The Recent sidebar row can omit a project that Codex derives from the thread's workspace.
+      if (refreshWorkspace && lookup.finished) lookup.workspace = undefined;
+      lookup.finished = false;
+      lookup.promise = quickPhraseThreadWorkspace(lookup, hostId)
+        .then(cwd => cwd ? resolveNativeProject("", cwd, { requireUniqueProject: true }) : null)
+        .then(project => project?.projectId ?? "")
+        .catch(() => "")
+        .finally(() => { lookup.finished = true; });
+    }
+    return lookup.promise;
+  }
+
+  function setQuickPhrasesProject(projectId) {
+    quickPhrasesProjectId = projectId;
+    if (quickPhrasesDialog?.open) quickPhrasesDialog.close();
+    renderQuickPhrases();
+  }
+
+  async function syncQuickPhrasesProject({ refreshWorkspace = false } = {}) {
     const revision = ++quickPhrasesProjectRevision;
     const composer = quickPhraseComposer();
-    const threadId = normalizeThreadId(composer?.querySelector("[data-above-composer-conversation-id]")?.getAttribute("data-above-composer-conversation-id"));
-    const threadProjectId = threadId && quickPhraseThreadProjectId(threadId);
-    const memberships = threadId && !threadProjectId
-      ? await (await nativeDesktopServices())?.threadProjectAssignments?.readMemberships()
-      : null;
+    if (!composer) return false;
+    const threadId = quickPhraseComposerThreadId(composer);
+    if (quickPhrasesWorkspaceLookup?.threadId !== threadId) {
+      quickPhrasesWorkspaceLookup = { threadId };
+      setQuickPhrasesProject("");
+    }
     const project = nativeNavigator?.location?.state?.project;
-    const projectId = threadId ? threadProjectId || memberships?.assignments?.[threadId]?.projectId || ""
-      : project === null ? "" : project?.projectId || await selectedNativeProjectId();
-    if (destroyed || revision !== quickPhrasesProjectRevision || quickPhraseComposer() !== composer) return;
-    if (projectId === quickPhrasesProjectId) return;
-    quickPhrasesProjectId = projectId;
-    quickPhrasesDialog?.close();
-    renderQuickPhrases();
+    const projectId = threadId ? await resolveQuickPhraseThreadProject(composer, quickPhrasesWorkspaceLookup, refreshWorkspace).catch(() => "")
+      : project === null ? "" : project?.projectId || await selectedNativeProjectId().catch(() => "");
+    if (destroyed || revision !== quickPhrasesProjectRevision || quickPhraseComposer() !== composer
+      || quickPhraseComposerThreadId(composer) !== threadId) return false;
+    if (projectId !== quickPhrasesProjectId) setQuickPhrasesProject(projectId);
+    return true;
   }
 
   function setQuickPhraseStatus(status, message) {
@@ -3912,11 +3963,10 @@
     };
   }
 
-  async function sendQuickPhrase(phrase) {
-    if (quickPhraseSending) return;
+  async function sendQuickPhrase(phrase, root, threadId) {
+    if (quickPhraseSending || quickPhraseComposer() !== root || quickPhraseComposerThreadId(root) !== threadId) return;
     const status = quickPhrasesPanel.querySelector('[role="status"]');
     try {
-      const root = quickPhraseComposer();
       const controller = quickPhraseController(root);
       const action = quickPhraseAction();
       if (!controller) throw new Error(hostText("当前会话输入框尚未就绪", "The current composer is not ready"));
@@ -3930,7 +3980,9 @@
       controller.view.focus();
       if (action === "fill") return;
       await new Promise(resolve => window.requestAnimationFrame(resolve));
-      if (quickPhraseComposer() !== root) throw new Error(hostText("会话已切换，短语保留在原输入框中", "The conversation changed. The phrase remains in the original composer."));
+      if (quickPhraseComposer() !== root || quickPhraseComposerThreadId(root) !== threadId) {
+        throw new Error(hostText("会话已切换，短语保留在原输入框中", "The conversation changed. The phrase remains in the original composer."));
+      }
       const editorProps = Array.from(quickPhraseComposerProps(root))
         .find(props => props?.composerController === controller && typeof props.submitReady === "boolean");
       if (editorProps?.submitReady === false) throw new Error(hostText("当前暂时无法提交，短语已填入输入框", "Submission is unavailable. The phrase is in the composer."));
@@ -3952,7 +4004,8 @@
     const rightPanelOpen = Array.from(document.querySelectorAll('aside[data-app-shell-focus-area="right-panel"]'))
       .some(panel => panel.getBoundingClientRect().width > 0
         && panel.getClientRects().length > 0 && !panel.closest('[inert], [hidden], [aria-hidden="true"]'));
-    if (active || rightPanelOpen || !quickPhraseComposer()) {
+    const composer = quickPhraseComposer();
+    if (active || rightPanelOpen || !composer) {
       quickPhrasesPanel?.toggleAttribute("hidden", true);
       quickPhrasesDialog?.close();
       return;
@@ -3969,14 +4022,22 @@
       quickPhrasesPanel.querySelector("h2").textContent = hostText("快捷短语", "Quick phrases");
       const configure = quickPhrasesPanel.querySelector("button");
       configure.textContent = hostText("配置", "Configure");
-      configure.addEventListener("click", event => {
+      configure.addEventListener("click", async event => {
         event.preventDefault();
-        configureQuickPhrases();
+        if (quickPhrasesDialog?.open) return;
+        configure.disabled = true;
+        try {
+          if (await syncQuickPhrasesProject({ refreshWorkspace: true }) && !quickPhrasesPanel.hidden) configureQuickPhrases();
+        } finally {
+          configure.disabled = false;
+          syncQuickPhrases();
+        }
       });
       quickPhrasesPanel.querySelector(".codex-panel-phrases-hint").replaceWith(createQuickPhraseActionControl(quickPhrasesPanel.querySelector('[role="status"]')));
       renderQuickPhrases();
-    } else if (quickPhraseController() !== quickPhraseLabelsController) renderQuickPhrases();
-    void syncQuickPhrasesProject();
+    } else if (quickPhraseController(composer) !== quickPhraseLabelsController) renderQuickPhrases();
+    if (!quickPhrasesPanel.querySelector(".codex-panel-phrases-config").disabled
+      || quickPhrasesWorkspaceLookup?.threadId !== quickPhraseComposerThreadId(composer)) void syncQuickPhrasesProject();
     // Share the summary animation when available; keep independent placement otherwise.
     if (container) {
       if (quickPhrasesPanel.parentElement !== container) container.append(quickPhrasesPanel);

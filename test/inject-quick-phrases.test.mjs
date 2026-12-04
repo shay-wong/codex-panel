@@ -114,6 +114,153 @@ test(`quick phrases stay available and send from ${placement} without a project 
 });
 }
 
+test("recent local conversations use the repository of their native workspace", async t => {
+  for (const scenario of ["registered workspace", "explicitly projectless", "ambiguous workspace"]) {
+    await t.test(scenario, async () => {
+      const projectless = scenario === "explicitly projectless";
+      const usesRepository = scenario === "registered workspace";
+      const firstRoot = "/isolated/first-root";
+      const repository = "/isolated/repository";
+      const nextThreadId = "22222222-2222-4222-8222-222222222222";
+      const dom = new JSDOM(`<html lang="zh-CN"><body>
+        <nav><button data-app-action-sidebar-thread-id="local:${threadId}">Recent chat</button></nav>
+        <div data-codex-composer-root data-composer-placement="thread">
+          <span data-above-composer-conversation-id="${threadId}"></span>
+          <div data-codex-composer="true" contenteditable="true"></div>
+        </div>
+      </body></html>`, { url: `http://localhost/local/${threadId}`, runScripts: "outside-only" });
+      const { window } = dom;
+      try {
+        let frame;
+        window.requestAnimationFrame = callback => { frame = callback; return 1; };
+        window.Element.prototype.getClientRects = () => [{}];
+        window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+        window.HTMLDialogElement.prototype.close = function () {
+          this.open = false;
+          this.dispatchEvent(new window.Event("close"));
+        };
+        const editor = window.document.querySelector("[contenteditable]");
+        let configurationEditor;
+        const composerController = {
+          view: {
+            dom: editor,
+            focus() {},
+            state: { constructor: { create: options => options } },
+            constructor: class {
+              constructor(dom, { dispatchTransaction }) {
+                this.dom = dom;
+                this.dispatchTransaction = dispatchTransaction;
+                configurationEditor = this;
+              }
+              updateState(state) { this.state = state; }
+              hasFocus() { return true; }
+              coordsAtPos() { return { left: 0, top: 0, bottom: 0 }; }
+              destroy() {}
+            },
+          },
+          inlineMentionIconRegistry: { createPlugin() {}, publish() {} },
+          parsePromptText: text => text,
+          getText: () => editor.textContent,
+          setPromptText: text => { editor.textContent = text; },
+        };
+        const queryClient = { getQueryCache: () => ({ findAll: () => [{
+          queryKey: ["skills", "local", [firstRoot, repository]],
+          state: { data: { data: [{ skills: [
+            { name: "first-root-skill", enabled: true, path: `${firstRoot}/SKILL.md` },
+          ] }] } },
+        }] }) };
+        editor.__reactFiber$fixture = { memoizedProps: { composerController, hostId: "local", queryClient } };
+        const projects = { repository: { name: "Fixture repository", rootPaths: [firstRoot, repository] } };
+        if (scenario === "ambiguous workspace") projects.other = { name: "Other project", rootPaths: [repository] };
+        window.__codexPanelRspack__ = {
+          nativeServices: { desktopServices: { id: "fixture", exportName: "appServices" } },
+          loadModule: async () => ({ appServices: {
+            threadProjectAssignments: { readMemberships: async () => ({
+              assignments: projectless ? { [threadId]: { projectId: "repository" } } : {},
+              projectlessThreadIds: projectless ? [threadId] : [],
+            }) },
+            projectCatalog: {
+              readLocalProjects: async () => projects,
+              readRemoteProjects: async () => [],
+              readSelection: async () => null,
+            },
+            workspaceRoots: { read: async (_id, { canonicalizeRoots }) => ({
+              canonicalPathByRoot: Object.fromEntries(canonicalizeRoots.map(root => [root, root])),
+            }) },
+          } }),
+        };
+        const requests = [];
+        let finishNextThreadRead;
+        window.electronBridge = { sendMessageFromView: ({ type, hostId, request }) => {
+          if (type !== "mcp-request") return;
+          requests.push({ hostId, method: request.method, params: JSON.parse(JSON.stringify(request.params)) });
+          if (request.method === "skills/list") {
+            window.dispatchEvent(new window.MessageEvent("message", { data: {
+              type: "mcp-response", hostId, message: { id: request.id, result: { data: [{ skills: [
+                { name: "repository-skill", enabled: true, path: `${repository}/SKILL.md` },
+              ] }] } },
+            } }));
+            return;
+          }
+          const id = request.params.threadId;
+          const reply = workDir => window.dispatchEvent(new window.MessageEvent("message", { data: {
+            type: "mcp-response", hostId, message: { id: request.id, result: { thread: { id, cwd: workDir } } },
+          } }));
+          if (id === nextThreadId) finishNextThreadRead = () => reply("/isolated/unregistered");
+          else reply(repository);
+        } };
+        window.localStorage.setItem("codex-panel.quick-phrases.v1", "基础短语");
+        window.localStorage.setItem("codex-panel.quick-phrases.v1.project.repository", "仓库短语");
+        window.__CODEX_PANEL_SOURCE_HASH__ = "quick-phrases-project-test";
+        window.eval(source);
+        frame();
+        window.document.querySelector(".codex-panel-phrases-config").click();
+        await new Promise(setImmediate);
+
+        const tab = window.document.getElementById("codex-panel-phrases-tab-repository");
+        assert.equal(tab?.textContent, usesRepository ? "当前仓库：Fixture repository" : undefined);
+        assert.equal(window.document.querySelector(".codex-panel-phrase").title, usesRepository ? "仓库短语" : "基础短语");
+        assert.deepEqual(requests, projectless ? [] : [{
+          hostId: "local", method: "thread/read", params: { threadId, includeTurns: false },
+        }]);
+        if (usesRepository) {
+          const schema = new Schema({ nodes: {
+            doc: { content: "paragraph+" }, paragraph: { content: "text*" }, text: {},
+          } });
+          configurationEditor.state = EditorState.create({ schema });
+          window.Element.prototype.scrollIntoView = () => {};
+          configurationEditor.dispatchTransaction(configurationEditor.state.tr.insertText("@"));
+          await new Promise(setImmediate);
+          assert.deepEqual(requests.slice(1), [{ hostId: "local", method: "skills/list", params: { cwds: [repository] } }]);
+          assert.equal(window.document.querySelector('[role="option"]')?.textContent, "$repository-skill");
+        }
+        if (usesRepository || projectless) {
+          window.document.querySelector(".codex-panel-phrases-dialog[open]").close();
+          window.localStorage.setItem("codex-panel.quick-phrases.action.v1", "fill");
+          const previousPhrase = window.document.querySelector(".codex-panel-phrase");
+          window.history.pushState({}, "", `/local/${nextThreadId}`);
+          window.document.querySelector("[data-above-composer-conversation-id]")
+            .setAttribute("data-above-composer-conversation-id", nextThreadId);
+          previousPhrase.click();
+          assert.equal(editor.textContent, "", "a retained chip must not fill the next conversation");
+          window.__codexPanelInjection__.refresh();
+          frame();
+          await new Promise(setImmediate);
+          assert.equal(typeof finishNextThreadRead, "function");
+          assert.equal(window.document.querySelector(".codex-panel-phrase").title, "基础短语");
+          finishNextThreadRead();
+          await new Promise(setImmediate);
+          window.document.querySelector(".codex-panel-phrase").click();
+          assert.equal(editor.textContent, "基础短语", "the current conversation can still use base phrases");
+        }
+      } finally {
+        window.__codexPanelInjection__?.destroy();
+        window.close();
+      }
+    });
+  }
+});
+
 test("command search ranks names before descriptions and filters each new query", () => {
   const start = source.indexOf("  function quickPhraseCommandRank(");
   const end = source.indexOf("  function quickPhrasesDocument(", start);

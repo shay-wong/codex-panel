@@ -535,7 +535,7 @@ test("issues open an unsent native Codex composer in the confirmed project", () 
   assert.match(source, /function normalizeNativeRootPath\(value\)/);
   assert.match(source, /async function canonicalNativeRootPaths\(roots\)/);
   assert.match(source, /requestNativeFetch\("workspace-root-options", \{\s*hostId: "local",\s*canonicalizeRoots: roots,/);
-  assert.match(source, /async function resolveNativeProject\(requestedProjectId, workspacePath\)/);
+  assert.match(source, /async function resolveNativeProject\(requestedProjectId, workspacePath\b/);
   assert.match(source, /let project = context\.projects\.find\(\(candidate\) => candidate\.id === requestedProjectId\) \?\? null/);
   assert.match(source, /if \(!project && normalizedWorkspacePath\)/);
   assert.match(source, /const targetRoot = normalizedWorkspacePath \? workspacePath : project\?\.rootPaths\[0\]/);
