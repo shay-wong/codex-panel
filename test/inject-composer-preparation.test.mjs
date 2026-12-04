@@ -12,7 +12,11 @@ function functionsBetween(start, end) {
   return source.slice(from, to);
 }
 
-function composerHarness(t, { hiddenFirst = false, sharedPlanning = false, bound = false, localProject = false, projectSwitchFails = false, newConversation = false, onPrefill = async () => {} } = {}) {
+function composerHarness(t, {
+  hiddenFirst = false, sharedPlanning = false, bound = false, localProject = false,
+  projectSwitchFails = false, newConversation = false, globalPlanning = false,
+  prepared = { previousTurnId: "previous-turn" }, onPrefill = async () => {},
+} = {}) {
   const dom = new JSDOM(`<section data-codex-composer-root data-composer-placement="home">
     ${hiddenFirst ? '<div id="hidden" data-codex-composer="true" contenteditable="true"></div>' : ""}
     <div id="visible" data-codex-composer="true" contenteditable="true"></div>
@@ -66,6 +70,7 @@ function composerHarness(t, { hiddenFirst = false, sharedPlanning = false, bound
     nativeThreadIds: () => new Set(bound ? ["existing-thread"] : []),
     threadIdFromLocation: () => threadId,
     closePanel() {},
+    hostText: (chinese) => chinese,
     dispatchHostMessage(message) {
       navigation.push(message);
       if (message.state?.project) selectedProjectId = message.state.project.projectId;
@@ -97,7 +102,7 @@ function composerHarness(t, { hiddenFirst = false, sharedPlanning = false, bound
       }
       editor.append(instruction);
       await onPrefill({ api, editor, submit });
-      return { previousTurnId: "previous-turn" };
+      return prepared;
     },
     requestHost: async (action, payload) => {
       requests.push({ action, payload });
@@ -117,6 +122,7 @@ function composerHarness(t, { hiddenFirst = false, sharedPlanning = false, bound
       taskId: "fixture-task", identifier: "LOCAL-42", title: "Plan fixture task",
       instruction: "Read LOCAL-42 and prepare its plan", collaborationMode: "plan",
       projectless: !bound && !localProject,
+      ...(globalPlanning ? { executionPreparation: true, planningPreparation: true, codexProjectId: "local" } : {}),
       ...(sharedPlanning ? { existingPlanningThreadId: "existing-thread" } : {}),
       ...(localProject ? { codexProjectId: "fixture-project", workspacePath: "/disposable/fixture", newConversation } : {}),
       ...(bound ? {
@@ -160,6 +166,34 @@ test("local prefill prepares the visible composer when a hidden editor comes fir
   assert.deepEqual(harness.messages.map(({ type }) => type), ["panel:thread-prepared"]);
   assert.equal(harness.pending().composer, harness.editor);
   assert.match(harness.editor.textContent, /LOCAL-42/);
+});
+
+test("unbound global planning prepares a projectless draft and binds only after sending", async t => {
+  const harness = composerHarness(t, { globalPlanning: true });
+  await harness.run();
+  assert.equal(harness.navigation[0].state.project, null);
+  assert.equal(harness.navigation.length, 1);
+  assert.equal(harness.requests.length, 0);
+  assert.equal(harness.pending().projectId, "local");
+  harness.submit();
+  await harness.publish();
+  assert.equal(harness.requests[0].payload.codexProjectId, "local");
+  assert.equal(harness.requests[0].payload.targetRoot, "");
+  assert.equal((await harness.created).payload.planningPreparation, true);
+});
+
+test("an existing planning draft requires evidence of its previous turn", async t => {
+  const missing = composerHarness(t, { bound: true, prepared: {} });
+  await missing.run();
+  assert.equal(missing.messages[0].type, "panel:thread-create-error");
+  assert.equal(missing.pending(), null);
+  assert.equal(missing.requests.length, 0);
+
+  const empty = composerHarness(t, { bound: true, prepared: { previousTurnId: null } });
+  await empty.run();
+  empty.submit();
+  await empty.publish();
+  assert.equal(empty.requests[0].payload.previousTurnId, null);
 });
 
 test("a draft sent before host prefill returns is named and confirmed even without sidebar rows", { timeout: 1_000 }, async (t) => {

@@ -127,11 +127,46 @@ async fn native_planning_prefers_the_installed_manage_panel_skill() {
     );
     assert_eq!(prepared["collaborationMode"], "plan");
     assert_eq!(prepared["autoSubmit"], false);
+    assert_eq!(prepared["projectless"], true);
+    assert_eq!(prepared["workspacePath"], Value::Null);
+    assert_eq!(prepared["codexProjectId"], "local");
 
     std::fs::remove_file(installed).unwrap();
     let (status, prepared) = server.request("POST", &route, None).await;
     assert_eq!(status, 200, "{prepared}");
     assert_eq!(prepared["skillReferences"][0]["path"], json!(bundled));
+}
+
+#[tokio::test]
+async fn native_planning_preserves_existing_conversation_targets() {
+    let server = Server::start().await;
+    let workspace = server
+        ._data
+        .path()
+        .join("workspace")
+        .canonicalize()
+        .unwrap();
+    let binding = json!({"threadId":"planning-thread","codexProjectId":"local","codexProjectKind":"local","codexHostId":"local","workspacePath":workspace});
+    for draft in [
+        json!({"title":"continue planning","threadBinding":binding}),
+        json!({"title":"continue legacy planning","threadId":"legacy-planning-thread"}),
+    ] {
+        let (status, created) = server.request("POST", "/api/tasks", Some(draft)).await;
+        assert_eq!(status, 201, "{created}");
+        let task = &created["task"];
+        let id = task["id"].as_str().unwrap();
+        let route = format!("/api/local/tasks/{id}/prepare-planning");
+        let (status, prepared) = server.request("POST", &route, None).await;
+        assert_eq!(status, 200, "{prepared}");
+        assert_eq!(prepared["projectless"], false);
+        assert_eq!(prepared["threadBinding"]["threadId"], task["threadId"]);
+        if task["threadBinding"] == binding {
+            assert_eq!(prepared["threadBinding"], binding);
+            assert_eq!(prepared["workspacePath"], json!(workspace));
+        } else {
+            assert_eq!(prepared["threadBinding"]["workspacePath"], "");
+        }
+    }
 }
 
 #[tokio::test]

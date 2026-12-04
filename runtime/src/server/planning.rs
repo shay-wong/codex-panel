@@ -451,19 +451,69 @@ pub async fn prepare_local(state: &AppState, id: &str) -> Result<Value, ApiError
             "Use the active task's planning entry",
         ));
     }
+    let id = task["id"].as_str().unwrap();
     let project = task["projectId"].as_str().unwrap_or("");
     let workflow = routes::workflow(state, project, "planning").await?;
-    let prepared = if task["threadBinding"].is_null() {
+    let legacy_thread_id = task["legacyLocalThreadId"].as_str();
+    let projectless =
+        project == "local" && task["threadBinding"].is_null() && legacy_thread_id.is_none();
+    let prepared = if !task["threadBinding"].is_null() {
+        task["threadBinding"].clone()
+    } else if projectless || legacy_thread_id.is_some() {
+        Value::Null
+    } else {
         let context = ai::context(state, project, None, None).await?;
         json!({"workspacePath":context.workspace,"projectName":context.project["name"]})
-    } else {
-        task["threadBinding"].clone()
     };
-    let id = task["id"].as_str().unwrap();
+    let binding = match legacy_thread_id {
+        Some(thread_id) => json!({
+            "threadId": thread_id,
+            "codexProjectId": project,
+            "codexProjectKind": "local",
+            "codexHostId": "local",
+            "workspacePath": prepared["workspacePath"].as_str().unwrap_or(""),
+        }),
+        None => task["threadBinding"].clone(),
+    };
     let identifier = task["identifier"].as_str().unwrap_or("");
-    Ok(
-        json!({"taskId":id,"identifier":identifier,"title":format!("{identifier} · {}",task["title"].as_str().unwrap_or("")),"instruction":vec![format!("请规划 Panel 议题 {identifier}：{}",task["title"].as_str().unwrap_or("")),format!("先通过 Manage Panel 读取最新描述、全部评论、附件和 issue planning get {id} --json 返回的 Spec。"),workflow["prompt"].as_str().unwrap_or("").into(),notice(&workflow),workflow["rules"].as_str().unwrap_or("").into(),format!("Spec 保存在当前议题 {id}，使用 issue planning get/save；保存前读取 plan.version。")].join("\n\n"),"collaborationMode":if workflow["mode"]=="default"{"plan"}else{"default"},"autoSubmit":false,"executionPreparation":true,"planningPreparation":true,"workspacePath":prepared["workspacePath"],"projectName":prepared["projectName"],"codexProjectId":prepared.get("codexProjectId").unwrap_or(&task["projectId"]),"codexProjectKind":prepared.get("codexProjectKind").unwrap_or(&json!("local")),"codexHostId":prepared.get("codexHostId").unwrap_or(&json!("local")),"threadBinding":task["threadBinding"],"developmentContext":task["developmentContext"],"useWorktree":false,"skillReferences":std::iter::once(json!({"name":"manage-panel","displayName":"Manage Panel","path":state.config.native_manage_panel_skill_path()})).chain(values(&workflow["skills"]).iter().map(|s|json!({"name":s["id"],"displayName":s["label"],"path":s["path"]}))).collect::<Vec<_>>()}),
-    )
+    let instruction = [
+        format!("请规划 Panel 议题 {identifier}：{}", task["title"].as_str().unwrap_or("")),
+        format!("先通过 Manage Panel 读取最新描述、全部评论、附件和 issue planning get {id} --json 返回的 Spec。"),
+        workflow["prompt"].as_str().unwrap_or("").into(),
+        notice(&workflow),
+        workflow["rules"].as_str().unwrap_or("").into(),
+        format!("Spec 保存在当前议题 {id}，使用 issue planning get/save；保存前读取 plan.version。"),
+    ].join("\n\n");
+    let skills =
+        std::iter::once(json!({
+            "name": "manage-panel",
+            "displayName": "Manage Panel",
+            "path": state.config.native_manage_panel_skill_path(),
+        }))
+        .chain(values(&workflow["skills"]).iter().map(
+            |skill| json!({"name":skill["id"],"displayName":skill["label"],"path":skill["path"]}),
+        ))
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "taskId": id,
+        "identifier": identifier,
+        "title": format!("{identifier} · {}", task["title"].as_str().unwrap_or("")),
+        "instruction": instruction,
+        "collaborationMode": if workflow["mode"] == "default" { "plan" } else { "default" },
+        "autoSubmit": false,
+        "executionPreparation": true,
+        "planningPreparation": true,
+        "projectless": projectless,
+        "workspacePath": prepared["workspacePath"],
+        "projectName": prepared["projectName"],
+        "codexProjectId": prepared.get("codexProjectId").unwrap_or(&task["projectId"]),
+        "codexProjectKind": prepared.get("codexProjectKind").unwrap_or(&json!("local")),
+        "codexHostId": prepared.get("codexHostId").unwrap_or(&json!("local")),
+        "threadBinding": binding,
+        "developmentContext": task["developmentContext"],
+        "useWorktree": false,
+        "skillReferences": skills,
+    }))
 }
 
 pub async fn lifecycle(

@@ -1371,6 +1371,12 @@
     // 会话身份、工作目录和首条消息由 host 核验；侧栏未渲染不能阻止命名和绑定。
     pending.confirming = true;
     try {
+      if (pending.threadId && pending.previousTurnId === undefined) {
+        throw new Error(hostText(
+          "Codex 未确认上一轮消息，请重新准备草稿",
+          "Codex could not confirm the previous turn. Prepare the draft again.",
+        ));
+      }
       const confirmed = await requestHost("confirm-task-conversation", {
         threadId,
         codexHostId: pending.codexHostId || "local",
@@ -1381,7 +1387,7 @@
           executionPreparation: true,
           codexProjectId: pending.projectId,
           useWorktree: pending.useWorktree === true,
-          previousTurnId: pending.previousTurnId,
+          previousTurnId: pending.previousTurnId ?? null,
         } : {}),
       }, TASK_CONVERSATION_REQUEST_TIMEOUT_MS);
       if (pendingThreadAssociation !== pending) return;
@@ -1840,6 +1846,7 @@
       || pendingThreadCreation
     ) return;
     pendingThreadCreation = taskId;
+    let startedThreadId = "";
     setPendingThreadAssociation(null);
     try {
       if (payload.existingPlanningThreadId && !autoSubmit) {
@@ -1883,6 +1890,12 @@
         const prepared = await requestHostTaskComposerPrefill({
           instruction, skills: skillReferences, threadId: binding.threadId,
         });
+        if (prepared?.previousTurnId !== null && !prepared?.previousTurnId) {
+          throw new Error(hostText(
+            "Codex 未确认上一轮消息，请重新准备草稿",
+            "Codex could not confirm the previous turn. Prepare the draft again.",
+          ));
+        }
         pendingThreadAssociation.previousTurnId = prepared.previousTurnId;
         persistPendingThreadAssociation();
         postToFrame({ type: "panel:thread-prepared", payload: { taskId } });
@@ -1904,6 +1917,7 @@
           skills: skillReferences,
           collaborationMode: "default",
         }, TASK_CONVERSATION_REQUEST_TIMEOUT_MS);
+        startedThreadId = started.threadBinding.threadId;
         await requestHost("bind-native-claim", {
           reservationId,
           taskId,
@@ -2026,13 +2040,13 @@
         }
         if (!ready) throw new Error("Codex 未打开新对话输入框");
       }
-      if (autoSubmit || payload.executionPreparation) {
+      if (!projectless && (autoSubmit || payload.executionPreparation)) {
         await selectNativeWorktree(payload.useWorktree !== false);
       }
       const composer = await waitForPreparedComposer();
       await selectNativeCollaborationMode(autoSubmit ? "default" : payload.collaborationMode, composer);
       const selectedProjectId = projectless
-        ? ""
+        ? (payload.codexProjectId || "")
         : (await selectedNativeProjectId()) || payload.codexProjectId;
       // 预填充由 Launcher 校验；先记录发送，避免成功提交清空草稿后再校验而误报。
       if (!autoSubmit) setPendingThreadAssociation({
@@ -2067,9 +2081,11 @@
           targetRoot: workspacePath,
           projectless: false,
           instruction,
+          skills: skillReferences,
           title,
           useWorktree: payload?.useWorktree !== false,
         });
+        startedThreadId = started.threadBinding.threadId;
         await requestHost("bind-native-claim", {
           reservationId,
           taskId,
@@ -2083,10 +2099,17 @@
       setPendingThreadAssociation(null);
       if (autoSubmit && reservationId) {
         try {
+          const threadId = startedThreadId || error?.threadId;
+          const failure = threadId || error?.uncertain === true
+            ? hostText(
+                "Codex 可能已收到执行消息，请检查原会话后再重试。",
+                "Codex may have received the execution message. Check the original conversation before trying again.",
+              ) + (threadId ? ` (${threadId})` : "")
+            : error instanceof Error ? error.message : "无法创建 Codex 对话";
           await requestHost("fail-native-claim", {
             reservationId,
             taskId,
-            error: error instanceof Error ? error.message : "无法创建 Codex 对话",
+            error: failure,
           });
           // The queue owns execution errors and clears them after a confirmed
           // takeover; a second global banner would outlive that recovery.
@@ -2603,6 +2626,7 @@
     targetRoot,
     projectless = !targetRoot,
     instruction,
+    skills,
     title,
     useWorktree = false,
   }) {
@@ -2614,6 +2638,7 @@
       targetRoot,
       projectless,
       instruction,
+      skills,
       title,
       useWorktree,
     }, TASK_CONVERSATION_REQUEST_TIMEOUT_MS);

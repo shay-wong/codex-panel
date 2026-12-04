@@ -339,6 +339,8 @@ Fork 使用独立的 `X.Y.Z-fork` 版本，从 `0.0.1-fork` 开始，发布标�
 
 原生规划草稿的 Manage Panel 路径（本次修复，等待上游吸收）。macOS 安装器的用户级副本和包内副本位于不同路径。Rust `Config::native_manage_panel_skill_path` 优先解析已安装的用户级 `manage-panel/SKILL.md`，找不到时使用包内路径。规划准备 `planning::prepare_local`、手动与队列准备 `claims::{prepare_manual,reserve}` 以及 `GET /api/meta` 共用原生引用路径。`runtime/src/injector/bridge.rs` 的 `prefill` 核对原生编辑器中选中 Skill 的名称及真实路径，通过后填入草稿供用户手动发送。路径冲突会返回 `Codex selected a different Skill`。CLI 的 Skill 文本入口使用包内路径。隔离的 `runtime/tests/http_contract.rs` 检查路径选择，原生编辑器脚本 `prefill_2.js` 的夹具核对安装路径与同名包内路径。用户入口为中英文 README、`docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues` 和中文 `CHANGELOG.md`。来源可用 `git log -S'native_manage_panel_skill_path' -- runtime/src/server/config.rs` 定位。合并时保留已安装 Skill 与原生引用路径一致、草稿手动发送的边界。上游具备等价路径解析后可移除。
 
+普通规划与自动认领（本次修复，等待上游吸收）。`planning::prepare_local` 为「全局」中未归档、未绑定会话的普通本地议题返回 `projectless`，由原生新建入口预填未发送草稿。已有普通规划沿用保存的会话绑定或旧线程 ID。继续普通规划或手动执行时先读取最近轮次 ID，收到新一轮和真实工作区后再确认绑定。自动认领通过原生队列 API 领取、绑定或报告失败，桥接只发送对应 API 定义的字段。发送前分别核对原生 Skill 标签和草稿正文。合并时保留手动规划与自动认领各自的发送边界。上游实现等价路径后可移除。来源可用 `git log -S'__JSON_resolvedSkills__' -- runtime/src/injector/assets/start_conversation_0.js` 和 `git log -S'let projectless' -- runtime/src/server/planning.rs` 定位。[规划准备](runtime/src/server/planning.rs) · [原生桥接](runtime/src/injector/bridge.rs) · [HTTP 合约测试](runtime/tests/http_contract.rs) · [输入框测试](test/inject.test.mjs) · [用户说明](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)
+
 ### 额度耗尽横幅显示偏好
 
 - 额度提示按 React 当前生效组件的 `banner.banner_type` 识别，移除标题列表；限定已核实的账户与工作区额度耗尽类型，保留单模型限制、未知通知及无组件类型的通知。遍历止于下一个 DOM 祖先，避免匹配到外层其他横幅；通过 DOM 的 React props 选择当前 alternate。代码与验证：`inject/codex-panel.user.js`、`test/inject-usage-banner.test.mjs`；隔离浏览器验证实际 React 重渲染、标题与类型变化、开关恢复。沿用本节生命周期与用户文档。

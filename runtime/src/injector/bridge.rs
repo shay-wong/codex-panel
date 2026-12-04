@@ -285,13 +285,13 @@ async fn panel_api(
     client: &reqwest::Client,
     environment: &Environment,
     path: &str,
-    body: Value,
+    body: Option<Value>,
 ) -> Result<Value, ApiError> {
-    let response = client
-        .post(format!("{}{path}", environment.base_url()))
-        .json(&body)
-        .send()
-        .await?;
+    let mut request = client.post(format!("{}{path}", environment.base_url()));
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await?;
     let status = response.status();
     let value: Value = response.json().await?;
     if !status.is_success() {
@@ -484,20 +484,19 @@ pub async fn handle(
         }
         "open-attachment" => open_attachment(client, environment, &request).await,
         "next-native-claim" => {
-            panel_api(
-                client,
-                environment,
-                "/api/local/native-claims/next",
-                json!({}),
-            )
-            .await
+            panel_api(client, environment, "/api/local/native-claims/next", None).await
         }
         "bind-native-claim" => {
             panel_api(
                 client,
                 environment,
                 "/api/local/native-claims/bind",
-                request.clone(),
+                Some(json!({
+                    "reservationId": request["reservationId"],
+                    "taskId": request["taskId"],
+                    "threadBinding": request["threadBinding"],
+                    "developmentContext": request["developmentContext"],
+                })),
             )
             .await
         }
@@ -506,7 +505,11 @@ pub async fn handle(
                 client,
                 environment,
                 "/api/local/native-claims/fail",
-                request.clone(),
+                Some(json!({
+                    "reservationId": request["reservationId"],
+                    "taskId": request["taskId"],
+                    "error": request["error"],
+                })),
             )
             .await
         }
@@ -670,6 +673,9 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
                     return Err(invalid_request("Invalid local execution preparation"));
                 }
                 bounded(request, "codexProjectId", 1, 240, true)?;
+                if request.get("previousTurnId").is_none() {
+                    return Err(invalid_request("Missing previous turn confirmation"));
+                }
                 if !request["previousTurnId"].is_null() {
                     bounded(request, "previousTurnId", 1, 240, false)?;
                 }
@@ -701,6 +707,8 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
                     return Err(invalid_request("Invalid continuation thread"));
                 }
                 skill_list(&request["skills"], 0)?;
+            } else {
+                skill_list(&request["skills"], 1)?;
             }
         }
         "prefill-task-composer" => {
@@ -1144,10 +1152,14 @@ async fn confirm_conversation(cdp: &Connection, request: &Value) -> Result<Value
             } else {
                 first_user_text(thread)
             };
-            let previous = request["previousTurnId"].as_str();
+            let fresh_turn = !execution
+                || last.and_then(|turn| turn["id"].as_str()).is_some_and(|id| {
+                    !id.is_empty() && Some(id) != request["previousTurnId"].as_str()
+                });
             let workspace = thread["cwd"].as_str().unwrap_or("");
             if thread["id"] == id
-                && previous.map_or(true, |old| last.and_then(|v| v["id"].as_str()) != Some(old))
+                && fresh_turn
+                && (!execution || !workspace.trim().is_empty())
                 && turn_text.contains(text(request, "identifier")?)
                 && (request["targetRoot"].as_str().unwrap_or("").is_empty()
                     || execution && request["useWorktree"] == true
@@ -1232,20 +1244,54 @@ async fn set_name(cdp: &Connection, host: &str, id: &str, title: &str) -> Result
     ))
 }
 
-async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Value, ApiError> {
-    let mut skills=request["skills"].as_array().cloned().unwrap_or_else(||vec![json!({"name":request["skillName"],"displayName":request["skillDisplayName"],"path":request["skillPath"]})]);
-    if skills.is_empty() || skills.len() > 41 {
-        return Err(ApiError::new(400, "SKILL", "Invalid Skill references"));
-    }
-    for skill in &mut skills {
-        for field in ["name", "displayName", "path"] {
-            text(skill, field)?;
-        }
+async fn resolve_skill_paths(skills: &mut [Value]) -> Result<(), ApiError> {
+    for skill in skills {
         skill["resolvedPath"] = tokio::fs::canonicalize(text(skill, "path")?)
             .await
             .map(|p| json!(p))
             .unwrap_or_else(|_| skill["path"].clone());
     }
+    Ok(())
+}
+
+async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Value, ApiError> {
+    let mut result = json!({"prefilled":true});
+    if let Some(id) = request["threadId"].as_str() {
+        let existing = rpc(
+            cdp,
+            "local",
+            "thread/read",
+            json!({"threadId":id,"includeTurns":true}),
+            3000,
+        )
+        .await?;
+        let thread = &existing["thread"];
+        let missing_turns = || {
+            ApiError::new(
+                502,
+                "THREAD_CONFIRM",
+                "Codex did not return the existing conversation's turns",
+            )
+        };
+        let turns = thread["turns"].as_array().ok_or_else(missing_turns)?;
+        if thread["id"] != id {
+            return Err(missing_turns());
+        }
+        result["previousTurnId"] = match turns.last() {
+            Some(turn) => {
+                let id = turn["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(missing_turns)?;
+                json!(id)
+            }
+            None => Value::Null,
+        };
+    }
+    let mut skills = request["skills"].as_array().cloned().unwrap_or_else(|| {
+        vec![json!({"name":request["skillName"],"displayName":request["skillDisplayName"],"path":request["skillPath"]})]
+    });
+    resolve_skill_paths(&mut skills).await?;
     let values = [
         ("instruction", request["instruction"].clone()),
         ("resolvedSkills", json!(skills)),
@@ -1254,11 +1300,11 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut editor_ready = false;
     while Instant::now() < deadline {
-        let result = cdp.evaluate(&initial, Some(context)).await?;
-        if result["ready"] == true {
+        let editor = cdp.evaluate(&initial, Some(context)).await?;
+        if editor["ready"] == true {
             editor_ready = true;
-            if result["matches"] == true {
-                return Ok(json!({"prefilled":true}));
+            if editor["matches"] == true {
+                return Ok(result);
             }
             break;
         }
@@ -1322,7 +1368,7 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
         |value| value == true,
     )
     .await?;
-    Ok(json!({"prefilled":true}))
+    Ok(result)
 }
 
 async fn wait_evaluation(
@@ -1353,6 +1399,10 @@ async fn start_conversation(
     request: &Value,
 ) -> Result<Value, ApiError> {
     let host = text(request, "codexHostId")?;
+    let mut skills = request["skills"]
+        .as_array()
+        .ok_or_else(|| invalid_request("Invalid Skill list"))?
+        .to_vec();
     if let Some(id) = request["threadId"].as_str().filter(|s| !s.is_empty()) {
         let result = rpc(
             cdp,
@@ -1390,7 +1440,7 @@ async fn start_conversation(
         }
         let mut input =
             vec![json!({"type":"text","text":request["instruction"],"text_elements":[]})];
-        for skill in request["skills"].as_array().into_iter().flatten() {
+        for skill in &skills {
             input.push(json!({"type":"skill","name":skill["name"],"path":skill["path"]}));
         }
         let mut params = json!({"threadId":id,"input":input});
@@ -1409,9 +1459,13 @@ async fn start_conversation(
             json!({"threadId":id,"threadBinding":{"threadId":id,"codexProjectId":request["codexProjectId"],"codexProjectKind":"local","codexHostId":host,"workspacePath":request["targetRoot"]}}),
         );
     }
+    resolve_skill_paths(&mut skills).await?;
     let source = substitute(
         include_str!("assets/start_conversation_0.js"),
-        &[("instruction", request["instruction"].clone())],
+        &[
+            ("instruction", request["instruction"].clone()),
+            ("resolvedSkills", json!(skills)),
+        ],
     );
     wait_evaluation(cdp, context, &source, Duration::from_secs(8), |v| v == true).await?;
     // 一旦提交可能成功，后续失败必须带 uncertain，调用方不能自动重试创建。
@@ -1463,6 +1517,66 @@ pub fn native_automation_rpc(cdp: &Connection) -> crate::automation::NativeRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn existing_draft_uses_the_turn_captured_before_prefill() {
+        let (client, server) = tokio::io::duplex(32768);
+        let (reader, writer) = tokio::io::split(client);
+        let cdp = Connection::pipe(reader, writer);
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let draft = json!({"threadId":"existing-thread","instruction":"Execute LOCAL-42","skills":[{"name":"manage-panel","displayName":"Manage Panel","path":fixture.path().join("SKILL.md")}]});
+        let verify = json!({"threadId":"existing-thread","codexHostId":"local","identifier":"LOCAL-42","title":"LOCAL-42 · Fixture","targetRoot":workspace,"codexProjectId":"repo","executionPreparation":true,"useWorktree":false});
+        let mock_workspace = workspace.clone();
+        let peer = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut reader = BufReader::new(reader);
+            let user_turn = |id| json!({"id":id,"items":[{"type":"userMessage","content":[{"type":"text","text":"Execute LOCAL-42"}]}]});
+            let old_thread = json!({"id":"existing-thread","name":"old title","cwd":mock_workspace,"turns":[user_turn("turn-before-draft")]});
+            let new_thread = json!({"id":"existing-thread","name":"LOCAL-42 · Fixture","cwd":mock_workspace,"turns":[user_turn("turn-before-draft"),user_turn("new-turn")]});
+            let old_read = json!({"ok":true,"result":{"thread":old_thread}});
+            let new_read = json!({"ok":true,"result":{"thread":new_thread}});
+            let cases = [
+                ("const method = \"thread/read\"", old_read.clone()),
+                ("const skills =", json!({"ready":true,"matches":true})),
+                ("const method = \"thread/read\"", old_read),
+                ("const method = \"thread/read\"", new_read.clone()),
+                (
+                    "const method = \"thread/name/set\"",
+                    json!({"ok":true,"result":{}}),
+                ),
+                ("const method = \"thread/read\"", new_read),
+            ];
+            for (expression, value) in cases {
+                let mut bytes = Vec::new();
+                assert_ne!(reader.read_until(0, &mut bytes).await.unwrap(), 0);
+                bytes.pop();
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(request["method"], "Runtime.evaluate");
+                assert!(request["params"]["expression"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expression));
+                let response = json!({"id":request["id"],"result":{"result":{"value":value}}});
+                writer
+                    .write_all(format!("{response}\0").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let prepared = prefill(&cdp, 1, &draft).await.unwrap();
+        assert_eq!(prepared["previousTurnId"], "turn-before-draft");
+        let mut verify = verify;
+        verify["previousTurnId"] = prepared["previousTurnId"].clone();
+        let result = confirm_conversation(&cdp, &verify).await.unwrap();
+        assert_eq!(result["threadBinding"]["threadId"], "existing-thread");
+        assert_eq!(result["threadBinding"]["workspacePath"], json!(workspace));
+        peer.await.unwrap();
+    }
+
     #[test]
     fn session_catalog_requires_an_absolute_workspace_and_valid_provider() {
         let mut request = json!({"id":"catalog-1","action":"prepare-ultrafast-catalog","cwd":std::env::temp_dir(),"modelProvider":"custom"});
@@ -1475,8 +1589,11 @@ mod tests {
     }
     #[test]
     fn host_protocol_checks_utf16_limits_skills_and_execution_fields() {
-        let mut request = json!({"id":"request-1","action":"start-task-conversation","taskId":"task-1","previousThreadId":"","codexHostId":"local","projectless":false,"targetRoot":"/tmp/repo","instruction":"中".repeat(20_000),"title":"迁移测试"});
+        let mut request = json!({"id":"request-1","action":"start-task-conversation","taskId":"task-1","previousThreadId":"","codexHostId":"local","projectless":false,"targetRoot":"/tmp/repo","instruction":"中".repeat(20_000),"title":"迁移测试","skills":[{"name":"manage-panel","displayName":"Manage Panel","path":"/tmp/SKILL.md"}]});
         assert!(validate_request(&request).is_ok());
+        let mut no_skills = request.clone();
+        no_skills["skills"] = json!([]);
+        assert!(validate_request(&no_skills).is_err());
         request["projectless"] = json!("false");
         assert!(validate_request(&request).is_err());
         request["projectless"] = json!(false);
@@ -1486,7 +1603,7 @@ mod tests {
         assert!(validate_request(&prefill).is_ok());
         prefill["skills"][0]["name"] = json!("plugin:build:extra");
         assert!(validate_request(&prefill).is_err());
-        let mut confirm = json!({"id":"request-3","action":"confirm-task-conversation","threadId":"thread-1","codexHostId":"local","identifier":"task-1","targetRoot":"/tmp/repo","executionPreparation":true,"useWorktree":false,"codexProjectId":"project-1"});
+        let mut confirm = json!({"id":"request-3","action":"confirm-task-conversation","threadId":"thread-1","codexHostId":"local","identifier":"task-1","targetRoot":"/tmp/repo","executionPreparation":true,"useWorktree":false,"codexProjectId":"project-1","previousTurnId":null});
         assert!(validate_request(&confirm).is_ok());
         confirm["codexHostId"] = json!("remote");
         assert!(validate_request(&confirm).is_err());

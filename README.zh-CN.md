@@ -92,7 +92,7 @@ Jira 会话绑定、规划初始化和聊天模型选择统一使用分页模型
 
 普通任务（包括 backlog 主任务）也可以使用 **AI 规划**：默认预填原生 Plan 草稿，手动发送后只绑定会话，不进入执行。详情页的 **规划 Spec** 支持编写、编辑与持久化查看；Agent 使用 `panelctl issue planning get/save`，保存前读取 `plan.version`，过期版本会拒绝覆盖。Spec 保留在主任务，不替换描述。确认拆分后，可用 `issue create --status backlog` 和 `issue relation` 创建同一项目内的多个子任务及前置依赖，已有子任务继续复用，创建不会启动执行。之后明确授权实现时，可以在原会话继续，并读取已保存的 Spec。只有 Jira 需求才增加关联仓库、Jira 状态同步和 `jira planning publish` 发布处理。
 
-macOS 的「AI 规划」准备原生草稿时优先使用已安装的用户级 `manage-panel`。在 Codex 输入框核对后即可手动发送。详见[任务规划](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)。
+「全局」中的普通议题首次规划时会打开无项目草稿。macOS 的「AI 规划」准备草稿时优先使用已安装的用户级 `manage-panel`。在 Codex 输入框核对后即可手动发送。详见[任务规划](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)。
 
 项目模型选择支持 **6 Astra**（`gpt-6-astra`），思考强度包含 `max` 和 `ultra`。
 
@@ -123,6 +123,8 @@ Jira 设置可以开启默认关闭的“自动完成 Jira”。只有存在关�
 Jira 设置还可以开启默认关闭的“自动归档对话”。开启后，只有 Jira 与全部关联执行 Issue 都完成，Panel 才会把自己管理的规划和执行对话移出活跃列表；即使没有开启自动归档，满足相同条件时也可以在 Jira 详情点击“归档对话”。已有 run、消息和 Codex thread ID 继续保存在本地并可读取；已经运行的 turn 会保留到结束后再从活跃列表消失。关闭自动归档不会恢复已经归档的对话，Jira 重新打开后会创建新的返工或规划对话，不会继续使用已归档历史。
 
 仓库项目使用 Panel 自己持久化的执行队列，不再依赖 Codex Scheduled Task。可以在项目自动化菜单开启自动认领，按 5、10、15、30 或 60 分钟扫描未关联 Jira 的待认领 Issue；Jira 关联 Issue 会在其 Jira 需求授权执行后进入队列。手动入口改为“准备执行”，只附加 Manage Panel，读取任务后按需加载工作流配置；默认使用当前目录，也可选择新建 worktree，已有执行上下文会复用。用户在 Codex 中发送后才关联对话并进入处理中。自动认领仍自动发送；关闭自动认领只阻止新的自动入队，不会冻结已有队列，暂停项目则会让全部排队项继续等待。带 `ssh-import` 或 `no-auto-claim` 标签的 Issue 不会通过周期扫描或 Jira 自动入队、派发，标签忽略大小写和首尾空白；已排队自动项加标签后暂停候选，删除标签后恢复资格，手动、恢复及已开始任务重试保留原规则，不取消运行中的工作。全局默认每个项目同时执行 3 个 Issue，可在 1-8 内调整；每个项目可以跟随默认值或单独覆盖为 1-8，不设置跨项目总上限。新的自动执行会选择 Codex 原生菜单中真实可见的“新建本地工作树”，使项目配置的 Codex 环境初始化脚本正常执行；Panel 不再自行创建 worktree，而是在 Codex 创建任务后保存实际线程、worktree 和分支。Jira 关联任务会使用 Jira Key 生成原生任务标题、执行提示和分支命名要求，不再使用 Panel Issue 标识。适用的实现与代码审核阶段使用全局配置，默认采用 Codex 执行与官方 Codex CLI 审核，启动或连接类临时失败最多重试两次；服务重启后只有原对话和开发上下文仍一致时才恢复。需要用户输入时显示“等待你的回复”，只有评论或关联对话回复后才重新入队；其他执行失败显示“重新准备执行”，由用户明确重试，自动扫描不会自行重试阻塞工作。Jira 暂停的任务要等 Jira 恢复进行中后才能继续。队列优先处理手动和恢复来源，Jira 授权与周期扫描来源再按 Issue 优先级排序；自动化菜单显示等待数量、运行数与容量、阻塞和失败数量。worktree 会保留到审核，并只在 Issue 完成、目录干净且分支已合并时自动清理。准备阶段先确认运行位置再填入提示词；等待手动发送时不派发新的自动任务。准备失败不会改变手动 Issue 的状态；自动派发失败会明确提示“未确认开始”，不再误称执行已经停止。
+
+自动认领发送的草稿包含原生「Manage Panel」Skill 标签，Panel 在 Codex 确认新一轮消息后关联会话。[执行队列](docs/fork-capabilities.md#persistent-automatic-execution-queue)
 
 新建项目的可用标签默认包含 `no-auto-claim`，按需给指定 Issue 添加即可排除自动认领，不会自动加到所有 Issue；已有项目可在标签选择器中创建。
 

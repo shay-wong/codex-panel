@@ -702,7 +702,7 @@ test("native worktree selection waits for the menu to open", async () => {
 });
 
 test("execution prepares location before prefill and submits only automatic claims", async () => {
-  for (const mode of ["manual", "automatic", "location-failure"]) {
+  for (const mode of ["manual", "automatic", "location-failure", "bind-failure"]) {
     const calls = [];
     let pending = null;
     const run = vm.runInNewContext(`(() => {
@@ -719,6 +719,7 @@ test("execution prepares location before prefill and submits only automatic clai
       resolveNativeProject: async () => ({ projectId: "project", targetRoot: "/disposable/repo" }),
       waitForNativeProject: async () => "project",
       closePanel() {}, dispatchHostMessage() {}, nativeThreadIds: () => new Set(),
+      hostText: (chinese) => chinese,
       selectNativeWorktree: async (value) => {
         calls.push(["location", value]);
         if (mode === "location-failure") throw new Error("menu did not open");
@@ -727,8 +728,14 @@ test("execution prepares location before prefill and submits only automatic clai
       waitForPreparedComposer: async () => ({}),
       selectNativeCollaborationMode: async () => {},
       selectedNativeProjectId: async () => "project",
-      requestHostTaskConversationStart: async () => { calls.push(["send"]); return { threadBinding: {} }; },
-      requestHost: async (action) => { calls.push([action]); },
+      requestHostTaskConversationStart: async (draft) => {
+        calls.push(["send", draft.skills]);
+        return { threadBinding: { threadId: "started-thread" } };
+      },
+      requestHost: async (action, payload) => {
+        calls.push([action, payload]);
+        if (mode === "bind-failure" && action === "bind-native-claim") throw new Error("Network timeout");
+      },
       publishPendingThreadAssociation() {},
       postToFrame: (message) => { calls.push([message.type]); },
       THREAD_ASSOCIATION_TIMEOUT_MS: 60_000,
@@ -736,18 +743,25 @@ test("execution prepares location before prefill and submits only automatic clai
     await run({
       taskId: "task", identifier: "TEST-1", title: "Test", instruction: "Execute TEST-1",
       workspacePath: "/disposable/repo", codexProjectId: "project",
-      executionPreparation: true, autoSubmit: mode === "automatic", useWorktree: mode !== "manual",
+      executionPreparation: true, autoSubmit: mode === "automatic" || mode === "bind-failure", useWorktree: mode !== "manual",
       reservationId: "reservation",
       skillReferences: [{ name: "manage-panel", displayName: "Manage Panel", path: "/fake/SKILL.md" }],
     });
     assert.deepEqual(calls.map(([action]) => action), mode === "location-failure"
       ? ["location", "panel:thread-create-error"]
       : mode === "automatic" ? ["location", "prefill", "send", "bind-native-claim"]
+        : mode === "bind-failure" ? ["location", "prefill", "send", "bind-native-claim", "fail-native-claim"]
         : ["location", "prefill", "panel:thread-prepared"]);
     if (mode === "manual") {
       assert.equal(calls[0][1], false);
       assert.equal(pending.submitted, false);
       assert.equal(pending.executionPreparation, true);
+    }
+    if (mode === "automatic") {
+      assert.equal(calls[2][1][0].path, "/fake/SKILL.md");
+    }
+    if (mode === "bind-failure") {
+      assert.match(calls[4][1].error, /检查原会话.*started-thread/);
     }
   }
 });
