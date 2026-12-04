@@ -5,7 +5,15 @@ import { fileURLToPath } from "node:url";
 export async function createLocalBuildEnvironment(isBuild, cwd = process.cwd()) {
   const env = { ...process.env };
   delete env.CODEX_PANEL_BUILD_NUMBER;
-  if (!isBuild || env.GITHUB_ACTIONS === "true") return env;
+  if (!isBuild) return env;
+  if (env.GITHUB_ACTIONS === "true") {
+    const releaseBuild = env.CODEX_PANEL_RELEASE_BUILD_NUMBER;
+    if (releaseBuild !== undefined) {
+      if (!/^[1-9]\d*$/.test(releaseBuild)) throw new Error("Invalid release build number");
+      env.CODEX_PANEL_BUILD_NUMBER = releaseBuild;
+    }
+    return env;
+  }
 
   const git = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" });
   const directory = git.status === 0 ? git.stdout.trim() : cwd;

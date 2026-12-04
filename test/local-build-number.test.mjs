@@ -33,6 +33,9 @@ test("local packages advance one shared build number per Tauri build", async t =
   const run = (args, extra = {}) => {
     const env = { ...process.env, GITHUB_ACTIONS: "", CODEX_PANEL_BUILD_NUMBER: "999",
       RESULTS: output, npm_config_cache: path.join(data, "npm-cache"), ...extra };
+    if (!Object.hasOwn(extra, "CODEX_PANEL_RELEASE_BUILD_NUMBER")) {
+      delete env.CODEX_PANEL_RELEASE_BUILD_NUMBER;
+    }
     return execFileSync(npm ? process.execPath : "npm", npm ? [npm, "run", ...args] : ["run", ...args],
       { cwd, env, encoding: "utf8", shell: !npm && process.platform === "win32" });
   };
@@ -43,8 +46,9 @@ test("local packages advance one shared build number per Tauri build", async t =
   assert.match(run(process.platform === "win32" ? direct : ["app:build:local"]), /Codex Panel local Build 2/);
   assert.match(run(["tauri", "--", "-v", "build", "--", "--locked"]), /Codex Panel local Build 3/);
   run(["tauri", "--", "build"], { GITHUB_ACTIONS: "true" });
+  run(direct, { GITHUB_ACTIONS: "true", CODEX_PANEL_RELEASE_BUILD_NUMBER: "107" });
   const calls = (await readFile(output, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  assert.deepEqual(calls.map(call => call.build), [undefined, "1", "2", "3", undefined]);
+  assert.deepEqual(calls.map(call => call.build), [undefined, "1", "2", "3", undefined, "107"]);
   const cargoArgs = calls[3].args;
   assert.deepEqual(cargoArgs.slice(0, 2), ["-v", "build"]);
   assert.deepEqual(cargoArgs.slice(-2), ["--", "--locked"]);
@@ -54,8 +58,9 @@ test("local packages advance one shared build number per Tauri build", async t =
     }
     assert.equal(cargoArgs[2], "--config");
     assert.deepEqual(JSON.parse(cargoArgs[3]), { bundle: { macOS: { bundleVersion: "3" } } });
+    assert.deepEqual(JSON.parse(calls[5].args.at(-1)), { bundle: { macOS: { bundleVersion: "107" } } });
   }
-  assert.deepEqual(calls.at(-1).args, ["build"]);
+  assert.deepEqual(calls[4].args, ["build"]);
 });
 
 test("installer prints its build before preparation and streams the same numbered compilation", { skip: process.platform !== "darwin" }, async t => {

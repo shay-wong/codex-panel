@@ -6,6 +6,8 @@
 
 - 修复 macOS 的「AI 规划」因已安装的 `manage-panel` 路径与包内副本不同而无法预填草稿的问题。
 
+- macOS 和 Windows 正式包在「关于」显示构建号，便于确认当前安装的是哪次发布构建。macOS 的 App 元数据也记录同一个构建号。
+
 - Windows 的「Codex 更新」新增「禁止 Codex 自动更新」，通过 Panel 重启 Codex 后可停用内置更新器。macOS 和 Windows 在没有已保存的选择时默认开启。商店更新由 Microsoft Store 管理。
 
 ## 0.7.7-fork

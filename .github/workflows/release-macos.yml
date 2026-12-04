@@ -72,6 +72,7 @@ jobs:
     timeout-minutes: 90
     env:
       RELEASE_TAG: ${{ github.ref_name }}
+      CODEX_PANEL_RELEASE_BUILD_NUMBER: "${{ github.run_number }}"
       CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -319,6 +320,7 @@ jobs:
       authenticode: ${{ steps.signing.outputs.enabled }}
     env:
       RELEASE_TAG: ${{ github.ref_name }}
+      CODEX_PANEL_RELEASE_BUILD_NUMBER: "${{ github.run_number }}"
       CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
       CODEX_PANEL_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ vars.CODEX_PANEL_WINDOWS_CERTIFICATE_THUMBPRINT }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

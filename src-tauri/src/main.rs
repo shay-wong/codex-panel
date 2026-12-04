@@ -122,7 +122,7 @@ fn set_application_icon(theme: Theme) -> Result<(), String> {
     Ok(())
 }
 
-const LOCAL_BUILD_NUMBER: Option<&str> = option_env!("CODEX_PANEL_BUILD_NUMBER");
+const BUILD_NUMBER: Option<&str> = option_env!("CODEX_PANEL_BUILD_NUMBER");
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,7 +621,7 @@ impl LauncherState {
                 codex_update_versions: Vec::new(),
                 update_url: None,
                 version,
-                build_number: LOCAL_BUILD_NUMBER,
+                build_number: BUILD_NUMBER,
                 app_path: None,
                 child_pid: None,
                 open_signal_pid: None,
@@ -4371,7 +4371,7 @@ fn main() {
                 window.set_size(tauri::LogicalSize::new(size.width, size.height))?;
             }
 
-            let build = LOCAL_BUILD_NUMBER.map(|number| format!(" build={number}")).unwrap_or_default();
+            let build = BUILD_NUMBER.map(|number| format!(" build={number}")).unwrap_or_default();
             menu_diagnostics::log(&state.log_path, &format!("startup version={version}{build} os={} arch={}", std::env::consts::OS, std::env::consts::ARCH));
             #[cfg(target_os = "macos")]
             menu_diagnostics::install(&state.log_path);
