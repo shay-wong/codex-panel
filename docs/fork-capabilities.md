@@ -44,7 +44,9 @@ The **底部终端** (Bottom terminal) node shows its state in the adaptation gr
 
 ## Rspack-based Codex builds
 
-Current Codex 26.1123.101703 / build 33106 uses the same split Webview layout; all 13 adapters prepare successfully from its 26,107 modules in an isolated archive copy. Isolated execution of its actual speed settings and menu functions confirms that enabling the adapter exposes priority/ultrafast with native API-key permissions absent, and disabling it restores the hidden controls without changing the source model. This verifies the native functions with local state substitutes; installed-App interaction remains a separate acceptance step.
+Codex **26.1123.101703 / build 33106** on macOS arm64 uses the same split Webview layout. All 13 adapters prepare successfully from its 26,107 modules in an isolated archive copy. In isolated execution, the native speed settings and menu expose priority and ultrafast with the adapter enabled and native API-key permissions absent. The update-channel reader and status subscription have also been exercised in isolation.
+
+macOS arm64 版 Codex **26.1123.101703 / Build 33106** 沿用独立 Webview 资源包。隔离读取完整包的 26,107 个模块，13 项适配均准备成功。隔离复放还核对了原生速度选项、更新频道读取和状态订阅。
 
 Codex **26.1123.92249 / build 32874** on macOS arm64 uses `webview.asar`. Panel reads this archive when present and uses `app.asar` on older builds. All 13 adapters prepared successfully across 26,107 native modules. Isolated checks exercised update status, all eight speed menu variants and custom provider recommendations. Usage statistics subscribe to turn, response text and token usage events through the native manager. See [native composer usage](#native-composer-usage) for layout and receive-rate behavior.
 
@@ -147,7 +149,9 @@ The real injection script was verified in an isolated browser with a local nativ
 
 ## Conversation tabs and split view
 
-The Rust runtime initializes the complete adapter plan inside the native entry before registering modules. Reconnecting repairs an entry that was prepared but never wrapped. If the menu or sidebar still has not executed after 15 seconds, the launcher reports a load failure instead of waiting indefinitely; a later successful mount updates it to ready. Periodic status checks also synchronize menu readiness if the initial notification was missed.
+The Rust runtime initializes the complete adapter plan inside the native entry before registering modules. Reconnecting repairs an entry that was prepared but never wrapped. The launcher waits for the native sidebar to mount. After 15 seconds, the conversation menu reports a load failure and the adapter overview shows a partial failure. A later successful mount restores the menu to ready and refreshes the overview. Periodic status checks also read the current menu state.
+
+启动器等待原生侧栏实际加载。15 秒后仍未加载时，会话菜单显示失败，适配总览显示部分失败。侧栏稍后加载成功时，菜单恢复为已加载，适配总览随之更新。
 
 Codex **26.1106.51428 / build 26605** removed the active-conversation helper previously used by this adapter. Panel now resolves the current route and its native scope directly, restoring the menu actions after `Native thread factory missing: open-page-on-right`. It also reads the separate native full-width flag so a full-width tab offers **Open side by side** and a split pane offers **Open in new tab**. This compatibility change is specific to conversation menus; it does not establish support for every other adapter on that build.
 
@@ -597,9 +601,13 @@ Connection notifications keep the most recent update result visible. Only a full
 
 连接通知保留最近的更新结果，由完整更新状态查询替换；真实断连仍重置更新控件。连接心跳不会额外触发更新检查。
 
-The macOS update card lists upgrade targets with a direct delta from the installed build. When available, the newest build marked **已验证源码适配** is selected by default. That label records source adapter checks for the exact version, build, and architecture. The installation confirmation names the selected version. If Codex's own updater is downloading or waiting to install, Panel asks the user to resolve the conflict before quitting Codex.
+At startup, the macOS update card shows **正在等待 Codex 更新接口就绪…** while the native channel is still loading. The next status poll checks the local channel again. The normal 15-minute interval applies after the check starts. A manual check can still show the specific failure. The **Codex update** adapter reports ready once both the channel reader and native status subscription are active.
 
-macOS 更新卡片列出有适用官方增量包的目标。默认优先选择「已验证源码适配」中的最新构建。该标记对应明确的版本、构建号和架构。安装确认框显示所选版本，若 Codex 自带更新与选定版本冲突，Panel 会在退出 Codex 前提示。
+macOS 启动时，原生频道尚未就绪，更新卡片显示「正在等待 Codex 更新接口就绪…」，并在下一次状态轮询时重新读取本地频道。开始检查后按原有 15 分钟间隔执行。手动检查仍可显示具体失败原因。频道读取和原生状态订阅均启用后，适配总览的「Codex 更新」才显示为已启用。
+
+The macOS update card lists upgrade targets with a direct delta from the installed build. When available, the newest build marked **已验证源码适配** is selected by default. That label records source adapter checks for the exact version, build, and architecture, including Codex 26.1123.101703 (build 33106) on macOS arm64. The installation confirmation names the selected version. If Codex's own updater is downloading or waiting to install, Panel asks the user to resolve the conflict before quitting Codex.
+
+macOS 更新卡片列出有适用官方增量包的目标。默认优先选择「已验证源码适配」中的最新构建。该标记对应明确的版本、构建号和架构，包含 macOS arm64 版 Codex 26.1123.101703（Build 33106）。安装确认框显示所选版本，若 Codex 自带更新与选定版本冲突，Panel 会在退出 Codex 前提示。
 
 Downloads use the official feed snapshot from the matching check rather than requesting another rollout offer. If downloading fails, the card offers **Check for updates**; a successful recheck replaces the snapshot and restores the download action.
 

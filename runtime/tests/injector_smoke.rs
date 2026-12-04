@@ -37,6 +37,7 @@ struct Page {
     native_revision: Option<String>,
     native_prepared: Value,
     native_entry_wrapped: bool,
+    tabs_mounted: bool,
     reloads: usize,
     reload_delay_ms: u64,
     first_request_pending: bool,
@@ -188,7 +189,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                     }else{false};
                     let value=if expression.contains("readyState:document.readyState"){json!({"readyState":"complete","href":"app://-/index.html"})}
                     else if expression.contains("document.querySelectorAll('script[type=\"module\"][src]')"){json!(["app://-/assets/main.js"])}
-                    else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":page.native_entry_wrapped&&page.native_prepared["tabs"]==true})}
+                    else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":page.native_entry_wrapped&&page.native_prepared["tabs"]==true&&page.tabs_mounted})}
                     else if expression.contains("__codexPanelInjection__"){json!(true)}else{Value::Null};
                     if waiting_for_navigation{json!({"exceptionDetails":{"exception":{"description":"Error: 无法连接 Codex 原生导航，请等待页面加载后重试"}}})}
                     else{json!({"result":{"type":"object","value":value}})}
@@ -261,17 +262,27 @@ impl EventLog {
     }
 }
 
-fn write_archive(app: &Path) {
+fn write_archive(app: &Path, with_tabs: bool) {
     let html = "<script type=\"module\" src=\"/assets/main.js\"></script>";
     let main = "function load(id){return table[id]}const table={};load.m=table;export{load as __webpack_require__}";
     // 复用 adapters 的 factory archive 和 settings_presentation 的已知成功输入。
-    let chunk = "export const __rspack_esm_ids=[42],__webpack_modules__={12:function(m,e,r){let appServices=null;function setAppServices(value){appServices=value}r.d(e,{appServices:()=>appServices,setAppServices:()=>setAppServices})},settings:function(a,b,c){function Settings(){React.useState(0);return gate('3561799561')}}};";
+    let mut chunk = "export const __rspack_esm_ids=[42],__webpack_modules__={12:function(m,e,r){let appServices=null;function setAppServices(value){appServices=value}r.d(e,{appServices:()=>appServices,setAppServices:()=>setAppServices})},settings:function(a,b,c){function Settings(){React.useState(0);return gate('3561799561')}}".to_owned();
+    if with_tabs {
+        let fixture = include_str!("../../test/codex-rspack-tabs.test.mjs");
+        let modules = fixture.split_once("const fixtures = {\n").unwrap().1.split_once("\n};").unwrap().0;
+        for line in modules.lines() {
+            let (id, source) = line.trim().split_once(": '").unwrap();
+            let source = source.trim_end_matches(',').strip_suffix('\'').unwrap();
+            chunk.push_str(&format!(",{id}:{source}"));
+        }
+    }
+    chunk.push_str("};");
     let mut files = json!({});
     let mut bytes = Vec::new();
     for (name, source) in [
         ("index.html", html),
         ("assets/main.js", main),
-        ("assets/chunk.js", chunk),
+        ("assets/chunk.js", chunk.as_str()),
     ] {
         let entry = json!({"offset":bytes.len().to_string(),"size":source.len()});
         bytes.extend_from_slice(source.as_bytes());
@@ -321,7 +332,7 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
     tokio::fs::create_dir(&data).await.unwrap();
     let app = root.join("Mock.app");
     if adapt_modules {
-        write_archive(&app);
+        write_archive(&app, false);
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -400,7 +411,7 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
     }
     assert!(ready, "mock renderer did not become ready");
     if adapt_modules {
-        verify_adapters(&mut child, &state, &descriptor, &log).await;
+        verify_adapters(&mut child, &state, &descriptor, &log, &app).await;
     }
     if delayed_navigation {
         let page = state.page.lock().unwrap();
@@ -461,7 +472,7 @@ async fn wait_adapter_events(
     count: usize,
     matching: fn(&Value) -> bool,
 ) -> Vec<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         assert!(child.0.try_wait().unwrap().is_none(), "injector exited");
         let events = log.snapshot();
@@ -481,7 +492,7 @@ async fn wait_adapter_events(
     }
 }
 
-async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log: &EventLog) {
+async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log: &EventLog, app: &Path) {
     let events = wait_adapter_events(child, log, 1, adapters_pending_startup).await;
     let connected = events
         .iter()
@@ -589,6 +600,32 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
     let page = state.page.lock().unwrap();
     assert_eq!(page.reloads, 2, "an unwrapped entry must not reuse the prepared revision");
     assert!(page.native_entry_wrapped);
+    drop(page);
+
+    write_archive(app, true);
+    exchange(descriptor, "retry-thread-tabs").await.unwrap();
+    let waiting = wait_adapter_events(child, log, 1, |event| {
+        event["launcherEvent"] == "nativeAdaptersStatus"
+            && event["phase"] == "applying"
+            && event["message"] == "正在确认会话菜单是否已加载…"
+    }).await;
+    let previous_finishes = waiting.iter().filter(|event| adapters_finished(event)).count();
+    let status = exchange(descriptor, "status").await.unwrap();
+    assert_eq!(status["ready"], true, "base connection must stay ready while the menu mounts");
+    assert_eq!(status["threadTabsReady"], false);
+    let timed_out = wait_adapter_events(child, log, previous_finishes + 1, adapters_finished).await;
+    let timeout = timed_out.iter().rev().find(|event| adapters_finished(event)).unwrap();
+    assert_eq!(timeout["phase"], "partial");
+    assert!(timeout["features"].as_array().unwrap().iter().any(|feature| {
+        feature["feature"] == "tabs" && feature["message"] == "原生会话菜单或侧栏未生效，请重试加载"
+    }));
+    state.page.lock().unwrap().tabs_mounted = true;
+    let recovered = wait_adapter_events(child, log, previous_finishes + 2, adapters_finished).await;
+    let recovery = recovered.iter().rev().find(|event| adapters_finished(event)).unwrap();
+    assert_eq!(recovery["phase"], "partial", "unrelated adapter failures still apply");
+    assert!(recovery["features"].as_array().unwrap().iter().any(|feature| {
+        feature["feature"] == "tabs" && feature["phase"] == "ready"
+    }));
 }
 
 async fn exchange(

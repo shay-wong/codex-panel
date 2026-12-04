@@ -290,6 +290,17 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
     )
 }
 
+pub(super) fn complete(bindings: &Value) -> bool {
+    ["channel", "subscription"].iter().all(|kind| {
+        bindings[*kind]["id"].is_string() && bindings[*kind]["name"].is_string()
+    })
+}
+
+pub(super) async fn applied(cdp: &Connection) -> Result<bool, ApiError> {
+    let bindings = cdp.evaluate("globalThis.__codexPanelRspack__?.nativeUpdate ?? null", None).await?;
+    Ok(complete(&bindings))
+}
+
 pub async fn read(cdp: &Connection, kind: &str) -> Result<Value, ApiError> {
     if !matches!(kind, "channel" | "subscription") {
         return Err(ApiError::new(
@@ -310,6 +321,13 @@ pub async fn read(cdp: &Connection, kind: &str) -> Result<Value, ApiError> {
             409,
             "UPDATE_BINDING",
             "Codex 原生更新接口尚未适配",
+        ));
+    }
+    if result["nativeUpdateChannelPending"] == true {
+        return Err(ApiError::new(
+            409,
+            "UPDATE_CHANNEL_PENDING",
+            "Codex 更新频道尚未就绪",
         ));
     }
     Ok(result)

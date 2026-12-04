@@ -1017,8 +1017,13 @@ fn build_update(catalog: &Catalog, context: &super::features::Context) -> Result
             plan["chunks"][id] = json!(catalog.modules[id].variants[0].chunks);
         }
     }
-    if !native["subscription"].is_object() && !native["channel"].is_object() {
-        plan["errors"]["nativeUpdate"] = json!("未找到兼容的原生更新模块");
+    if !super::update_bindings::complete(&native) {
+        let message = match (native["channel"].is_object(), native["subscription"].is_object()) {
+            (true, false) => "未找到兼容的原生更新状态订阅",
+            (false, true) => "未找到兼容的原生更新频道",
+            _ => "未找到兼容的原生更新模块",
+        };
+        plan["errors"]["nativeUpdate"] = json!(message);
     }
     plan["nativeUpdate"] = native;
     Ok(plan)

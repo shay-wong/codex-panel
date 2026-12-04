@@ -233,6 +233,7 @@ fn versions(xml: &str, arch: &str, system: &str, installed: &str) -> Result<Valu
             let verified = arch == "arm64" && matches!(
                 (release, build),
                 ("26.1117.31558", "29513") | ("26.1123.92249", "32874")
+                    | ("26.1123.101703", "33106")
             );
             versions.push(json!({"version":release,"build":build,"verified":verified}));
         }
@@ -1156,6 +1157,11 @@ mod tests {
             .is_empty());
         assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "28000").is_err());
         assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "29000").is_ok());
+        let verified = xml.replace("30000", "33106").replace("26.1126.1", "26.1123.101703");
+        assert_eq!(
+            versions(&verified, "arm64", "14.1", "29000").unwrap()["versions"],
+            json!([{"version":"26.1123.101703","build":"33106","verified":true}]),
+        );
     }
     #[test]
     fn feed_rejects_external_entities_and_untrusted_downloads() {

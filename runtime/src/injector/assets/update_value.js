@@ -26,9 +26,10 @@ async function readNativeUpdateValue(kind, binding) {
       const node=chain instanceof Map?chain.get(value.scope.id):null;
       if(node?.token!==value.scope||!node.store?.get)continue;
       const state=node.store.get(value.resolve(node,chain));
-      if(state.isLoading||typeof state.enabled!=="boolean")throw Error("Codex 更新频道尚未就绪");
+      if(!state||state.isLoading)return {nativeUpdateChannelPending:true};
+      if(typeof state.enabled!=="boolean")throw Error("无法识别当前 Codex 更新频道");
       return {beta:state.enabled};
     }
   }
-  throw Error("Codex 更新频道尚未就绪");
+  return {nativeUpdateChannelPending:true};
 }

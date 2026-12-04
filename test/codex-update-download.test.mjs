@@ -142,8 +142,8 @@ test('selects the verified older target from the checked rollout and omits build
     checks++;
     if (checks === 1) return appcast;
     if (checks > 2) return '<rss><channel/></rss>';
-    const newer = '<item><sparkle:version>29803</sparkle:version><sparkle:shortVersionString>26.1117.41037</sparkle:shortVersionString></item>';
-    const verified = '<item><sparkle:version>29513</sparkle:version><sparkle:shortVersionString>26.1117.31558</sparkle:shortVersionString></item>';
+    const newer = '<item><sparkle:version>33200</sparkle:version><sparkle:shortVersionString>26.1124.1</sparkle:shortVersionString></item>';
+    const verified = '<item><sparkle:version>33106</sparkle:version><sparkle:shortVersionString>26.1123.101703</sparkle:shortVersionString></item>';
     return appcast.replace('</channel>', `${addDelta(verified, archive)}${addDelta(newer, archive, 'latest')}</channel>`);
   } });
   const download = createCodexUpdateDownload(setup.options, { ...setup.dependencies, selectArchive: selectCodexUpdateArchive });
@@ -157,17 +157,17 @@ test('selects the verified older target from the checked rollout and omits build
   assert.equal((await readCodexUpdateStatus(cdp, { force: true, download })).checking, true);
   await waitFor(async () => (await readCodexUpdateStatus(cdp, { download })).available);
   assert.deepEqual((await readCodexUpdateStatus(cdp, { download })).versions, [
-    { version: '26.1117.41037', build: '29803', verified: false },
-    { version: '26.1117.31558', build: '29513', verified: true },
+    { version: '26.1124.1', build: '33200', verified: false },
+    { version: '26.1123.101703', build: '33106', verified: true },
   ]);
   await assert.rejects(downloadCodexUpdate(cdp, download, '24614'), /没有所选版本/);
-  setup.offeredTarget({ availableVersion: '26.1117.31558', availableBuildVersion: '29513' });
-  await downloadCodexUpdate(cdp, download, '29513');
+  setup.offeredTarget({ availableVersion: '26.1123.101703', availableBuildVersion: '33106' });
+  await downloadCodexUpdate(cdp, download, '33106');
   await download.wait();
   assert.equal(checks, 2, 'only the two explicit checks request the rollout feed');
   assert.equal(setup.requests.at(-1).pathname, '/checked.delta');
   assert.equal(download.status().ready, true);
-  assert.equal(download.status().stagedBuild, '29513');
+  assert.equal(download.status().stagedBuild, '33106');
   assert.equal(setup.applied.length, 1);
 });
 

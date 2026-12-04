@@ -795,7 +795,14 @@ async fn apply_native_descriptors(
         const descriptors={descriptors};let runtime=globalThis.__codexPanelRspack__;
         if(!runtime?.mergeDescriptors)runtime=globalThis.__codexPanelRspack__=({})({{patches:{{}},prepared:{{}},chunks:{{}},nativeUpdate:{{...runtime?.nativeUpdate}},nativeServices:{{...runtime?.nativeServices}}}});
         runtime.mergeDescriptors(descriptors,load);
-        return ["nativeUpdate","nativeServices"].filter(key=>Object.values(descriptors[key]??{{}}).some(Boolean));
+        const applied=[];
+        if(Object.values(descriptors.nativeServices??{{}}).some(Boolean))applied.push("nativeServices");
+        if(["channel","subscription"].every(kind=>{{
+            const expected=descriptors.nativeUpdate?.[kind];
+            const actual=runtime.nativeUpdate?.[kind];
+            return expected?.id&&expected?.name&&actual?.id===expected.id&&actual?.name===expected.name;
+        }}))applied.push("nativeUpdate");
+        return applied;
     }})()"#,
         include_str!("injector/assets/find_require.js"),
         include_str!("injector/assets/rspack_runtime.js")
@@ -820,19 +827,21 @@ fn consume_adapter_progress<'a>(
     let phase = event["phase"].as_str().unwrap_or("");
     let feature = event["feature"].as_str().unwrap_or("");
     if phase == "feature" {
-        let prepared = if matches!(feature, "nativeUpdate" | "nativeServices") {
-            event["plan"][feature]
-                .as_object()
-                .is_some_and(|values| values.values().any(Value::is_object))
-        } else {
-            event["plan"]["prepared"][feature] == true
+        let descriptors = &event["plan"][feature];
+        let has_descriptors = descriptors.as_object().is_some_and(|values| values.values().any(Value::is_object));
+        let prepared = match feature {
+            "nativeUpdate" => update_bindings::complete(descriptors),
+            "nativeServices" => has_descriptors,
+            _ => event["plan"]["prepared"][feature] == true,
         };
         features.insert(feature.into(), json!({"feature":feature,"phase":if prepared{"prepared"}else{"failed"},"message":if prepared{"已适配，等待统一应用"}else{event["plan"]["errors"][feature].as_str().unwrap_or("未找到兼容的原生模块")}}));
-        if prepared && matches!(feature, "nativeUpdate" | "nativeServices") {
+        if has_descriptors && matches!(feature, "nativeUpdate" | "nativeServices") {
             let plan = event["plan"].clone();
             let name = feature.to_owned();
             applications.push(async move { (name, apply_native_descriptors(connection, &plan).await) }.boxed());
-            features.insert(feature.into(), json!({"feature":feature,"phase":"applying","message":"正在启用，其他模块继续适配"}));
+            if prepared {
+                features.insert(feature.into(), json!({"feature":feature,"phase":"applying","message":"正在启用，其他模块继续适配"}));
+            }
         }
         publish_adapter_progress(
             "adapting",
@@ -896,7 +905,9 @@ fn complete_adapter_application(
     (feature, result): (String, Result<Vec<String>, ApiError>),
     features: &mut BTreeMap<String, Value>,
 ) {
-    features.insert(feature.clone(), json!({"feature":feature,"phase":"prepared","message":"已适配，等待统一应用"}));
+    if features[&feature]["phase"] != "failed" {
+        features.insert(feature.clone(), json!({"feature":feature,"phase":"prepared","message":"已适配，等待统一应用"}));
+    }
     match result {
         Ok(applied) => {
             for name in applied {
@@ -906,6 +917,29 @@ fn complete_adapter_application(
         }
         Err(error) => eprintln!("Panel live native services: {}", error.message),
     }
+}
+
+fn publish_finished_adapters(features: &mut BTreeMap<String, Value>, tabs_ready: Option<bool>) {
+    let tabs = features.entry("tabs".into()).or_insert_with(|| {
+        json!({"feature":"tabs","phase":"failed","message":"原生会话菜单尚未准备成功"})
+    });
+    if let Some(ready) = tabs_ready {
+        let (phase, message) = if ready {
+            ("ready", "标签页和分栏菜单已加载")
+        } else {
+            ("failed", "原生会话菜单或侧栏未生效，请重试加载")
+        };
+        tabs["phase"] = json!(phase);
+        tabs["message"] = json!(message);
+    }
+    emit("threadTabsStatus", json!({"phase":tabs["phase"],"message":tabs["message"]}));
+    let partial = features.values().any(|feature| feature["phase"] == "failed");
+    publish_adapter_progress(
+        if partial { "partial" } else { "ready" },
+        if partial { "已启用适配成功的模块，部分模块适配失败。" } else { "原生模块已全部启用，适配缓存已就绪。" },
+        features,
+        None,
+    );
 }
 
 async fn native_adapters(
@@ -1018,25 +1052,50 @@ async fn native_adapters(
                 connection.evaluate(&format!("window.__CODEX_PANEL_SCRIPT_IDENTIFIER__={identifier}"), None).await?;
             }
             if reopen_panel { request_panel_open(&connection, Duration::from_secs(15)).await?; }
-            if rspack && !native_adapters_applied(&bridge::status(&connection).await?, &prepared.revision, true) {
+            let status = bridge::status(&connection).await?;
+            if rspack && !native_adapters_applied(&status, &prepared.revision, true) {
                 return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
             }
-            for feature in features.values_mut() {
-                if feature["phase"] == "prepared" { feature["phase"] = json!("ready"); feature["message"] = json!("已启用"); }
-            }
-            let partial = features.values().any(|feature| feature["phase"] == "failed");
-            publish_adapter_progress(if partial { "partial" } else { "ready" }, if partial { "已启用适配成功的模块；部分模块适配失败。" } else { "原生模块已全部启用，适配缓存已就绪。" }, &features, None);
-            let tabs_prepared = features.get("tabs").is_some_and(|feature| feature["phase"] == "ready");
-            let deadline = Instant::now() + Duration::from_secs(15);
-            let tabs = if tabs_prepared {
-                loop {
-                    if bridge::status(&connection).await?["threadTabsReady"] == true { break true; }
-                    if Instant::now() >= deadline || connection.is_closed() { break false; }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+            for (name, feature) in &mut features {
+                if name == "tabs" || feature["phase"] == "failed" {
+                    continue;
                 }
-            } else { false };
+                if name == "nativeUpdate" {
+                    let error = match update_bindings::applied(&connection).await {
+                        Ok(true) => None,
+                        Ok(false) => Some("原生更新频道或状态订阅尚未启用".into()),
+                        Err(error) => Some(error.message),
+                    };
+                    if let Some(message) = error {
+                        feature["phase"] = json!("failed");
+                        feature["message"] = json!(message);
+                        continue;
+                    }
+                }
+                if feature["phase"] == "prepared" {
+                    feature["phase"] = json!("ready");
+                    feature["message"] = json!("已启用");
+                }
+            }
+            applying.store(false, Ordering::SeqCst);
+            let tabs_prepared = features.get("tabs").is_some_and(|feature| feature["phase"] == "prepared");
+            let mut tabs = tabs_prepared && status["threadTabsReady"] == true;
+            if tabs_prepared && !tabs {
+                let menu = features.get_mut("tabs").unwrap();
+                menu["phase"] = json!("applying");
+                menu["message"] = json!("正在确认会话菜单是否已加载…");
+                emit("threadTabsStatus", json!({"phase":"loading","message":menu["message"]}));
+                publish_adapter_progress("applying", "正在确认会话菜单是否已加载…", &features, None);
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if Instant::now() >= deadline || connection.is_closed() { break; }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tabs = bridge::status(&connection).await?["threadTabsReady"] == true;
+                    if tabs { break; }
+                }
+            }
             awaiting_tabs = tabs_prepared && !tabs;
-            emit("threadTabsStatus", json!({"phase":if tabs {"ready"} else {"failed"},"message":if tabs {"标签页和分栏菜单已加载"} else if tabs_prepared {"原生会话菜单或侧栏未生效，请重试加载"} else {"原生会话菜单尚未准备成功"}}));
+            publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs));
             Ok::<_, ApiError>(false)
         }.await;
         let was_applying = applying.swap(false, Ordering::SeqCst);
@@ -1048,7 +1107,7 @@ async fn native_adapters(
             }
             Ok(false) => {}
             Err(error) => {
-                if was_applying {
+                if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
                     emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
                 }
                 publish_adapter_progress("failed", &error.message, &features, None);
@@ -1059,7 +1118,7 @@ async fn native_adapters(
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // 侧栏可能延迟挂载；失败后仍回读真实状态，恢复时同步更新启动器。
                 if awaiting_tabs && bridge::status(&connection).await.is_ok_and(|status| status["threadTabsReady"] == true) {
-                    emit("threadTabsStatus", json!({"phase":"ready","message":"标签页和分栏菜单已加载"}));
+                    publish_finished_adapters(&mut features, Some(true));
                     awaiting_tabs = false;
                 }
             }
@@ -1387,16 +1446,37 @@ async fn update_action(
             if !state.working && (force || (expired && !automatic_checks_blocked)) {
                 if force {
                     updates.clear_inactive_download_status().await;
+                    state.result = None;
                 }
-                state.started = Some(Instant::now());
-                state.result = None;
                 state.working = true;
+                let adapting = target.adapting.clone();
                 let connection = target.connection.clone();
                 let updates = updates.clone();
                 let checks = checks.clone();
                 tokio::spawn(async move {
+                    let channel = match update_bindings::read(&connection, "channel").await {
+                        Err(error) if matches!(error.code.as_str(), "UPDATE_BINDING" | "UPDATE_CHANNEL_PENDING") => {
+                            let mut state = checks.lock().await;
+                            let show_error = force
+                                || (error.code == "UPDATE_BINDING" && !adapting.load(Ordering::SeqCst));
+                            state.working = false;
+                            // 频道尚不可用时，下次轮询直接重读。
+                            state.result = Some(if show_error {
+                                json!({"status":"error","error":error.message})
+                            } else {
+                                json!({"status":"pending"})
+                            });
+                            return;
+                        }
+                        channel => channel,
+                    };
+                    {
+                        let mut state = checks.lock().await;
+                        state.started = Some(Instant::now());
+                        state.result = None;
+                    }
                     let result=async{
-                        let mut channel=update_bindings::read(&connection,"channel").await?;
+                        let mut channel = channel?;
                         if !channel["beta"].is_boolean(){return Err(ApiError::new(409,"UPDATE_CHANNEL","无法读取 Codex 更新频道"));}
                         let account=bridge::rpc(&connection,"local","account/read",json!({"refreshToken":false}),3000).await?;
                         channel["planType"]=account["account"].get("planType").cloned().unwrap_or(json!("unknown"));
@@ -1413,7 +1493,7 @@ async fn update_action(
                 });
             }
             let result = state.result.clone().unwrap_or(Value::Null);
-            let checking = result.is_null() && (state.working || !automatic_checks_blocked);
+            let checking = result.is_null() && state.working;
             drop(state);
             let message = if native["ready"] == true {
                 "更新已下载，可安装并重新连接".to_owned()
@@ -1421,10 +1501,11 @@ async fn update_action(
                 "Codex 正在下载更新".to_owned()
             } else if checking {
                 "正在检查更新…".into()
-            } else if result.is_null() {
+            } else if result.is_null() || (automatic_checks_blocked && result["status"] == "pending") {
                 "自动检查已关闭，可手动检查更新。".into()
             } else {
                 match result["status"].as_str() {
+                    Some("pending") => "正在等待 Codex 更新接口就绪…".into(),
                     Some("available") => format!(
                         "当前版本 {}",
                         result["installedVersion"].as_str().unwrap_or("")
@@ -2093,6 +2174,8 @@ mod tests {
         let (reader, writer) = tokio::io::split(client);
         let connection = cdp::Connection::pipe(reader, writer);
         let (channel_reads, mut read_channel) = mpsc::unbounded_channel();
+        let channel_phase = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let peer_phase = channel_phase.clone();
         let peer = tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(server);
             let mut reader = BufReader::new(reader);
@@ -2102,10 +2185,17 @@ mod tests {
                 bytes.pop();
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
                 let expression = request["params"]["expression"].as_str().unwrap();
-                if expression.contains(")(\"channel\",null);") {
-                    channel_reads.send(()).unwrap();
-                }
-                let value = if expression.contains("window.__codexPanelInjection__") {
+                let value = if expression.contains(")(\"channel\",null);") {
+                    let phase = peer_phase.load(Ordering::SeqCst);
+                    channel_reads.send(phase).unwrap();
+                    match phase {
+                        0 => json!({"needsNativeUpdateBinding":true}),
+                        1 => json!({"nativeUpdateChannelPending":true}),
+                        _ => json!({"beta":false}),
+                    }
+                } else if expression.contains("\"account/read\"") {
+                    json!({"ok":false,"error":"fixture stops before checking the official feed"})
+                } else if expression.contains("window.__codexPanelInjection__") {
                     json!({"sourceHash":"fixture","startupToken":null,"entryMounted":true,"pageVisible":true,"threadTabsReady":true,"heartbeatAt":chrono::Utc::now().timestamp_millis()})
                 } else { json!({"needsNativeUpdateBinding":true}) };
                 writer.write_all(format!("{}\0", json!({"id":request["id"],"result":{"result":{"value":value}}})).as_bytes()).await.unwrap();
@@ -2150,12 +2240,9 @@ mod tests {
 
         let status = request(&manual_check).await.unwrap();
         assert_eq!(status["codexUpdateChecking"], true);
-        let mut wait_for_check = async || {
+        let mut wait_for_check = async |expected_phase| {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            tokio::time::timeout_at(deadline, read_channel.recv())
-                .await
-                .unwrap()
-                .unwrap();
+            assert_eq!(tokio::time::timeout_at(deadline, read_channel.recv()).await.unwrap(), Some(expected_phase));
             tokio::time::timeout_at(deadline, async {
                 while checks.lock().await.working {
                     tokio::task::yield_now().await;
@@ -2164,7 +2251,7 @@ mod tests {
             .await
             .unwrap();
         };
-        wait_for_check().await;
+        wait_for_check(0).await;
         let status = request(&poll).await.unwrap();
         assert_eq!(status["codexUpdateChecking"], false);
         assert_eq!(status["codexUpdateMessage"], "暂时无法检查更新：Codex 原生更新接口尚未适配");
@@ -2178,9 +2265,24 @@ mod tests {
         tokio::fs::write(&preferences, r#"{"disableCodexAutoUpdateCheck":false}"#)
             .await
             .unwrap();
+        targets["fixture"].adapting.store(true, Ordering::SeqCst);
         let status = request(&poll).await.unwrap();
-        assert_eq!(status["codexUpdateChecking"], true);
-        wait_for_check().await;
+        assert_eq!(status["ready"], true);
+        wait_for_check(0).await;
+        assert_eq!(checks.lock().await.started, Some(expired));
+        channel_phase.store(1, Ordering::SeqCst);
+        targets["fixture"].adapting.store(false, Ordering::SeqCst);
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateMessage"], "正在等待 Codex 更新接口就绪…");
+        wait_for_check(1).await;
+        assert_eq!(checks.lock().await.started, Some(expired));
+        channel_phase.store(2, Ordering::SeqCst);
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["ready"], true);
+        wait_for_check(2).await;
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateMessage"], "暂时无法检查更新：fixture stops before checking the official feed");
+        assert!(!checks.lock().await.working);
         assert_eq!(managed_status(&BTreeMap::new(), "fixture", None).await.unwrap()["pageVisible"], false);
         connection.close();
         peer.await.unwrap();
@@ -2222,7 +2324,7 @@ mod tests {
         consume_adapter_progress(&connection, json!({"phase":"adapt","feature":"terminal","completed":1,"total":2}), &mut features, &mut applications);
         assert_eq!(features["terminal"]["phase"], "loading");
         assert_eq!(features["nativeServices"]["phase"], "applying");
-        consume_adapter_progress(&connection, json!({"phase":"feature","feature":"nativeUpdate","plan":{"nativeServices":{},"nativeUpdate":{"updater":{"id":"update"}},"chunks":{}}}), &mut features, &mut applications);
+        consume_adapter_progress(&connection, json!({"phase":"feature","feature":"nativeUpdate","plan":{"nativeServices":{},"nativeUpdate":{"channel":{"id":"update","name":"channel"},"subscription":{"id":"update","name":"subscription"}},"chunks":{}}}), &mut features, &mut applications);
         tokio::time::timeout(Duration::from_secs(2), async {
             while let Some(result) = applications.next().await { complete_adapter_application(result, &mut features); }
         }).await.expect("both CDP requests must be sent before either response is returned");
