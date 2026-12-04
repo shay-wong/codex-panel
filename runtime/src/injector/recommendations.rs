@@ -237,31 +237,59 @@ fn selection_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         .and_then(|node| ast.child(node, "id"))
         .filter(|node| ast.kind(*node) == "Identifier")
         .ok_or_else(contract)?;
-    // Let the native loop resolve each preset against the provider catalog before merging.
+    // Preserve the native choice of a complete account preset before falling back to a partial one.
     Ok(vec![
         Edit {
             start: ast.start(loop_node),
             end: ast.start(loop_node),
             text: format!(
-                "const panelMinimumPresetSize={config}.{CUSTOM}?1:3,panelOverrideGroup={config}.panelOverrideGroup;let panelOverrides=[];",
+                r#"
+                const panelNativePresetSize = {minimum};
+                const panelMinimumPresetSize = {config}.{CUSTOM} ? 1 : panelNativePresetSize;
+                const panelOverrideGroup = {config}.panelOverrideGroup;
+                let panelOverrides = [];
+                let panelAccount = [];
+                "#,
                 config = ast.text(config),
+                minimum = ast.text(minimum),
             ),
         },
         replace(ast, minimum, "panelMinimumPresetSize".into()),
-        replace(ast, result, format!(r#"{{
-            if({group}===panelOverrideGroup){{panelOverrides={selected};continue;}}
-            if(!panelOverrides.length)return {selected};
-            const covered=new Set(panelOverrides.map(tier=>tier.reasoningEffort));
-            const combined=panelOverrides.slice();
-            {selected}.forEach((tier,index)=>{{
-                if(!covered.has(tier.reasoningEffort))combined.splice(index,0,tier);
-            }});
-            return combined.map((tier,powerSettingIndex)=>({{...tier,powerSettingIndex}}));
-        }}"#, group=ast.text(group), selected=ast.text(selected))),
+        replace(
+            ast,
+            result,
+            format!(
+                r#"{{
+                    if ({group} === panelOverrideGroup) {{
+                        panelOverrides = {selected};
+                        continue;
+                    }}
+                    if ({selected}.length >= panelNativePresetSize) {{
+                        panelAccount = {selected};
+                        break;
+                    }}
+                    if (!panelAccount.length) panelAccount = {selected};
+                }}"#,
+                group = ast.text(group),
+                selected = ast.text(selected)
+            ),
+        ),
         Edit {
             start: ast.end(loop_node),
             end: ast.end(loop_node),
-            text: "if(panelOverrides.length)return panelOverrides;".into(),
+            text: r#"
+            if (panelAccount.length) {
+                if (!panelOverrides.length) return panelAccount;
+                const covered = new Set(panelOverrides.map(tier => tier.reasoningEffort));
+                const combined = panelOverrides.slice();
+                panelAccount.forEach((tier, index) => {
+                    if (!covered.has(tier.reasoningEffort)) combined.splice(index, 0, tier);
+                });
+                return combined.map((tier, powerSettingIndex) => ({ ...tier, powerSettingIndex }));
+            }
+            if (panelOverrides.length) return panelOverrides;
+            "#
+            .into(),
         },
     ])
 }
@@ -333,8 +361,10 @@ mod tests {
             r#"
             const assert=require('node:assert/strict');
             const signal={{}}, tier=(model,reasoning_effort)=>({{model,reasoning_effort}});
-            const custom=[tier('customLow','low')], account={{presets:[
-                [tier('missing','medium')],
+            const custom=[tier('customLow','low')], partialAccount={{presets:[
+                [tier('earlyAccountLow','low'),tier('missing','medium')]
+            ]}}, account={{presets:[
+                ...partialAccount.presets,
                 [tier('accountLow','low'),tier('accountMedium','medium'),tier('accountHigh','high')]
             ]}}; let state;
             const choose=({selector});
@@ -352,8 +382,11 @@ mod tests {
             assert.deepEqual(pick(),['customLow','accountMedium','customHigh']);
             assert.deepEqual(pick({{account:null}}),['customLow','customHigh']);
             assert.deepEqual(pick({{thread:'openai'}}),['native fallback']);
+            globalThis.__codexPanelRecommendedModelTiers__=[tier('customHigh','high')];
+            assert.deepEqual(pick({{account:partialAccount}}),['earlyAccountLow','customHigh']);
             globalThis.__codexPanelRecommendedModelTiers__=[];
             assert.deepEqual(pick(),['accountLow','accountMedium','accountHigh']);
+            assert.deepEqual(pick({{account:partialAccount}}),['earlyAccountLow']);
             assert.deepEqual(pick({{reserve:true}}),['native fallback']);
             assert.deepEqual(pick({{account:null}}),['native fallback']);
             assert.deepEqual(choose({{presets:[custom]}}),['native fallback']);
