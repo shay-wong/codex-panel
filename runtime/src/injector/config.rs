@@ -1,4 +1,5 @@
 use crate::ApiError;
+use serde_json::Value;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -131,6 +132,7 @@ pub struct Environment {
     pub version: String,
     pub capability: String,
     pub codex_executable: Option<PathBuf>,
+    pub ultrafast_supported: bool,
 }
 
 impl Environment {
@@ -183,7 +185,25 @@ impl Environment {
             version: setting("VERSION").unwrap_or_else(|| "development".into()),
             capability: uuid::Uuid::new_v4().to_string(),
             codex_executable: None,
+            ultrafast_supported: true,
         })
+    }
+
+    pub(super) async fn renderer_preferences(&self) -> Value {
+        let mut preferences = match &self.preferences_file {
+            Some(path) => tokio::fs::read(path)
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .unwrap_or(Value::Null),
+            None => Value::Null,
+        };
+        if !self.ultrafast_supported {
+            if let Some(value) = preferences.get_mut("customProviderUltrafast") {
+                *value = Value::Bool(false);
+            }
+        }
+        preferences
     }
 
     pub fn origin(&self) -> String {

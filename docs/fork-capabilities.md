@@ -558,7 +558,11 @@ Before a local `thread/start` or `thread/resume`, including the native extension
 
 On upgrade, the old adapter state is used once to restore only user-layer fields whose current value still matches the Panel-managed URL or file. Later user changes are never overwritten. Disabling Fast / Ultrafast stops adding request overrides and keeps saved speed preferences. The original catalog files and authentication remain unchanged.
 
-Managed launches also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum. Windows Store activation does not yet pass this environment override; the native CLI bridge applies to macOS and directly launched executables.
+Managed launches also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum.
+
+On macOS, if Fast / Ultrafast is enabled and Panel reconnects to Codex while it is still using the built-in session core directly, Panel stays connected and offers **Restart Codex**. Restarting through Panel loads its CLI integration. The Microsoft Store installation uses the core built into its app package, so Panel disables **Show Fast / Ultrafast** and explains why in the existing setting.
+
+macOS 上，开启 Fast / Ultrafast 后，Panel 若重新连接到仍直接使用内置会话核心的 Codex，会保持连接并提供「重启 Codex」。通过 Panel 重启后加载 CLI 适配。Microsoft Store 版使用应用包内置的会话核心，Panel 会将现有的「显示 Fast / Ultrafast 选项」标为不可用并显示原因。
 
 The adapter replaces recognized native modules in memory without modifying the installed application. An unsupported client structure leaves native behavior intact and reports the unavailable adapter in the log.
 

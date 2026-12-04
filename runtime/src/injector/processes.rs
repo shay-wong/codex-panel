@@ -64,10 +64,11 @@ pub fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-async fn native_cli_environment(
-    environment: &Environment,
-) -> Result<Vec<(String, std::ffi::OsString)>, ApiError> {
-    let enabled = match &environment.preferences_file {
+async fn native_cli_enabled(environment: &Environment) -> Result<bool, ApiError> {
+    if !environment.ultrafast_supported {
+        return Ok(false);
+    }
+    Ok(match &environment.preferences_file {
         Some(path) => match tokio::fs::read(path).await {
             Ok(bytes) => {
                 serde_json::from_slice::<Value>(&bytes)?["customProviderUltrafast"] == true
@@ -76,8 +77,13 @@ async fn native_cli_environment(
             Err(error) => return Err(error.into()),
         },
         None => false,
-    };
-    if !enabled {
+    })
+}
+
+async fn native_cli_environment(
+    environment: &Environment,
+) -> Result<Vec<(String, std::ffi::OsString)>, ApiError> {
+    if !native_cli_enabled(environment).await? {
         return Ok(Vec::new());
     }
     let real = std::env::var_os("CODEX_CLI_PATH")
@@ -126,6 +132,118 @@ async fn native_cli_environment(
                 .to_owned(),
         ),
     ])
+}
+
+const MACOS_CLI_PATHS: [&str; 2] = [
+    "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "Contents/Resources/codex",
+];
+
+#[cfg(target_os = "macos")]
+fn unproxied_macos_core(
+    listeners: &str,
+    processes: &str,
+    app: &Path,
+    executable: &Path,
+    port: u16,
+) -> bool {
+    fn arguments<'a>(command: &'a str, executable: &Path) -> Option<&'a str> {
+        command
+            .strip_prefix(executable.to_str()?)
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    }
+
+    let listeners = listeners
+        .lines()
+        .filter_map(|pid| pid.parse::<u32>().ok())
+        .collect::<Vec<_>>();
+    let processes = processes
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (parent, arguments) = rest.trim_start().split_once(char::is_whitespace)?;
+            Some((
+                pid.parse::<u32>().ok()?,
+                parent.parse::<u32>().ok()?,
+                arguments.trim_start(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let port_argument = format!("--remote-debugging-port={port}");
+    let browser = processes.iter().find_map(|&(pid, _, command)| {
+        (listeners.contains(&pid)
+            && arguments(command, executable)?
+                .split_whitespace()
+                .any(|argument| argument == port_argument))
+        .then_some(pid)
+    });
+    let Some(browser) = browser else { return false };
+    let framework = format!("{}/Contents/Frameworks/", app.display());
+    let mut core_parents = vec![browser];
+    core_parents.extend(processes.iter().filter_map(|&(pid, parent, command)| {
+        (parent == browser
+            && command.starts_with(&framework)
+            && command
+                .split_whitespace()
+                .any(|argument| argument == "--utility-sub-type=node.mojom.NodeService"))
+        .then_some(pid)
+    }));
+    let cores = MACOS_CLI_PATHS.map(|path| app.join(path));
+    processes.iter().any(|&(_, parent, command)| {
+        core_parents.contains(&parent)
+            && cores.iter().any(|core| {
+                arguments(command, core).is_some_and(|rest| {
+                    rest.split_whitespace()
+                        .any(|argument| argument == "app-server")
+                })
+            })
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn ultrafast_restart_required(
+    options: &Options,
+    environment: &Environment,
+) -> bool {
+    if options.pipe || !native_cli_enabled(environment).await.unwrap_or(false) {
+        return false;
+    }
+    let Ok(executable) = executable(options).await else {
+        return false;
+    };
+    let mut lsof = command("/usr/sbin/lsof");
+    lsof.kill_on_drop(true).args([
+        "-nP",
+        "-a",
+        "-t",
+        &format!("-iTCP@127.0.0.1:{}", options.port),
+        "-sTCP:LISTEN",
+    ]);
+    let mut ps = command("/bin/ps");
+    ps.kill_on_drop(true)
+        .args(["-axww", "-o", "pid=,ppid=,command="]);
+    let Ok((Ok(listeners), Ok(processes))) =
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(lsof.output(), ps.output())
+        })
+        .await
+    else {
+        return false;
+    };
+    listeners.status.success()
+        && processes.status.success()
+        && unproxied_macos_core(
+            &String::from_utf8_lossy(&listeners.stdout),
+            &String::from_utf8_lossy(&processes.stdout),
+            &options.app_path,
+            &executable,
+            options.port,
+        )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) async fn ultrafast_restart_required(_: &Options, _: &Environment) -> bool {
+    false
 }
 
 pub async fn executable(options: &Options) -> Result<PathBuf, ApiError> {
@@ -182,10 +300,7 @@ pub async fn cli_executable(
         return validate_executable(Path::new(&path));
     }
     if cfg!(target_os = "macos") {
-        for suffix in [
-            "Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-            "Contents/Resources/codex",
-        ] {
+        for suffix in MACOS_CLI_PATHS {
             let path = options.app_path.join(suffix);
             if path.is_file() {
                 return validate_executable(&path);
@@ -209,11 +324,7 @@ pub async fn cli_executable(
             candidate = directory.join("codex.exe");
         }
         if candidate.is_file() {
-            if candidate
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .contains("\\windowsapps\\")
-            {
+            if crate::windows_codex::is_store_install(&candidate) {
                 let cache = environment.data_dir.join("codex-runtime");
                 tokio::fs::create_dir_all(&cache).await?;
                 for name in [
@@ -441,11 +552,7 @@ pub async fn launch_tcp(
         #[cfg(windows)]
         let mut alias = None;
         #[cfg(windows)]
-        if executable
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("\\windowsapps\\")
-        {
+        if crate::windows_codex::is_store_install(executable) {
             if disable_auto_update {
                 alias = crate::windows_codex::codex_execution_alias(executable).await?;
             }
@@ -601,6 +708,46 @@ pub async fn open_external(value: &str, reveal: bool) -> Result<(), ApiError> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ultrafast_restart_matches_only_the_connected_core_launch() {
+        let app = Path::new("/fixture/Test Codex.app");
+        let executable = app.join("Contents/MacOS/Codex");
+        let core = app.join(MACOS_CLI_PATHS[0]);
+        let helper = app.join("Contents/Frameworks/Codex Helper");
+        let browser = format!(
+            "  100 1 {} --remote-debugging-port=3456",
+            executable.display()
+        );
+        let utility = format!(
+            "  101 100 {} --utility-sub-type=node.mojom.NodeService",
+            helper.display()
+        );
+        let direct = format!("  102 101 {} -c fixture=true app-server", core.display());
+        let proxied = format!("  102 103 {} app-server", core.display());
+        let proxy = "  103 101 /fixture/data/native-cli/codex-panel-cli-proxy app-server";
+
+        let matches = |listeners: &str, rows: &str| {
+            unproxied_macos_core(listeners, rows, app, &executable, 3456)
+        };
+        assert!(matches(
+            "100\n101\n",
+            &format!("{browser}\n{utility}\n{direct}")
+        ));
+        assert!(!matches(
+            "101\n",
+            &format!("{browser}\n{utility}\n{direct}")
+        ));
+        assert!(!matches(
+            "100\n",
+            &format!("{browser}\n{utility}\n{proxy}\n{proxied}")
+        ));
+        assert!(!matches(
+            "100\n",
+            &format!("{}\n{utility}\n{direct}", browser.replace("3456", "34560"))
+        ));
+    }
+
     #[tokio::test]
     async fn native_cli_alias_is_scoped_to_the_enabled_app_environment() {
         let directory = tempfile::tempdir().unwrap();
@@ -622,6 +769,7 @@ mod tests {
             version: "fixture".into(),
             capability: "fixture".into(),
             codex_executable: Some(cli.clone()),
+            ultrafast_supported: true,
         };
         assert!(native_cli_environment(&environment)
             .await
@@ -649,6 +797,15 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(native_cli_environment(&environment).await.unwrap(), values);
+        let store = Environment {
+            ultrafast_supported: false,
+            ..environment
+        };
+        assert!(native_cli_environment(&store).await.unwrap().is_empty());
+        assert_eq!(
+            store.renderer_preferences().await["customProviderUltrafast"],
+            false
+        );
         assert_eq!(
             tokio::fs::read(&preferences).await.unwrap(),
             br#"{"customProviderUltrafast":true}"#

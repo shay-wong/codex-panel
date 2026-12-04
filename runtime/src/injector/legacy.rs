@@ -1176,14 +1176,7 @@ pub async fn prepare(
         &json!([sources, prepared]),
         &[include_str!("assets/preference_runtime.js")],
     );
-    let preferences = match &environment.preferences_file {
-        Some(path) => tokio::fs::read(path)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or(Value::Null),
-        None => Value::Null,
-    };
+    let preferences = environment.renderer_preferences().await;
     let mut source = format!(
         "(()=>{{if(window!==window.top)return;const createState={};",
         include_str!("assets/preference_runtime.js")

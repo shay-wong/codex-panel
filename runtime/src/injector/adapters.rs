@@ -1296,14 +1296,7 @@ async fn browser_source_for_environment(
     plan: &Value,
     environment: &Environment,
 ) -> Result<String, ApiError> {
-    let preferences = match &environment.preferences_file {
-        Some(path) => tokio::fs::read(path)
-            .await
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or(Value::Null),
-        None => Value::Null,
-    };
+    let preferences = environment.renderer_preferences().await;
     let (pet_packs, builtin) = if plan["prepared"]["pets"] == true {
         (
             crate::pets::read(&environment.data_dir, &environment.app_root).await?,

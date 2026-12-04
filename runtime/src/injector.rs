@@ -1625,6 +1625,11 @@ async fn launch_codex(
 pub async fn run(args: &[String]) -> Result<(), ApiError> {
     let mut options = Options::parse(args)?;
     let mut environment = Environment::read()?;
+    #[cfg(windows)]
+    {
+        let app = options.app_executable.as_deref().unwrap_or(&options.app_path);
+        environment.ultrafast_supported = !crate::windows_codex::is_store_install(app);
+    }
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -1871,6 +1876,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
     let mut pets_revision = None;
     let mut stop = false;
     let mut last_error = String::new();
+    let mut ultrafast_check: Option<(Instant, bool)> = None;
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(unix)]
@@ -1883,10 +1889,16 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
             _=async { #[cfg(unix)] {open_signal.recv().await;} #[cfg(not(unix))] {std::future::pending::<()>().await;} }=>open_pending=true,
             request=control_rx.recv()=>{
                 if let Some(request)=request {
-                    let result=if request.value["action"]=="shutdown"{stop=true;Ok(json!({"stopping":true}))}
+                    let mut result=if request.value["action"]=="shutdown"{stop=true;Ok(json!({"stopping":true}))}
                         else if request.value["action"]=="open"&&!targets.values().any(|target|!target.connection.is_closed()){
                             open_pending=true;Ok(json!({"ready":false,"opening":true}))
                         }else{control_action(&request.value,&targets,&hash,options.startup_token.as_deref(),&updates,&update_checks,environment.preferences_file.as_deref()).await};
+                    if request.value["action"] == "status" {
+                        if let Ok(status) = result.as_mut() {
+                            status["ultrafastRestartRequired"] = json!(status["ready"] == true
+                                && ultrafast_check.is_some_and(|(_, required)| required));
+                        }
+                    }
                     #[cfg(windows)]
                     if request.value["action"]=="open"&&result.is_ok(){if let Some(pid)=codex.as_ref().and_then(processes::ManagedProcess::id){if let Err(error)=crate::windows_codex::activate_windows_window(pid).await{eprintln!("Panel foreground: {error}");}}}
                     let _=request.response.send(result);
@@ -1895,10 +1907,11 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
             _=ticker.tick()=>{
                 if let Some(child)=server.as_mut(){if child.try_wait()?.is_some(){server=Some(start_server(&environment,cli.as_deref()).await?);}}
                 let revision=environment.preferences_file.as_ref().and_then(|path|std::fs::metadata(path).ok()).and_then(|metadata|metadata.modified().ok());
-                if revision!=preferences_revision{preferences_revision=revision;if let Some(catalog)=&catalog{let catalog=catalog.clone();tokio::spawn(async move{if let Err(error)=catalog.sync().await{eprintln!("Panel Ultrafast catalog: {error}");}});}}
+                if revision!=preferences_revision{ultrafast_check=None;preferences_revision=revision;if let Some(catalog)=&catalog{let catalog=catalog.clone();tokio::spawn(async move{if let Err(error)=catalog.sync().await{eprintln!("Panel Ultrafast catalog: {error}");}});}}
                 let exited=if let Some(process)=codex.as_mut(){process.exited().await?}else{None};
                 if let Some(status)=exited{
                     codex=None;
+                    ultrafast_check = None;
                     drop(startup_interception.take());
                     for target in targets.values(){if browser.is_some(){target.connection.detach().await;}else{target.connection.close();}}
                     for avatar in avatars.values(){if browser.is_some(){avatar.connection.detach().await;}else{avatar.connection.close();}}
@@ -1970,10 +1983,21 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                                 },Err(error)=>eprintln!("Panel pet sync: {}",error.message),
                             }
                         }
-                        let status=managed_status(&targets,&hash,options.startup_token.as_deref()).await?;emit("managedStatus",json!({"panelManagedStatus":status}));
+                        let mut status=managed_status(&targets,&hash,options.startup_token.as_deref()).await?;
+                        if status["ready"] == true {
+                            if ultrafast_check.is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(10)) {
+                                let restart_required = processes::ultrafast_restart_required(&options, &environment).await;
+                                ultrafast_check = Some((Instant::now(), restart_required));
+                            }
+                        } else {
+                            ultrafast_check = None;
+                        }
+                        status["ultrafastRestartRequired"] = json!(ultrafast_check.is_some_and(|(_, required)| required));
+                        emit("managedStatus",json!({"panelManagedStatus":status}));
                         if !options.watch {if targets.is_empty(){return Err(ApiError::new(409,"PANEL_INJECTION","No compatible Codex main window could be injected"));}break;}
                     },
                     Err(error)=>{
+                        ultrafast_check = None;
                         if !options.watch{return Err(error);}
                         if last_error!=error.message{emit("waitingForCodex",json!({"message":error.message}));last_error=error.message;}
                         if options.attach_existing&&!options.pipe {
@@ -2095,7 +2119,7 @@ mod tests {
             app_root: directory.path().into(), data_dir: directory.path().into(),
             runtime_file: None, preferences_file: None, profile: directory.path().into(),
             panel_port: 47823, token: None, secret: None, version: "fixture".into(),
-            capability: "fixture-capability".into(), codex_executable: None,
+            capability: "fixture-capability".into(), codex_executable: None, ultrafast_supported: true,
         };
         let policies = crate::automation::PolicyManager::new(
             directory.path(), &directory.path().join("unused-runtime"), None,

@@ -330,6 +330,34 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
   expect(document.getElementById("embeddedStatus")?.textContent).toBe("可以打开");
 
+  const runtimeRestartNotice = () => screen.queryByText(/当前 Codex 进程尚未加载 Panel 的 Fast \/ Ultrafast 支持/);
+  await publish({ ultrafastRestartRequired: true });
+  expect(runtimeRestartNotice()).toBeTruthy();
+  expect(screen.getByText(/Codex 自动检查更新 设置已保存/)).toBeTruthy();
+  current.codexRestartReminder = null;
+  await publish({ phase: "waiting", ultrafastRestartRequired: false });
+  expect(screen.getByText(/Codex 自动检查更新 设置已保存/)).toBeTruthy();
+  await publish({ phase: "running", ultrafastRestartRequired: true });
+  expect(runtimeRestartNotice()).toBeTruthy();
+  expect(screen.queryByText(/设置已保存/)).toBeNull();
+  expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
+  expect(button("panelAction").disabled).toBe(false);
+  await click(screen.getByRole("button", { name: "稍后" }));
+  await publish({ ultrafastRestartRequired: true });
+  expect(runtimeRestartNotice()).toBeNull();
+  await publish({ ultrafastRestartRequired: false });
+  await publish({ ultrafastRestartRequired: true });
+  expect(runtimeRestartNotice()).toBeTruthy();
+  await click(screen.getByRole("button", { name: "立即重启 Codex" }));
+  await advance(300);
+  expect(invoke).toHaveBeenCalledWith("restart_codex");
+  await publish({ ultrafastRestartRequired: false });
+  expect(runtimeRestartNotice()).toBeNull();
+  await publish({ ultrafastRestartRequired: true });
+  await publish({ phase: "waiting", ultrafastRestartRequired: false });
+  expect(runtimeRestartNotice()).toBeNull();
+  await publish({ phase: "running" });
+
   await click(button("openCodex"));
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("open_codex");
@@ -469,6 +497,18 @@ it("keeps launcher feedback, live status and global preferences working through 
   await click(ultrafast); // Already enabled: enable without a prompt.
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(ultrafast.getAttribute("aria-checked")).toBe("true");
+
+  const storeUnavailable = "Windows Store 版 Codex 使用应用包内置的会话核心，暂不支持 Panel 提供的 Fast / Ultrafast 选项。";
+  await publish({ appPath: "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe", ultrafastUnavailableReason: storeUnavailable });
+  const storeToggle = screen.getByRole("switch", { name: "显示 Fast / Ultrafast 选项" }) as HTMLButtonElement;
+  expect(storeToggle.disabled).toBe(true);
+  expect(storeToggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(storeUnavailable)).toBeTruthy();
+  expect(screen.queryByText(/Ultrafast 设置已保存/)).toBeNull();
+  const commandCount = invoke.mock.calls.length;
+  await click(storeToggle);
+  expect(invoke.mock.calls).toHaveLength(commandCount);
+  await publish({ appPath: "/disposable/Codex.app", ultrafastUnavailableReason: null });
   await click(ultrafast);
   await click(screen.getByRole("button", { name: "仅关闭，保留配置" }));
   expect(discovery).toBe(true);

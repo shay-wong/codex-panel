@@ -14,6 +14,8 @@ export type LauncherSnapshot = {
   message: string;
   childPid: number | null;
   embeddedVisible: boolean;
+  ultrafastRestartRequired?: boolean;
+  ultrafastUnavailableReason?: string | null;
   threadTabsPhase: string;
   threadTabsMessage: string;
   nativeAdaptersPhase: string;
@@ -84,6 +86,7 @@ export function App() {
   const [ultrafastChoice, setUltrafastChoice] = useState<boolean | null>(null);
   const [restartReminder, setRestartReminder] = useState("");
   const [restartReminderDismissed, setRestartReminderDismissed] = useState(false);
+  const [ultrafastRestartDismissed, setUltrafastRestartDismissed] = useState(false);
   const [modelContextOpen, setModelContextOpen] = useState(false);
   const [usageSettingsOpen, setUsageSettingsOpen] = useState(false);
   const [workflowUrl, setWorkflowUrl] = useState("");
@@ -105,6 +108,15 @@ export function App() {
   }, [preferences?.usageAnimationMinSpeed, preferences?.usageAnimationMaxSpeed, preferences?.usageAnimationMode]);
   const hasProcess = snapshot.childPid !== null && snapshot.childPid !== undefined;
   const ready = snapshot.phase === "running";
+  const ultrafastUnavailableReason = snapshot.ultrafastUnavailableReason;
+  const ultrafastNeedsRestart = ready && snapshot.ultrafastRestartRequired && !ultrafastUnavailableReason;
+  const showSavedRestartReminder = restartReminder && !restartReminderDismissed
+    && (restartReminder !== "Ultrafast" || !ultrafastUnavailableReason);
+  const showUltrafastRestartNotice = ultrafastNeedsRestart && !ultrafastRestartDismissed;
+  const restartNotice = [
+    showSavedRestartReminder && `${restartReminder} 设置已保存。`,
+    showUltrafastRestartNotice && "当前 Codex 进程尚未加载 Panel 的 Fast / Ultrafast 支持。",
+  ].filter(Boolean).join(" ");
   const pendingAdapterStartup = ready && snapshot.nativeAdaptersPhase === "pendingStartup";
   const showThreadTabsRetry = snapshot.threadTabsPhase !== "ready" && snapshot.nativeAdaptersPhase !== "applying";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
@@ -141,6 +153,10 @@ export function App() {
     if (needsRestart) { setView("overview"); setWorkflowUrl(""); }
   }, [needsRestart]);
 
+  useEffect(() => {
+    if (!ultrafastNeedsRestart) setUltrafastRestartDismissed(false);
+  }, [ultrafastNeedsRestart]);
+
   function acceptState(next: LauncherState) {
     setState(next);
     setSnapshot(next.snapshot);
@@ -175,6 +191,7 @@ export function App() {
     window.__TAURI__.event.listen("launcher-window-opened", () => {
       if (cancelled) return;
       setRestartReminderDismissed(false);
+      setUltrafastRestartDismissed(false);
       window.__TAURI__.core.invoke<LauncherState>("launcher_ui_state").then(next => {
         if (!cancelled) acceptState(next);
       }).catch(cause => { if (!cancelled) setError(String(cause)); });
@@ -385,13 +402,16 @@ export function App() {
         <Callout.Text id="errorText" className="launcher-error">{error}</Callout.Text>
         <IconButton id="dismissError" variant="ghost" color="red" size="1" aria-label="关闭提示" onClick={() => setError("")}><LinearIcon name="close" /></IconButton>
       </Callout.Root>}
-      {restartReminder && !restartReminderDismissed && <Callout.Root size="1" role="status" mb="4">
+      {restartNotice && <Callout.Root size="1" role="status" mb="4">
         <Callout.Icon><LinearIcon name="alert" /></Callout.Icon>
         <Box>
-          <Callout.Text>{restartReminder} 设置已保存。请重启 Codex，使配置生效；重启会中断正在运行的任务。</Callout.Text>
+          <Callout.Text>{restartNotice} 请重启 Codex。重启会中断正在运行的任务。</Callout.Text>
           <Flex align="center" wrap="wrap" mt="3" style={{ gap: 8 }}>
             <Button size="2" variant="soft" {...actionProps("restart_codex", savingPreference)}>立即重启 Codex</Button>
-            <Button size="2" variant="outline" onClick={() => setRestartReminderDismissed(true)}>稍后</Button>
+            <Button size="2" variant="outline" onClick={() => {
+              if (showSavedRestartReminder) setRestartReminderDismissed(true);
+              if (showUltrafastRestartNotice) setUltrafastRestartDismissed(true);
+            }}>稍后</Button>
           </Flex>
         </Box>
       </Callout.Root>}
@@ -577,12 +597,12 @@ export function App() {
                   <section className="preference-section" aria-labelledby="compatibilityTitle">
                     <Heading as="h3" size="2" id="compatibilityTitle" mb="2">模型能力与兼容</Heading>
                     <div className="preference-rows">
-                      <Setting id="customProviderUltrafast" title="显示 Fast / Ultrafast 选项" detail={<>
+                      <Setting id="customProviderUltrafast" title="显示 Fast / Ultrafast 选项" detail={ultrafastUnavailableReason ?? <>
                         <span style={{ display: "block" }}>适用于本地 OpenAI 和自定义 API 的 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra / Sol。</span>
                         <span style={{ display: "block" }}>需启用 <code>features.api_key_model_discovery = true</code>。</span>
                         <span style={{ display: "block" }}>保存后重启 Codex，使用时保持 Panel 运行。</span>
                         <span style={{ display: "block" }}>实际支持、速度和计费以服务端为准。</span>
-                      </>} checked={preferences?.customProviderUltrafast ?? false} disabled={!state || savingPreference} onChange={enabled => void changeUltrafast(enabled)} />
+                      </>} checked={preferences?.customProviderUltrafast ?? false} disabled={!state || Boolean(ultrafastUnavailableReason) || savingPreference} onChange={enabled => void changeUltrafast(enabled)} />
                       <Separator size="4" />
                       <Setting id="customProviderQuotaFix" title="移除账号额度不足时 API 发送限制" detail="仅限自定义 API；首次安装适配时重载一次，之后开关即时生效" checked={preferences?.customProviderQuotaFix ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("customProviderQuotaFix", enabled)} />
                       <Separator size="4" />

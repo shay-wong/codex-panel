@@ -193,13 +193,7 @@ pub async fn heartbeat(
     environment: &Environment,
     startup: Option<&str>,
 ) -> Result<(), ApiError> {
-    let preferences = match &environment.preferences_file {
-        Some(path) => match tokio::fs::read(path).await {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-            Err(_) => Value::Null,
-        },
-        None => Value::Null,
-    };
+    let preferences = environment.renderer_preferences().await;
     let mut message = json!({"type":"__codexPanelHostHeartbeatV1","capability":environment.capability,
         "at":chrono::Utc::now().timestamp_millis(),"startupToken":startup,
         "hideUsageBanner":preferences["hideUsageBanner"]==true,"showThreadUsage":preferences["showThreadUsage"]!=false,
@@ -462,6 +456,9 @@ pub async fn handle(
         "load-frame" => load_frame(cdp, client, environment, &request).await,
         "read-thread-usage" => read_usage(cdp, text(&request, "threadId")?).await,
         "prepare-ultrafast-catalog" => {
+            if !environment.ultrafast_supported {
+                return Ok(json!({"catalogPath":null}));
+            }
             let preferences = match &environment.preferences_file {
                 Some(path) => serde_json::from_slice::<Value>(&tokio::fs::read(path).await?)?,
                 None => Value::Null,

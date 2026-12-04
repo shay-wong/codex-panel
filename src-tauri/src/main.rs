@@ -149,6 +149,8 @@ struct LauncherSnapshot {
     open_signal_pid: Option<u32>,
     open_request_pending: bool,
     embedded_visible: bool,
+    ultrafast_restart_required: bool,
+    ultrafast_unavailable_reason: Option<&'static str>,
     thread_tabs_phase: String,
     thread_tabs_message: String,
     native_adapters_phase: String,
@@ -180,6 +182,8 @@ struct RendererStatus {
     #[serde(default)]
     applying_native_adapters: bool,
     page_visible: bool,
+    #[serde(default)]
+    ultrafast_restart_required: Option<bool>,
     #[serde(default)]
     codex_update_native_ready: bool,
     #[serde(default)]
@@ -627,6 +631,8 @@ impl LauncherState {
                 open_signal_pid: None,
                 open_request_pending: false,
                 embedded_visible: false,
+                ultrafast_restart_required: false,
+                ultrafast_unavailable_reason: ultrafast_unavailable_reason(cfg!(target_os = "windows"), None),
                 thread_tabs_phase: "waiting".into(),
                 thread_tabs_message: String::new(),
                 native_adapters_phase: "waiting".into(),
@@ -1674,6 +1680,42 @@ fn find_codex_app(_home_directory: &Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+fn ultrafast_unavailable_reason(windows: bool, app_path: Option<&str>) -> Option<&'static str> {
+    if !windows {
+        return None;
+    }
+    match app_path {
+        Some(path) if path.split(['\\', '/']).any(|part| part.eq_ignore_ascii_case("WindowsApps")) => {
+            Some("Windows Store 版 Codex 使用应用包内置的会话核心，暂不支持 Panel 提供的 Fast / Ultrafast 选项。")
+        }
+        None => Some("检测到 Codex 安装后可确认此功能是否可用。"),
+        _ => None,
+    }
+}
+
+impl LauncherSnapshot {
+    fn set_codex_app_path(&mut self, path: &Path) {
+        self.app_path = Some(path.display().to_string());
+        self.ultrafast_unavailable_reason = ultrafast_unavailable_reason(
+            cfg!(target_os = "windows"),
+            self.app_path.as_deref(),
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_codex_app_for_preferences(app: &AppHandle, state: &LauncherState) {
+    if state.snapshot.lock().unwrap().app_path.is_some() {
+        return;
+    }
+    if let Some(path) = app.path().home_dir().ok().and_then(|home| find_codex_app(&home)) {
+        let mut snapshot = state.snapshot.lock().unwrap();
+        if snapshot.app_path.is_none() {
+            snapshot.set_codex_app_path(&path);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn codex_process(app_path: &Path, codex_profile: &Path, include_managed: bool) -> Result<Option<u32>, String> {
     let output = StdCommand::new("powershell.exe")
@@ -1920,6 +1962,7 @@ fn signal_pending_panel_open(app: &AppHandle, state: &Arc<LauncherState>) -> Res
 }
 
 fn reset_native_adapters_status(snapshot: &mut LauncherSnapshot) {
+    snapshot.ultrafast_restart_required = false;
     snapshot.native_adapters_phase = "waiting".into();
     snapshot.native_adapters_message.clear();
     snapshot.native_adapters_features.clear();
@@ -1944,6 +1987,11 @@ fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: Rend
     // 同一受管 CDP 连接应用适配时会短暂重载；连接失效后不再带此标记。
     if !status.ready && status.applying_native_adapters {
         return;
+    }
+    if !status.ready {
+        snapshot.ultrafast_restart_required = false;
+    } else if let Some(restart_required) = status.ultrafast_restart_required {
+        snapshot.ultrafast_restart_required = restart_required;
     }
     // 连接事件不携带更新字段；只有完整查询或真实断连才能替换更新状态。
     if include_updates || !status.ready {
@@ -2047,6 +2095,7 @@ fn monitor_renderer_readiness(
             } else if status.ready {
                 snapshot.phase != "running"
                     || snapshot.open_signal_pid != Some(pid)
+                    || status.ultrafast_restart_required.is_some_and(|required| required != snapshot.ultrafast_restart_required)
                     || (status.thread_tabs_ready && snapshot.thread_tabs_phase != "ready")
                     || snapshot.embedded_visible != status.page_visible
                     || snapshot.codex_update_ready != status.codex_update_ready
@@ -2059,6 +2108,7 @@ fn monitor_renderer_readiness(
             } else {
                 snapshot.phase == "running"
                     || snapshot.open_signal_pid == Some(pid)
+                    || snapshot.ultrafast_restart_required
                     || snapshot.embedded_visible
             }
         };
@@ -2161,6 +2211,7 @@ fn send_injector_control_request(
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             applying_native_adapters: result.and_then(|value| value.get("applyingNativeAdapters")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+            ultrafast_restart_required: result.and_then(|value| value.get("ultrafastRestartRequired")).and_then(serde_json::Value::as_bool),
             codex_update_native_ready: result.and_then(|value| value.get("codexUpdateNativeReady")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             codex_update_native_downloading: result.and_then(|value| value.get("codexUpdateNativeDownloading")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             codex_update_staged_build: result
@@ -2566,7 +2617,7 @@ fn start_launcher_locked(
         return Ok(update_snapshot(app, state, |snapshot| {
             snapshot.phase = "stopped".into();
             snapshot.message = "已取消重新启动 Codex，任务面板未注入。".into();
-            snapshot.app_path = Some(codex_app.display().to_string());
+            snapshot.set_codex_app_path(&codex_app);
             snapshot.open_signal_pid = None;
             snapshot.open_request_pending = false;
         }));
@@ -2576,7 +2627,7 @@ fn start_launcher_locked(
     update_snapshot(app, state, |snapshot| {
         snapshot.phase = "starting".into();
         snapshot.message = "正在启动任务面板服务…".into();
-        snapshot.app_path = Some(codex_app.display().to_string());
+        snapshot.set_codex_app_path(&codex_app);
         snapshot.open_signal_pid = None;
         snapshot.embedded_visible = false;
         snapshot.codex_update_ready = false;
@@ -3091,6 +3142,8 @@ fn mark_codex_restart_required(app: &AppHandle, state: &LauncherState, label: &s
 }
 
 fn current_ui_state(app: &AppHandle, state: &LauncherState) -> Result<LauncherUiState, String> {
+    #[cfg(target_os = "windows")]
+    detect_codex_app_for_preferences(app, state);
     let codex_restart_reminder = {
         let _guard = state.restart_reminder_guard.lock().unwrap();
         restart_reminder::pending(&state.data_directory, || current_codex_process(app, state))?
@@ -3608,6 +3661,13 @@ async fn set_launcher_preference(
 ) -> Result<LauncherPreferences, String> {
     if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "defaultProjectlessChat" | "petSounds") {
         return Err("未知的偏好设置".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    if key == "customProviderUltrafast" {
+        detect_codex_app_for_preferences(&app, &state);
+        if let Some(reason) = state.snapshot.lock().unwrap().ultrafast_unavailable_reason {
+            return Err(reason.into());
+        }
     }
     if update_model_discovery == Some(true) {
         if key != "customProviderUltrafast" {
@@ -4960,6 +5020,16 @@ mod tests {
     }
 
     #[test]
+    fn ultrafast_availability_uses_the_windows_installation_path() {
+        let store_path = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1123.13983.0_x64\app\ChatGPT.exe";
+        let direct_path = r"C:\Apps\Codex\ChatGPT.exe";
+        assert!(super::ultrafast_unavailable_reason(true, Some(store_path)).unwrap().contains("Windows Store"));
+        assert!(super::ultrafast_unavailable_reason(true, None).is_some());
+        assert!(super::ultrafast_unavailable_reason(true, Some(direct_path)).is_none());
+        assert!(super::ultrafast_unavailable_reason(false, None).is_none());
+    }
+
+    #[test]
     fn renderer_readiness_downgrades_without_losing_a_pending_open() {
         let mut snapshot = LauncherSnapshot {
             phase: "waiting".into(),
@@ -4982,6 +5052,8 @@ mod tests {
             open_signal_pid: None,
             open_request_pending: true,
             embedded_visible: false,
+            ultrafast_restart_required: false,
+            ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),
             thread_tabs_message: String::new(),
             native_adapters_phase: "waiting".into(),
@@ -5005,7 +5077,7 @@ mod tests {
         assert_eq!(snapshot.open_signal_pid, Some(42));
         assert!(!snapshot.embedded_visible);
         let heartbeat = serde_json::from_str::<super::LauncherEvent>(
-            r#"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true}}"#,
+            r#"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true,"ultrafastRestartRequired":true}}"#,
         ).unwrap();
         let super::LauncherEvent::ManagedStatus { status } = heartbeat else {
             panic!("expected connection status");
@@ -5018,6 +5090,11 @@ mod tests {
             assert_eq!(snapshot.thread_tabs_phase, "ready");
             assert_eq!(snapshot.thread_tabs_message, "标签页和分栏菜单已加载");
         }
+        assert_eq!(snapshot.phase, "running");
+        assert_eq!(serde_json::to_value(&snapshot).unwrap()["ultrafastRestartRequired"], true);
+        let injected = RendererStatus { ready: true, page_visible: true, ..RendererStatus::default() };
+        apply_renderer_status(&mut snapshot, 42, injected, false);
+        assert!(snapshot.ultrafast_restart_required);
         let connection_message = snapshot.message.clone();
         let progress = serde_json::from_str::<super::LauncherEvent>(
             r#"{"launcherEvent":"nativeAdaptersStatus","phase":"adapting","message":"正在适配 Codex 模块 42 · 2/10","features":[{"feature":"quota","phase":"loading","message":"模块 42 · 2/10"},{"feature":"tabs","phase":"loading","message":"模块 75 · 3/10"}],"progress":12.5}"#,
@@ -5044,8 +5121,10 @@ mod tests {
         assert_eq!(snapshot.native_adapters_phase, "applying");
         assert_eq!(snapshot.native_adapters_features.len(), 2);
         assert_eq!(snapshot.codex_update_versions.len(), 1);
+        assert!(snapshot.ultrafast_restart_required);
         apply_renderer_status(&mut snapshot, 42, RendererStatus::default(), false);
         assert!(snapshot.codex_update_versions.is_empty());
+        assert!(!snapshot.ultrafast_restart_required);
         assert_eq!(snapshot.phase, "waiting");
         assert_eq!(snapshot.open_signal_pid, None);
         assert!(snapshot.open_request_pending);
@@ -5071,6 +5150,7 @@ mod tests {
                 thread_tabs_ready: true,
                 applying_native_adapters: false,
                 page_visible: true,
+                ultrafast_restart_required: Some(false),
                 codex_update_native_ready: false,
                 codex_update_native_downloading: false,
                 codex_update_staged_build: None,
@@ -5110,6 +5190,8 @@ mod tests {
             open_signal_pid: Some(42),
             open_request_pending: false,
             embedded_visible: true,
+            ultrafast_restart_required: true,
+            ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),
             thread_tabs_message: String::new(),
             native_adapters_phase: "waiting".into(),
@@ -5123,6 +5205,7 @@ mod tests {
         assert_eq!(snapshot.phase, "waiting");
         assert_eq!(snapshot.open_signal_pid, Some(42));
         assert!(!snapshot.embedded_visible);
+        assert!(!snapshot.ultrafast_restart_required);
     }
 
     #[cfg(unix)]

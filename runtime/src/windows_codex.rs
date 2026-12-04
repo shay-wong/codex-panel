@@ -11,6 +11,13 @@ use tokio::{
 
 const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
+#[cfg(windows)]
+pub(crate) fn is_store_install(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split(['\\', '/'])
+        .any(|part| part.eq_ignore_ascii_case("WindowsApps"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowsProcess {
     pub pid: u32,
