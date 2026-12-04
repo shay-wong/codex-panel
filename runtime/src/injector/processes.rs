@@ -435,39 +435,60 @@ pub async fn launch_tcp(
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(windows)]
+        let disable_auto_update =
+            super::config::codex_auto_update_disabled(environment.preferences_file.as_deref())
+                .await?;
+        #[cfg(windows)]
+        let mut alias = None;
+        #[cfg(windows)]
         if executable
             .to_string_lossy()
             .to_ascii_lowercase()
             .contains("\\windowsapps\\")
         {
-            let pid = crate::windows_codex::activate_windows_codex(
-                executable,
-                &environment.profile,
-                options.port,
-            )
-            .await?;
-            return Ok(ManagedProcess::Activated {
-                pid,
-                executable: executable.into(),
-                profile: environment.profile.clone(),
-            });
+            if disable_auto_update {
+                alias = crate::windows_codex::codex_execution_alias(executable).await?;
+            }
+            if alias.is_none() {
+                if disable_auto_update {
+                    eprintln!("Codex 应用包未声明启动别名，本次启动无法停用内置更新器。");
+                }
+                let pid = crate::windows_codex::activate_windows_codex(
+                    executable,
+                    &environment.profile,
+                    options.port,
+                )
+                .await?;
+                return Ok(ManagedProcess::Activated {
+                    pid,
+                    executable: executable.into(),
+                    profile: environment.profile.clone(),
+                });
+            }
         }
-        Ok(ManagedProcess::Child(
-            command(executable)
-                .envs(native_cli_environment(environment).await?)
-                .arg(format!("--user-data-dir={}", environment.profile.display()))
-                .arg("--remote-debugging-address=127.0.0.1")
-                .arg(format!("--remote-debugging-port={}", options.port))
-                .arg(format!(
-                    "--remote-allow-origins=http://127.0.0.1:{}",
-                    options.port
-                ))
-                .arg("--disable-features=LocalNetworkAccessForSubframeNavigations")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        ))
+        #[cfg(not(windows))]
+        let alias: Option<PathBuf> = None;
+        let mut child = command(alias.as_deref().unwrap_or(executable));
+        if alias.is_none() {
+            child.envs(native_cli_environment(environment).await?);
+        }
+        #[cfg(windows)]
+        if disable_auto_update {
+            child.env("CODEX_SPARKLE_ENABLED", "false");
+        }
+        child
+            .arg(format!("--user-data-dir={}", environment.profile.display()))
+            .arg("--remote-debugging-address=127.0.0.1")
+            .arg(format!("--remote-debugging-port={}", options.port))
+            .arg(format!(
+                "--remote-allow-origins=http://127.0.0.1:{}",
+                options.port
+            ))
+            .arg("--disable-features=LocalNetworkAccessForSubframeNavigations")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Ok(ManagedProcess::Child(child.spawn()?))
     }
 }
 

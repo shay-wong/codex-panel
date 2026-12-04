@@ -303,7 +303,7 @@ struct LauncherPreferences {
     custom_provider_ultrafast: bool,
     #[serde(default)]
     show_custom_provider_dot: bool,
-    #[serde(default)]
+    #[serde(default = "default_disable_codex_auto_update")]
     disable_codex_auto_update: bool,
     #[serde(default)]
     disable_codex_auto_update_check: bool,
@@ -354,7 +354,7 @@ impl Default for LauncherPreferences {
             custom_provider_quota_fix: false,
             custom_provider_ultrafast: false,
             show_custom_provider_dot: false,
-            disable_codex_auto_update: false,
+            disable_codex_auto_update: default_disable_codex_auto_update(),
             disable_codex_auto_update_check: false,
             #[cfg(target_os = "macos")]
             codex_automatic_installation_before_block: None,
@@ -372,6 +372,10 @@ impl Default for LauncherPreferences {
 
 fn enabled_by_default() -> bool {
     true
+}
+
+fn default_disable_codex_auto_update() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 fn default_usage_animation_min_speed() -> f64 {
@@ -4839,7 +4843,10 @@ mod tests {
         let mut preferences = super::LauncherPreferences::default();
         assert!(preferences.window_size.is_none());
         assert!(preferences.auto_download_updates);
-        assert!(!preferences.disable_codex_auto_update);
+        assert_eq!(
+            preferences.disable_codex_auto_update,
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert!(!preferences.shared_session_backend);
         assert!(!preferences.default_projectless_chat);
         assert!(matches!(preferences.native_settings_mode, super::NativeSettingsMode::System));
@@ -4848,7 +4855,7 @@ mod tests {
         preferences.window_size = Some(super::LauncherWindowSize { width: logical.width, height: logical.height });
         preferences.auto_open_panel = false;
         preferences.auto_download_updates = false;
-        preferences.disable_codex_auto_update = true;
+        preferences.disable_codex_auto_update = false;
         preferences.shared_session_backend = true;
         preferences.default_projectless_chat = true;
         preferences.native_settings_mode = super::NativeSettingsMode::Dialog;
@@ -4860,7 +4867,7 @@ mod tests {
         assert_eq!((size.width, size.height), (960.0, 720.0));
         assert!(!restored.auto_open_panel);
         assert!(!restored.auto_download_updates);
-        assert!(restored.disable_codex_auto_update);
+        assert!(!restored.disable_codex_auto_update);
         assert!(restored.shared_session_backend);
         assert!(restored.default_projectless_chat);
         assert!(matches!(restored.native_settings_mode, super::NativeSettingsMode::Dialog));

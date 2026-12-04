@@ -225,6 +225,25 @@ pub(super) async fn codex_auto_update_check_disabled(preferences_file: Option<&P
         .is_some_and(|preferences| preferences["disableCodexAutoUpdateCheck"] == true)
 }
 
+#[cfg(windows)]
+pub(super) async fn codex_auto_update_disabled(
+    preferences_file: Option<&Path>,
+) -> Result<bool, ApiError> {
+    let Some(path) = preferences_file else {
+        return Ok(false);
+    };
+    match tokio::fs::read(path).await {
+        Ok(bytes) => {
+            let preferences: serde_json::Value = serde_json::from_slice(&bytes)?;
+            Ok(preferences["disableCodexAutoUpdate"]
+                .as_bool()
+                .unwrap_or(true))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn identifier(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.len() <= max

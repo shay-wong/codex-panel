@@ -107,6 +107,7 @@ export function App() {
   const ready = snapshot.phase === "running";
   const pendingAdapterStartup = ready && snapshot.nativeAdaptersPhase === "pendingStartup";
   const showThreadTabsRetry = snapshot.threadTabsPhase !== "ready" && snapshot.nativeAdaptersPhase !== "applying";
+  const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
   // 优先选有源码适配记录的版本，同时允许手动选择其他可下载构建。
   const targetCodexBuild = codexUpdateVersions.find(({ build }) => build === selectedCodexBuild)?.build
@@ -447,12 +448,12 @@ export function App() {
                   </div>
                   {showThreadTabsRetry && <Flex className="card-actions">{cardAction("retryThreadTabs", "retry_thread_tabs", "重试加载", <span className="action-icon" aria-hidden="true">↻</span>, !ready || snapshot.threadTabsPhase === "loading")}</Flex>}
                 </div>
-                {snapshot.appPath?.endsWith(".app") && <div className="maintenance-card codex-update-card" id="codexUpdateComponent">
+                {(isWindowsCodex || snapshot.appPath?.endsWith(".app")) && <div className="maintenance-card codex-update-card" id="codexUpdateComponent">
                   <Flex align="center" justify="between" gap="4">
                     <div className="status-row-copy">
                       <Text size="2" weight="medium">Codex 更新</Text>
-                      <Text as="p" size="1" color="gray" mt="1">{!ready ? "连接 Codex 后读取更新状态" : snapshot.codexUpdateMessage || "正在读取更新状态…"}</Text>
-                      {canChooseCodexBuild && <Flex align="center" wrap="wrap" gap="2" mt="2">
+                      {!isWindowsCodex && <Text as="p" size="1" color="gray" mt="1">{!ready ? "连接 Codex 后读取更新状态" : snapshot.codexUpdateMessage || "正在读取更新状态…"}</Text>}
+                      {!isWindowsCodex && canChooseCodexBuild && <Flex align="center" wrap="wrap" gap="2" mt="2">
                         <Text as="label" htmlFor="codexUpdateVersion" size="1" color="gray">目标版本</Text>
                         <Select.Root value={targetCodexBuild} onValueChange={setSelectedCodexBuild} disabled={busy} size="2">
                           <Select.Trigger id="codexUpdateVersion" />
@@ -464,7 +465,7 @@ export function App() {
                         </Select.Root>
                       </Flex>}
                     </div>
-                    <Flex className="card-actions" gap="2">
+                    {!isWindowsCodex && <Flex className="card-actions" gap="2">
                       {ready && codexDownloadInProgress ? <>
                         {snapshot.codexUpdatePhase === "downloading" && <Tooltip content="暂停下载"><IconButton id="pauseCodexUpdate" aria-label="暂停下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "pause" })}><LinearIcon name="pause" /></IconButton></Tooltip>}
                         {snapshot.codexUpdatePhase === "paused" && <Tooltip content="继续下载"><IconButton id="resumeCodexUpdate" aria-label="继续下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "resume" })}><LinearIcon name="play" /></IconButton></Tooltip>}
@@ -476,17 +477,19 @@ export function App() {
                           {showCodexDownloadAction &&
                             <Tooltip content={snapshot.codexUpdateDownloading ? "正在下载并验证官方更新包" : "直接下载更新，完成后可安装并重启"}><IconButton id="downloadCodexUpdate" aria-label={snapshot.codexUpdateDownloading ? "正在下载更新…" : "下载更新"} size="2" variant="soft" {...actionProps("download_codex_update", snapshot.codexUpdateDownloading || snapshot.codexUpdateChecking, targetCodexBuild ? { targetBuild: targetCodexBuild } : undefined)} loading={busyAction === "download_codex_update" || snapshot.codexUpdateDownloading}><LinearIcon name="download" /></IconButton></Tooltip>}
                         </>}
-                    </Flex>
+                    </Flex>}
                   </Flex>
                   <div className="preference-rows">
-                    <Setting id="disableCodexAutoUpdate" title="禁止 Codex 自动更新" detail={<>
+                    <Setting id="disableCodexAutoUpdate" title="禁止 Codex 自动更新" detail={isWindowsCodex ? (
+                      <span>开启后，通过 Panel 重启 Codex 即可停用内置更新器。Microsoft Store 的自动更新由商店设置控制。</span>
+                    ) : <>
                       <span style={{ display: "block" }}>保存时关闭 Codex 自动安装。通过 Panel 重启后停用内置更新器，仍可在 Panel 手动更新。</span>
                       <span style={{ display: "block" }}>关闭开关可恢复原来的自动安装偏好。已下载的更新仍可能在本次退出时安装。</span>
-                    </>} checked={preferences?.disableCodexAutoUpdate ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdate", enabled)} />
-                    <Setting id="disableCodexAutoUpdateCheck" title="禁止 Codex 自动检查更新" detail={<>
+                    </>} checked={preferences?.disableCodexAutoUpdate ?? true} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdate", enabled)} />
+                    {!isWindowsCodex && <Setting id="disableCodexAutoUpdateCheck" title="禁止 Codex 自动检查更新" detail={<>
                       <span style={{ display: "block" }}>开启后暂停自动查询。通过 Panel 重启 Codex 后停用内置更新器，仍可在这里手动检查。</span>
                       <span style={{ display: "block" }}>关闭开关可恢复原来的自动检查偏好。</span>
-                    </>} checked={preferences?.disableCodexAutoUpdateCheck ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdateCheck", enabled)} />
+                    </>} checked={preferences?.disableCodexAutoUpdateCheck ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("disableCodexAutoUpdateCheck", enabled)} />}
                   </div>
                 </div>}
               </div>

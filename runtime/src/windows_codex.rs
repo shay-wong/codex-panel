@@ -137,13 +137,47 @@ pub async fn windows_codex_processes(app: &Path) -> Result<Vec<WindowsProcess>, 
     processes(&output, app)
 }
 
+pub async fn codex_execution_alias(app: &Path) -> Result<Option<PathBuf>, ApiError> {
+    let script = format!("{FIND_PACKAGED_APPLICATION}{FIND_CODEX_EXECUTION_ALIAS}");
+    let package_family = run(
+        &script,
+        &[(
+            "CODEX_PANEL_CODEX_APP_PATH",
+            app.to_string_lossy().into_owned(),
+        )],
+    )
+    .await?;
+    if package_family.is_empty() {
+        return Ok(None);
+    }
+    if !package_family.contains('_')
+        || !package_family
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(failed("Invalid Windows Codex package family name"));
+    }
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| failed("Missing Windows local app data directory"))?;
+    Ok(Some(
+        local_app_data
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join(package_family)
+            .join("chatgpt-desktop.exe"),
+    ))
+}
+
 pub async fn activate_windows_codex(
     app: &Path,
     profile: &Path,
     port: u16,
 ) -> Result<u32, ApiError> {
+    let script = format!("{FIND_PACKAGED_APPLICATION}{ACTIVATE_PACKAGED_APP}");
     let output = run(
-        ACTIVATE_PACKAGED_APP,
+        &script,
         &[
             (
                 "CODEX_PANEL_CODEX_APP_PATH",
@@ -325,8 +359,30 @@ $processes = @(Get-CimInstance Win32_Process -Filter "Name = '$name'" |
   Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine)
 [Console]::Out.Write(($processes | ConvertTo-Json -Compress))
 "###;
-const ACTIVATE_PACKAGED_APP: &str = r###"
+const FIND_PACKAGED_APPLICATION: &str = r###"
 $ErrorActionPreference = 'Stop'
+$app = $env:CODEX_PANEL_CODEX_APP_PATH
+$package = Get-AppxPackage | Where-Object {
+  $app.StartsWith(($_.InstallLocation + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)
+} | Select-Object -First 1
+if ($null -eq $package) { throw "Unable to find the Codex package for $app" }
+
+$relativeExecutable = $app.Substring($package.InstallLocation.Length).TrimStart('\', '/').Replace('\', '/')
+$manifest = $package | Get-AppxPackageManifest
+$application = @($manifest.Package.Applications.Application) | Where-Object {
+  ([string]$_.Executable).Replace('\', '/') -eq $relativeExecutable
+} | Select-Object -First 1
+if ($null -eq $application) { throw "Unable to find the Codex application manifest entry" }
+"###;
+const FIND_CODEX_EXECUTION_ALIAS: &str = r###"
+$alias = $application.Extensions.Extension | Where-Object {
+  $_.Category -eq 'windows.appExecutionAlias' -and
+  (!$_.Executable -or $_.Executable.Replace('\', '/') -eq $relativeExecutable) -and
+  $_.AppExecutionAlias.ExecutionAlias.Alias -contains 'chatgpt-desktop.exe'
+} | Select-Object -First 1
+if ($null -ne $alias) { [Console]::Out.Write($package.PackageFamilyName) }
+"###;
+const ACTIVATE_PACKAGED_APP: &str = r###"
 $source = @'
 using System;
 using System.Runtime.InteropServices;
@@ -369,21 +425,8 @@ public static class PackagedAppActivator
 '@
 Add-Type -TypeDefinition $source
 
-$app = $env:CODEX_PANEL_CODEX_APP_PATH
 $profile = $env:CODEX_PANEL_CODEX_PROFILE
 $port = $env:CODEX_PANEL_CODEX_PORT
-$package = Get-AppxPackage | Where-Object {
-  $app.StartsWith(($_.InstallLocation + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase)
-} | Select-Object -First 1
-if ($null -eq $package) { throw "Unable to find the Codex package for $app" }
-
-$relativeExecutable = $app.Substring($package.InstallLocation.Length).TrimStart('\', '/').Replace('\', '/')
-$manifest = $package | Get-AppxPackageManifest
-$application = @($manifest.Package.Applications.Application) | Where-Object {
-  ([string]$_.Executable).Replace('\', '/') -eq $relativeExecutable
-} | Select-Object -First 1
-if ($null -eq $application) { throw "Unable to find the Codex application manifest entry" }
-
 $appUserModelId = $package.PackageFamilyName + '!' + $application.Id
 $escapedProfile = $profile.Replace('"', '\"')
 $arguments = '--user-data-dir="' + $escapedProfile + '"' +

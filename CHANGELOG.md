@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- Windows 的「Codex 更新」新增「禁止 Codex 自动更新」，通过 Panel 重启 Codex 后可停用内置更新器。macOS 和 Windows 在没有已保存的选择时默认开启。商店更新由 Microsoft Store 管理。
+
 ## 0.7.7-fork
 
 - 修复新版 Codex 使用原生会话服务时 Fast / Ultrafast 只显示可选、实际请求未生效的问题。启动的 CLI 请求通道按会话加入速度目录，不改写用户的模型目录设置；升级后需重启 Codex。

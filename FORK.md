@@ -710,11 +710,13 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ### 禁止 Codex 自动更新（长期保留）
 
-- macOS「运行概览 → 功能与维护 → Codex 更新」的 `disableCodexAutoUpdate` 默认关闭。开启时保存 `com.openai.codex` 偏好域中 `SUAutomaticallyUpdate` 的原值并立即写入 `false`。旧版已开启的配置在新版 Panel 启动时首次同步。此键控制自动下载安装，自动检查使用独立的原生偏好。关闭时，若当前值仍为 Panel 写入的值，则恢复原值或删除原先缺省的键。若用户或 Codex 已更改该值，保留当前值。
+- macOS 和 Windows 均在「运行概览 → 功能与维护 → Codex 更新」提供 `disableCodexAutoUpdate`。设置缺省时开启，升级时沿用已有的布尔值。开关保存后提示通过 Panel 重启 Codex。
+- macOS 开启时保存 `com.openai.codex` 偏好域中 `SUAutomaticallyUpdate` 的原值并立即写入 `false`。旧版已开启的配置在新版 Panel 启动时首次同步。此键控制自动下载安装，自动检查使用独立的原生偏好。关闭时，若当前值仍为 Panel 写入的值，则恢复原值或删除原先缺省的键。若用户或 Codex 已更改该值，保留当前值。
 - 正在运行的 Codex 可能改写自动下载偏好，已下载的更新仍可能在退出时安装。保存开关后显示重启提醒。受管启动时，`start_launcher_locked` 传入 `CODEX_SPARKLE_ENABLED=false`，原生运行时通过 macOS `open --env` 传给新进程，Codex 跳过内置更新器初始化。Panel 提供手动检查、下载、验签和安装。
+- Windows 启动器在 `launcher/src/App.tsx` 重用同一偏好，`runtime/src/injector/processes.rs` 启动时读取保存值，复用 `runtime/src/windows_codex.rs` 定位官方 MSIX 包声明的专属 `chatgpt-desktop.exe` 别名。开启时通过绝对别名路径启动并将 `CODEX_SPARKLE_ENABLED=false` 传给 Codex 子进程。缺少别名时使用标准包激活，并在运行日志记录缺少别名。Microsoft Store 管理其分发的更新。官方 Windows Codex `26.1123.101703` 已核对包清单和更新器初始化条件，Windows 实机验收待确认。来源可用 `git log -S'codex_execution_alias' -- runtime/src/windows_codex.rs` 定位。
 - 实现在 `launcher/src/App.tsx`、`src-tauri/src/main.rs`、`src-tauri/src/codex_update.rs` 和 `runtime/src/injector/processes.rs`。验证入口为 `launcher/src/App.spec.tsx`、`test/codex-window-target.test.mjs` 和隔离偏好域中的 Rust 读写检查。
 - 用户说明见中英文 README、中文 `CHANGELOG.md` 和 `docs/fork-capabilities.md#codex-updates-through-panel`。通过 `git log -S'SUAutomaticallyUpdate' -- src-tauri/src/codex_update.rs` 定位原生偏好同步。合并须保留原值恢复、启动前禁用更新器和 Panel 手动更新。用户明确移除此配置或原生提供等价控制后重新评估。
-- 本次新增的 `disableCodexAutoUpdateCheck` 独立保存，默认关闭。它复用 `src-tauri/src/codex_update.rs` 的原值恢复逻辑，立即将 `SUEnableAutomaticChecks` 设为 `false`。Codex build 33106 的 Sparkle 初始化会将该键改回开启。Rust 注入器在每次启动 Codex 时读取此开关，复用 `CODEX_SPARKLE_ENABLED=false` 停用内置更新器。任一更新开关开启时都能停用内置更新器。
+- macOS 的 `disableCodexAutoUpdateCheck` 独立保存，默认关闭。它复用 `src-tauri/src/codex_update.rs` 的原值恢复逻辑，立即将 `SUEnableAutomaticChecks` 设为 `false`。Codex build 33106 的 Sparkle 初始化会将该键改回开启。Rust 注入器在每次启动 Codex 时读取此开关，复用 `CODEX_SPARKLE_ENABLED=false` 停用内置更新器。任一更新开关开启时都能停用内置更新器。
 - `runtime/src/injector.rs` 在后台状态轮询时读取同一偏好，启用开关后暂停首次及每 15 分钟的官方清单查询。`check-codex-updates` 仍发起主动检查。隔离 CDP 回放覆盖暂停、手动请求、结果回读和恢复查询。Launcher 组件及隔离浏览器验证了开关和手动入口，隔离 macOS 偏好域验证了两个原生键的独立写入与恢复。可用 `git log -S'disableCodexAutoUpdateCheck' -- runtime/src/injector/config.rs` 定位本次实现。
 
 ### 本次用量动画与计数修复
