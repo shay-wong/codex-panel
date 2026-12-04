@@ -40,7 +40,9 @@ Codex 更新清单快照与失败重查（2026-11-21，等待上游吸收）：�
 
 设置开关交互（2026-11-20，等待上游吸收）：`launcher/src/App.tsx` 公共 Setting 和 `PetAnimationSettings.tsx` 声音设置统一仅开关本身及键盘激活切换，标题、说明和空白不切换；保留无障碍名称、说明关联和依赖禁用。Web 设置已使用独立开关按钮。定向验证为 `launcher/src/App.spec.tsx` 与隔离浏览器直接操作，不修改当前账号配置。用户说明同步中英文 README、中文 `CHANGELOG.md` 与能力索引；定位 `git log -S'aria-label={title}' -- launcher/src/App.tsx`。上游提供等价交互后评估移除。
 
-发布完整性与构建缓存（2026-11-19，长期保留）：`.github/workflows/release-macos.yml` 首次在 ARM `macos-15` 执行 macOS 通用版编译及打包，主动重跑时改用 `macos-15-intel`；该选择不自动监控容量或触发重跑，产物仍包含 Apple Silicon 与 Intel。编译后立即用 tar 保存未签名 App 和已生成的发布说明；独立 `package-macos` 恢复产物后签名、验签和打包，重跑失败任务时无需重新编译。两个平台保留 Rust 缓存及 `cache-on-failure`，产物上传不再重复压缩，重跑全部任务可替换同名产物。编译时仍须提供更新公钥，供 Rust 嵌入。
+发布完整性与构建缓存（2026-11-19，长期保留）。`.github/workflows/release-macos.yml` 首次在 ARM `macos-15` 执行 macOS 通用版编译及打包，重试改用 `macos-15-intel`。两种运行器均生成包含 Apple Silicon 与 Intel 的通用版。编译任务用 tar 保存未签名 App 和发布说明，独立 `package-macos` 恢复产物并签名、验签、打包。打包任务重试时复用成功的编译产物。两个平台保留 Rust 缓存及 `cache-on-failure`。产物上传关闭重复压缩，重跑全部任务可替换同名产物。编译时提供更新公钥，供 Rust 嵌入。
+
+Intel 重试工作流部署到默认分支后，监听官方仓库由 Fork 标签推送触发的首次发布运行。如果 macOS ARM 编译或打包任务未获运行器、未开始任何步骤，且 GitHub 检查注释确认分配失败，工作流用自带的 `GITHUB_TOKEN` 重跑该运行中的对应任务一次。重跑沿用原标签、提交、运行编号和已成功的产物。权限为 `actions: write` 和 `checks: read`。合并时保留首次使用 ARM、按已确认的分配失败触发、在原运行重试的边界。GitHub 或上游提供等价调度后可评估移除。来源可用 `git log -- .github/workflows/release-macos-runner-fallback.yml` 定位。[重试工作流](.github/workflows/release-macos-runner-fallback.yml)
 
 Rust 迁移后，macOS 与 Windows 的发布缓存都包含 `src-tauri/target` 和 `runtime/target`。需要预热时，在 `main` 上手动运行 [Warm release build cache](.github/workflows/warm-release-cache.yml)。它用与发布一致的运行器、工具链及 Release 编译模式生成依赖缓存，命中完整缓存时跳过编译。新标签可从 `main` 恢复匹配的依赖缓存，正式构建仍重新编译应用和运行时。切换到 Intel 运行器重跑时使用该架构自己的缓存。预热任务止于编译，日常推送继续走轻量检查。验证配置用 `actionlint .github/workflows/release-macos.yml .github/workflows/warm-release-cache.yml`，实际命中与耗时以发布日志为准。
 

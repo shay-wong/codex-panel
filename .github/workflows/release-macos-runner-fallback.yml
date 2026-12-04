@@ -1,0 +1,55 @@
+name: Retry macOS release on Intel
+
+on:
+  workflow_run:
+    workflows: [Release macOS and Windows]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry-macos:
+    if: >-
+      github.repository == 'shay-wong/codex-panel' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/release-macos.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: release-macos-retry-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Retry the macOS job after an ARM allocation failure
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(jq -r '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-fork$ ]] || exit 0
+          run_id=$(jq -er '.workflow_run.id | numbers' "$GITHUB_EVENT_PATH")
+          run_api="repos/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          job=$(gh api "$run_api/attempts/1/jobs" --jq '
+            first(.jobs[] | select(
+              (.name == "build-macos" or .name == "package-macos") and
+              (.labels | index("macos-15")) != null and
+              .conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0
+            ) | [.id, (.check_run_url | split("/") | last)] | @tsv)
+          ')
+          [[ -n "$job" ]] || exit 0
+          read -r job_id check_run_id <<< "$job"
+          allocation_failure=$(gh api --paginate "repos/$GITHUB_REPOSITORY/check-runs/$check_run_id/annotations" --jq '
+            .[] | select(.annotation_level == "failure" and
+              .message == "The job was not acquired by Runner of type hosted even after multiple attempts") | .message
+          ')
+          [[ -n "$allocation_failure" ]] || exit 0
+
+          # A concurrent manual retry may already have advanced this run.
+          current=$(gh api "$run_api" --jq '.status == "completed" and .conclusion == "failure" and .run_attempt == 1')
+          [[ "$current" == true ]] || exit 0
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/rerun" --silent
