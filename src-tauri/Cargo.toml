@@ -1,6 +1,6 @@
 [package]
 name = "codex-panel-launcher"
-version = "0.7.7-fork"
+version = "0.7.9-fork"
 description = "Codex Panel launcher"
 edition = "2021"
 rust-version = "1.88"
