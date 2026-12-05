@@ -95,7 +95,7 @@ This page indexes the user-visible differences maintained by `shay-wong/codex-pa
 
 See [per-model context windows](#per-model-context-windows) for the model context settings in Preferences.
 
-New Jira planning conversations are named `Jira ID · Jira 规划 · task title`; replanning uses `Jira ID · Jira 重新规划 · task title`. Ordinary task conversations use `task ID · task title`. After the prepared draft is sent, Panel validates the actual conversation and sets its native title, then reads the title back before reporting completion. A missing sidebar row does not block this confirmation. Existing conversations are not bulk-renamed.
+New Jira planning conversations are named `Jira ID · Jira 规划 · task title`. Replanning uses `Jira ID · Jira 重新规划 · task title`. Ordinary task conversations use `task ID · task title`. After you send the prepared draft, Panel waits for Codex to assign the conversation ID. Panel then validates the conversation, sets its native title, and reads it back before reporting completion. A missing sidebar row does not block this confirmation. Existing conversations are not bulk-renamed.
 
 ## Imported pet animations
 

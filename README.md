@@ -92,7 +92,7 @@ The project model picker includes **6 Astra** (`gpt-6-astra`), with reasoning le
 
 Ordinary tasks also support **Plan with AI**, persistent inline Specs, and approved breakdowns into backlog sub-issues with dependencies. Planning can continue into authorized execution in the same conversation: the agent records **In progress** before implementation and **In review** after verification, without another Panel execution click. Jira planning can also continue in the same conversation when explicitly requested, after resolving and binding the published repository-owned execution Issue. Spec approval or ticket publication alone does not start implementation. See [task planning](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues).
 
-New Jira planning conversations use `Jira ID · Jira 规划 · task title`; replanning uses `Jira ID · Jira 重新规划 · task title`. Panel confirms the saved native title after submission without requiring a rendered sidebar row.
+New Jira planning conversations use `Jira ID · Jira 规划 · task title`. Replanning uses `Jira ID · Jira 重新规划 · task title`. After you send the draft, Panel waits for Codex to assign the conversation ID, then sets and reads back the native title. This works before the conversation appears in the sidebar.
 
 After sharing a planning conversation, choose **Implement together in the same repository** in **Manage Jira links** to reuse an execution conversation, branch and worktree per repository. This does not start execution; each Jira retains its own authorization and task progress. Existing execution bindings are preserved.
 

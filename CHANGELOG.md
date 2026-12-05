@@ -12,6 +12,8 @@
 
 - 修复 macOS 的「AI 规划」因已安装的 `manage-panel` 路径与包内副本不同而无法预填草稿的问题。「全局」中的普通议题首次规划时会打开无项目草稿。继续已有规划时，Panel 在读到新一轮消息后确认绑定。
 
+- 修复首次发送 Jira 规划草稿后，会话仍显示默认标题且未关联到议题的问题。
+
 - 修复自动认领领取失败、原生「Manage Panel」Skill 标签阻断发送，以及发送后无法绑定会话的问题。
 
 - macOS 重新连接仍直接使用内置会话核心的 Codex 时，Panel 保持连接，并在已开启 Fast / Ultrafast 时提示重启。Microsoft Store 版的 Fast / Ultrafast 开关显示为不可用。

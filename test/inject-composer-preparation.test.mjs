@@ -298,9 +298,10 @@ test("ordinary successful prefill leaves an unsent draft ready without confirmin
 });
 
 
-test("submitted planning uses the native route before sidebar rows appear", async () => {
+test("submitted planning waits for the real native conversation before confirming", async () => {
   const target = "01a17c3e-683f-7690-863d-21aeae0e05a6";
-  let route = "/local/" + target;
+  const temporaryId = "client-new-thread:01a17c3e-683f-7690-863d-21aeae0e05a7";
+  let route = "/local/" + temporaryId;
   let sidebarId = "";
   const requests = [], messages = [];
   const api = vm.runInNewContext(`(() => {
@@ -310,9 +311,14 @@ test("submitted planning uses the native route before sidebar rows appear", asyn
       submitted: true, expiresAt: Date.now() + 60000, existingThreadIds: new Set(["old-thread"]),
     };
     let lastNativeThreadId = "";
+    function setPendingThreadAssociation(value) { pendingThreadAssociation = value; }
     ${functionsBetween("  function threadIdFromLocation()", "  function activeThreadRow()")}
     ${functionsBetween("  async function publishPendingThreadAssociation()", "  function dispatchHostMessage(message)")}
-    return { publish: publishPendingThreadAssociation, current: threadIdFromLocation };
+    return {
+      publish: publishPendingThreadAssociation,
+      current: threadIdFromLocation,
+      pending: () => pendingThreadAssociation,
+    };
   })()`, {
     window: { location: { pathname: "/index.html", search: "", hash: "" } },
     nativeNavigator: { get location() { return { pathname: route }; } },
@@ -321,17 +327,29 @@ test("submitted planning uses the native route before sidebar rows appear", asyn
     isTrustedPanelOrigin: () => true,
     TASK_CONVERSATION_REQUEST_TIMEOUT_MS: 1000,
     requestHost: async (action, payload) => { requests.push({ action, payload }); return {}; },
-    setPendingThreadAssociation() {},
     postToFrame: message => messages.push(message),
   });
+  assert.equal(api.current(), temporaryId);
+  await api.publish();
+  assert.equal(requests.length, 0, "the temporary route cannot confirm a conversation");
+  assert.equal(api.pending().submitted, true);
+  assert.equal(messages.length, 0);
+
+  route = "/local/" + target;
   assert.equal(api.current(), target);
   sidebarId = "local:old-thread";
   assert.equal(api.current(), target, "stale sidebar selection cannot override the current route");
+  const confirmation = api.publish();
   await api.publish();
+  await confirmation;
+  assert.equal(requests.length, 1);
   assert.equal(requests[0].action, "confirm-task-conversation");
   assert.equal(requests[0].payload.threadId, target);
   assert.equal(requests[0].payload.title, "FIXTURE-1 · Jira 规划 · Fixture");
-  assert.equal(messages[0].type, "panel:thread-created");
+  assert.deepEqual(messages.map(({ type, payload }) => [type, payload.taskId, payload.threadId]), [
+    ["panel:thread-created", "fixture-task", target],
+  ]);
+  assert.equal(api.pending(), null);
 });
 
 test("joining a shared Jira planning thread only fills a draft without rebinding or submitting", async t => {
