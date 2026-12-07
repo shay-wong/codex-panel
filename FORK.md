@@ -269,6 +269,11 @@ Ultrafast 设置说明：`launcher/src/App.tsx` 分行展示适用服务商与�
 
 持续移动的 `upstream/main` 只有在祖先关系证明它与上述 SHA 相同时才是本文档基线；后续新提交仍属于待合并候选。合并提交本身的 Fork 侧父提交不是比较基线。
 
+**2026-12-07 上游审查记录**。已核对从合并基线 `74ef777f` 到 `7ac760164be7737669f58017efe4b494f153393c` 的 8 个提交。下一次审查从这个提交之后开始，合并使用本节开头的精确基线。 [上游对比](https://github.com/chuspeeism/dashi-taskboard/compare/74ef777f...7ac76016)
+
+- **#480 macOS Codex CLI 查找**。保留 Fork 的查找和报错逻辑。Rust 运行时已支持新旧两种 App 布局，`shared/codex-executable.mjs` 的路径解析也使用两种临时 App 包核对通过。 [上游 PR](https://github.com/chuspeeism/dashi-taskboard/pull/480) · [Rust 实现](runtime/src/server/codex.rs)
+- **#481 新建本地任务会话时切换项目**。保留 Fork 按原生项目 ID 导航并核对工作目录的流程。定向测试覆盖侧栏没有项目行时准备草稿，以及项目确认失败时停止预填。 [上游 PR](https://github.com/chuspeeism/dashi-taskboard/pull/481) · [定向测试](test/inject-composer-preparation.test.mjs)
+
 本次上游合并在 `1.1.22` 基线上吸收 Windows Store Codex 激活、Windows profile 路径匹配、随机 TCP CDP 和 injector 无控制台启动。Fork 保留 Jira 活动与正式会话、Panel 稳定剪贴板引用、桌面端签名与运行时完整性校验、停止 Panel 时不关闭 Codex，以及持久化自动认领队列；上游远程 Scheduled Task 自动化不重新成为 Fork 的执行入口。桌面端产品名仍为 `Codex Panel`，私有实例鉴权、bundle ID、包名和当前 `0.1.0` 应用版本保持不变。
 
 更新方式采用“下载并验签、确认后安装并重启”流程；“关于 → 版本更新 → 自动下载”开关默认开启，通过既有 `set_launcher_preference` 持久保存 `autoDownloadUpdates`，对启动、菜单及关于页检查生效。关闭后 `offer_update` 只保留版本与发布说明，手动 `download_available_update` 从已检查的可信 Fork Release 取得版本并复用 `prepare_update`；不重新读取 Release 列表。保存开关不启动或取消下载，已有验签包仍可安装。发布源固定为 `shay-wong/codex-panel`，只信任 Fork 自己的更新签名公钥，旧的仅跳转发布页策略已废止。代码为 `launcher/src/App.tsx`、`src-tauri/src/main.rs`，用户说明同步中英文 README、`docs/fork-capabilities.md#signed-in-app-updates`，发布记录在中文 `CHANGELOG.md` 未发布；本次能力用 `git log -S'autoDownloadUpdates' -- launcher/src/App.tsx` 定位。保留长期 Fork 更新策略；上游提供等价偏好与手动下载流程后评估吸收。
