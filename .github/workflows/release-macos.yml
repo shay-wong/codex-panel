@@ -178,6 +178,26 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  dispatch-macos-fallback:
+    needs: [build-macos, package-macos, build-windows]
+    if: >-
+      !cancelled() && github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
+      (needs['build-macos'].result == 'cancelled' || needs['package-macos'].result == 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dispatch Intel retry after ARM allocation failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/retry-macos-release.sh dispatch "$GITHUB_RUN_ID"
+
   release:
     needs: [package-macos, build-windows]
     if: ${{ always() && !cancelled() && needs['package-macos'].result == 'success' && needs['build-windows'].result == 'success' && github.repository == 'shay-wong/codex-panel' }}

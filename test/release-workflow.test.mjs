@@ -76,42 +76,59 @@ test("macOS packaging follows the build and publication requires both packaged p
   }
 });
 
-test("runner fallback retries only the first unassigned macOS release job", {
+test("runner fallback is dispatched only for ARM allocation failure and retries the original job", {
   skip: spawnSync("jq", ["--version"]).status !== 0 && "The retry workflow uses jq",
 }, async t => {
   const fallback = yaml.load(await readFile(new URL("../.github/workflows/release-macos-runner-fallback.yml", import.meta.url), "utf8"));
+  const dispatch = workflow.jobs["dispatch-macos-fallback"];
   const retry = fallback.jobs["retry-macos"];
-  assert.deepEqual(fallback.on.workflow_run, { workflows: [workflow.name], types: ["completed"] });
+  const dispatchScript = dispatch.steps.find(step => step.run).run;
+  const retryScript = retry.steps.find(step => step.run).run;
   const repository = "shay-wong/codex-panel";
+  assert.deepEqual(Object.keys(fallback.on), ["workflow_dispatch"]);
+  assert.equal(fallback.on.workflow_dispatch.inputs.run_id.required, true);
+  assert.deepEqual(dispatch.needs, ["build-macos", "package-macos", "build-windows"]);
+  const shouldDispatch = (build, pack, attempt = "1", cancelled = false) => expressionValue(dispatch.if, {
+    cancelled: () => cancelled,
+    github: { repository, run_attempt: attempt },
+    needs: { "build-macos": { result: build }, "package-macos": { result: pack } },
+  });
+  assert.equal(shouldDispatch("success", "success"), false);
+  assert.equal(shouldDispatch("failure", "skipped"), false);
+  assert.equal(shouldDispatch("cancelled", "skipped"), true);
+  assert.equal(shouldDispatch("success", "cancelled"), true);
+  assert.equal(shouldDispatch("cancelled", "skipped", "2"), false);
+  assert.equal(shouldDispatch("cancelled", "skipped", "1", true), false);
+  assert.equal(expressionValue(retry.if, { github: { repository, ref: "refs/heads/main" } }), true);
+  assert.equal(expressionValue(retry.if, { github: { repository, ref: `refs/tags/${tag}` } }), false);
+  for (const build of [buildMacos, workflow.jobs["build-windows"]]) {
+    assert.equal(build.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, "${{ github.run_number }}");
+  }
+
   const releaseRun = {
-    id: 123, status: "completed", conclusion: "failure", event: "push", run_attempt: 1,
+    id: 123, status: "in_progress", conclusion: null, event: "push", run_attempt: 1, run_number: 44,
     path: ".github/workflows/release-macos.yml", head_branch: tag, head_repository: { full_name: repository },
   };
-  const triggers = overrides => expressionValue(retry.if, {
-    github: { repository, event: { workflow_run: { ...releaseRun, ...overrides } } },
-  });
-  assert.equal(triggers({}), true);
-  assert.equal(triggers({ conclusion: "cancelled" }), false);
-  assert.equal(triggers({ run_attempt: 2 }), false);
-
+  const completedRun = { ...releaseRun, status: "completed", conclusion: "failure" };
   const directory = await mkdtemp(path.join(os.tmpdir(), "panel-runner-fallback-"));
   t.after(() => rm(directory, { force: true, recursive: true }));
-  const event = path.join(directory, "event.json");
-  await writeFile(event, JSON.stringify({ workflow_run: releaseRun }));
+  await mkdir(path.join(directory, "scripts"));
+  await cp(new URL("../scripts/retry-macos-release.sh", import.meta.url), path.join(directory, "scripts/retry-macos-release.sh"));
   const mockApi = String.raw`
 gh() {
-  case "$2" in
-    */actions/runs/123/attempts/1/jobs) jq -r "$4" <<< "$MOCK_JOBS" ;;
-    --paginate)
-      [[ "$3" == */check-runs/22/annotations ]] || return 1
-      jq -r "$5" <<< "$MOCK_ANNOTATIONS" ;;
-    */actions/runs/123) jq -r "$4" <<< "$MOCK_RUN" ;;
-    --method)
-      [[ "$3" == POST && "$5" == --silent ]] || return 1
-      printf '%s\n' "$4" ;;
+  case "$*" in
+    'api repos/'"$GITHUB_REPOSITORY"'/actions/runs/123') printf '%s\n' "$MOCK_RUN" ;;
+    'api repos/'"$GITHUB_REPOSITORY"'/actions/runs/123 --jq '*) jq -r "$4" <<< "$MOCK_CURRENT_RUN" ;;
+    'api repos/'"$GITHUB_REPOSITORY"'/actions/runs/123/attempts/1/jobs --jq '*) jq -r "$4" <<< "$MOCK_JOBS" ;;
+    'api --paginate repos/'"$GITHUB_REPOSITORY"'/check-runs/22/annotations --jq '*) jq -r "$5" <<< "$MOCK_ANNOTATIONS" ;;
+    'api --method POST repos/'"$GITHUB_REPOSITORY"'/actions/workflows/release-macos-runner-fallback.yml/dispatches --input - --silent')
+      jq -c . ;;
+    'api --method POST repos/'"$GITHUB_REPOSITORY"'/actions/jobs/11/rerun --silent') printf '%s\n' "$4" ;;
+    'run watch 123 --repo '"$GITHUB_REPOSITORY"' --interval 5 --compact') printf '%s\n' 'wait for 123' ;;
     *) return 1 ;;
   esac
 }
+export -f gh
 `;
   const armJob = {
     id: 11, name: "build-macos", labels: ["macos-15"], conclusion: "cancelled", runner_id: 0, steps: [],
@@ -121,22 +138,26 @@ gh() {
     annotation_level: "failure",
     message: "The job was not acquired by Runner of type hosted even after multiple attempts",
   };
-  const retryUrl = "repos/shay-wong/codex-panel/actions/jobs/11/rerun";
-  for (const [job, annotations, currentRun, expected] of [
-    [armJob, [annotation], releaseRun, retryUrl],
-    [{ ...armJob, name: "package-macos" }, [annotation], releaseRun, retryUrl],
-    [{ ...armJob, runner_id: 777, conclusion: "failure" }, [annotation], releaseRun, ""],
-    [armJob, [], releaseRun, ""],
-    [armJob, [annotation], { ...releaseRun, conclusion: "cancelled" }, ""],
-    [armJob, [annotation], { ...releaseRun, run_attempt: 2 }, ""],
-  ]) {
-    const result = run(mockApi + retry.steps[0].run, directory, {
-      GITHUB_EVENT_PATH: event, MOCK_JOBS: JSON.stringify({ jobs: [job] }),
-      MOCK_ANNOTATIONS: JSON.stringify(annotations), MOCK_RUN: JSON.stringify(currentRun),
+  const dispatchRequest = JSON.stringify({ ref: "main", inputs: { run_id: "123" } });
+  const retryUrl = `repos/${repository}/actions/jobs/11/rerun`;
+  const check = (script, { macosJob = armJob, annotations = [annotation], initialRun = releaseRun, currentRun = completedRun } = {}) => {
+    const result = run(mockApi + script, directory, {
+      GH_TOKEN: "fixture", GITHUB_RUN_ID: "123", RELEASE_RUN_ID: "123",
+      MOCK_JOBS: JSON.stringify({ jobs: [macosJob] }), MOCK_ANNOTATIONS: JSON.stringify(annotations),
+      MOCK_RUN: JSON.stringify(initialRun), MOCK_CURRENT_RUN: JSON.stringify(currentRun),
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), expected);
-  }
+    return result.stdout.trim();
+  };
+  const packageJob = { ...armJob, name: "package-macos" };
+  assert.equal(check(dispatchScript), dispatchRequest);
+  assert.equal(check(dispatchScript, { macosJob: packageJob }), dispatchRequest);
+  assert.equal(check(dispatchScript, { macosJob: { ...armJob, runner_id: 777, conclusion: "failure" } }), "");
+  assert.equal(check(dispatchScript, { annotations: [] }), "");
+  assert.equal(check(retryScript), `wait for 123\n${retryUrl}`);
+  assert.equal(check(retryScript, { macosJob: packageJob, initialRun: completedRun }), retryUrl);
+  assert.equal(check(retryScript, { currentRun: { ...completedRun, conclusion: "cancelled" } }), "wait for 123");
+  assert.equal(check(retryScript, { initialRun: completedRun, currentRun: { ...completedRun, run_attempt: 2 } }), "");
 });
 
 test("macOS packaging restores the build checkpoint without installing or compiling the app again", () => {
