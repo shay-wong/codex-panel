@@ -388,22 +388,6 @@ test("the injected iframe can be cache-busted without reloading the Codex shell"
   assert.match(source, /reloadFrame,/);
 });
 
-test("reopening captures the current identity before showing a reused cache-busted iframe", () => {
-  assert.match(source, /function frameMatchesPanelUrl\(panelUrl\)/);
-  assert.match(source, /loadedUrl\.searchParams\.delete\(FRAME_REFRESH_PARAM\)/);
-  assert.match(source, /expectedUrl\.searchParams\.delete\(FRAME_REFRESH_PARAM\)/);
-  const prepareSource = source.slice(
-    source.indexOf("async function preparePanel"),
-    source.indexOf("function restoreNativeContent"),
-  );
-  assert.match(prepareSource, /showLoading\(\);[\s\S]*captureHostContext\(\)/);
-  assert.match(prepareSource, /currentCodexUser = context\?\.user \?\? null;[\s\S]*showFrame\(\);/);
-  assert.match(
-    prepareSource,
-    /if \(!frameReady \|\| result\.restarted \|\| !frameMatchesPanelUrl\(panelUrl\)\) \{\s*showLoading\(\);/,
-  );
-});
-
 test("iframe messages require both the exact origin and source window", () => {
   assert.match(
     source,
@@ -1689,48 +1673,62 @@ test("host integration stays thin", () => {
   assert.doesNotMatch(source, /window\.fetch\s*=/);
 });
 
-test("an open Panel retries failed loading and recovers without navigating", async () => {
+test("Panel retries failed loading and reuses a ready frame for the same account", async () => {
   const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM('<div id="status"></div><iframe hidden></iframe>');
+  const dom = new JSDOM('<section id="page"><div id="status"></div></section>');
   const { document } = dom.window;
+  const page = document.getElementById("page");
   const status = document.getElementById("status");
-  const frame = document.querySelector("iframe");
   const functions = [
     source.slice(source.indexOf("  function showLoading()"), source.indexOf("  function cancelFrameReadyWaiters")),
+    source.slice(source.indexOf("  function loadPanelFrame("), source.indexOf("  function managedPanelOrigin(")),
+    source.slice(source.indexOf("  function frameMatchesPanelUrl("), source.indexOf("  function onHostResponse(")),
     source.slice(source.indexOf("  async function preparePanel("), source.indexOf("  function restoreNativeContent()")),
     source.slice(source.indexOf("  function showPanel()"), source.indexOf("  function connectNativeNavigation()")),
     source.slice(source.indexOf("  function openPanel()"), source.indexOf("  function leavePanel()")),
   ].join("\n");
   let connected = false, attempts = 0, loads = 0;
+  let context = { user: { id: "first-user" } };
+  let frameLoad = Promise.resolve();
+  const publications = [];
   const api = vm.runInNewContext(`(() => {
     let active = true, destroyed = false, openGeneration = 1, frameReady = false;
-    let hostContextSnapshot = {};
+    let frame = null, framePanelUrl = "", frameCapability = "", frameChallenge = "";
+    let panelOrigin = "", frameOrigin = "";
+    const dragRegion = null, noDragLeft = null, noDragRight = null;
+    let hostContextSnapshot = {}, currentCodexUser = null;
+    const waitForFrameReady = async () => { frameReady = true; };
+    const postHostContext = () => publications.push([currentCodexUser?.id, frame.hidden]);
     ${functions}
-    return { fail: () => preparePanel(openGeneration) };
+    return { prepare: () => preparePanel(++openGeneration), reloadFrame };
   })()`, {
-    document, status, frame,
+    document, page, status, publications, URL, crypto,
+    FRAME_ID: "fixture-frame",
+    FRAME_REFRESH_PARAM: "__codex_panel_refresh",
     resolvePanelUrl: () => new URL("http://127.0.0.1:1"),
-    frameMatchesPanelUrl: () => true,
     hasLiveHostBinding: () => connected,
     requestHostEnsure: async () => { attempts++; return { restarted: false }; },
     isTrustedPanelOrigin: () => true,
-    captureHostContext: async () => ({}),
-    loadPanelFrame: () => { loads++; return {}; },
+    captureHostContext: async () => context,
     usesPrivateFrame: () => true,
-    requestHostLoadFrame: async () => { if (!connected) throw Error("bridge unavailable"); },
-    waitForFrameReady: async () => {},
-    closeNativeBrowserPanel() {}, ensureEntry() {}, mountActivePage() {}, syncEntryState() {}, postHostContext() {},
+    cancelFrameReadyWaiters() {}, challengeFrameDocument() {},
+    requestHostLoadFrame: async () => {
+      loads++;
+      if (!connected) throw Error("bridge unavailable");
+      await frameLoad;
+    },
+    closeNativeBrowserPanel() {}, ensureEntry() {}, mountActivePage() {}, syncEntryState() {},
     connectNativeNavigation() { throw Error("retry must not navigate"); },
   });
   try {
-    await api.fail();
+    await api.prepare();
     assert.match(status.textContent, /启动或重启服务/);
     for (const expectedAttempts of [2, 3]) {
       status.querySelector("button").click();
       assert.equal(status.textContent, "正在启动任务面板…");
       await new Promise(setImmediate);
       assert.equal(attempts, expectedAttempts);
-      assert.equal(frame.hidden, true);
+      assert.equal(page.querySelector("iframe").hidden, true);
       assert.equal(status.querySelector("button").textContent, "重新加载");
     }
     connected = true;

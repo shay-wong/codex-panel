@@ -222,6 +222,8 @@ Ultrafast 设置说明：`launcher/src/App.tsx` 分行展示适用服务商与�
 
 ### 新版 Codex 导航兼容
 
+- 任务面板重开（等待上游吸收）。`inject/codex-panel.user.js` 的 `preparePanel` 复用同一地址、同一账号下已就绪的 iframe，省去启动提示。每次打开仍检查服务并读取账号和项目，账号变化或退出登录后重新加载页面，避免使用前一个账号的操作者。首次打开和加载失败重试沿用启动提示。`test/inject.test.mjs` 覆盖页面复用、账号切换、退出登录及失败重试。用户说明见中英文 README、[能力索引](docs/fork-capabilities.md#switch-between-panel-and-native-codex-destinations)和中文 `CHANGELOG.md`。来源定位：`git log -S'const accountChanged = currentCodexUser' -- inject/codex-panel.user.js`。上游提供等价行为后可移除。
+
 - 侧栏入口开合（等待上游吸收）。点击 `inject/codex-panel.user.js` 中的任务面板入口时，若面板已打开则通过 `leavePanel()` 返回打开前的原生页面，收起后可从同一入口重新打开。无障碍标签随打开状态同步，Panel 应用和后台服务继续运行。针对性验证使用 `test/codex-sidebar-mount.test.mjs`、`test/inject-navigation-regression.test.mjs` 的入口和导航场景，以及隔离的打开、收起和重开流程。使用说明见中英文 README、中文 `CHANGELOG.md` 及 `docs/fork-capabilities.md#switch-between-panel-and-native-codex-destinations`。用 `git log -S'if (active) leavePanel()' -- inject/codex-panel.user.js` 定位来源。合并时沿用原生历史，上游提供等价开合行为后移除此项。
 
 - 生命周期：`等待上游吸收`；分类：内部兼容性修复，保持既有任务面板入口与原生返回行为。

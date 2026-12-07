@@ -2719,8 +2719,12 @@
 
   async function preparePanel(generation) {
     const panelUrl = resolvePanelUrl();
-    // Capture the current identity before displaying a reused frame.
-    showLoading();
+    if (frameReady && status?.hidden && frameMatchesPanelUrl(panelUrl)) {
+      // Keep the prior account hidden while confirming the current identity.
+      frame.hidden = true;
+    } else {
+      showLoading();
+    }
 
     try {
       const [result, context] = await Promise.all([
@@ -2730,7 +2734,9 @@
           : Promise.resolve(null),
       ]);
       if (!active || generation !== openGeneration) return;
-      currentCodexUser = context?.user ?? null;
+      const user = context?.user ?? null;
+      const accountChanged = currentCodexUser?.id !== user?.id;
+      currentCodexUser = user;
       hostContextSnapshot = {
         ...hostContextSnapshot,
         ...context,
@@ -2738,15 +2744,15 @@
           ? context.projects
           : hostContextSnapshot?.projects ?? [],
       };
-      if (!frameReady || result.restarted || !frameMatchesPanelUrl(panelUrl)) {
+      if (!frameReady || result.restarted || accountChanged || !frameMatchesPanelUrl(panelUrl)) {
         showLoading();
         const frameRequest = loadPanelFrame();
         if (usesPrivateFrame()) await requestHostLoadFrame(frameRequest);
         await waitForFrameReady();
       }
       if (!active || generation !== openGeneration) return;
-      showFrame();
       postHostContext();
+      showFrame();
     } catch (error) {
       if (!active || generation !== openGeneration) return;
       const bindingAvailable = hasLiveHostBinding();
