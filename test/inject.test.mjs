@@ -364,8 +364,7 @@ test("the embedded header exposes Codex's native sidebar expansion when collapse
 test("opening asks the resident launcher to ensure the service and rebuilds failed frames", () => {
   assert.match(source, /const HOST_REQUEST_MESSAGE = "__codexPanelHostRequestV1"/);
   assert.match(source, /return requestHost\("ensure"\)/);
-  assert.match(source, /result\.restarted/);
-  assert.match(source, /loadPanelFrame\(\)/);
+  assert.match(source, /loadPanelFrame\(cacheBust\)/);
   assert.match(source, /waitForFrameReady\(\)/);
   assert.match(source, /function onHostBridgeMessage/);
   assert.match(source, /function hasLiveHostBinding/);
@@ -1743,10 +1742,10 @@ test("host integration stays thin", () => {
   assert.doesNotMatch(source, /window\.fetch\s*=/);
 });
 
-test("Panel retries failed loading and reuses a ready frame for the same account", async () => {
+test("Panel immediately reuses a ready frame and rechecks on a native account notification", async () => {
   const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM('<section id="page"><div id="status"></div></section>');
-  const { document } = dom.window;
+  const { window } = new JSDOM('<section id="page"><div id="status"></div></section>', { url: "https://codex.invalid/" });
+  const { document } = window;
   const page = document.getElementById("page");
   const status = document.getElementById("status");
   const functions = [
@@ -1754,11 +1753,12 @@ test("Panel retries failed loading and reuses a ready frame for the same account
     source.slice(source.indexOf("  function loadPanelFrame("), source.indexOf("  function managedPanelOrigin(")),
     source.slice(source.indexOf("  function frameMatchesPanelUrl("), source.indexOf("  function onHostResponse(")),
     source.slice(source.indexOf("  async function preparePanel("), source.indexOf("  function restoreNativeContent()")),
-    source.slice(source.indexOf("  function showPanel()"), source.indexOf("  function connectNativeNavigation()")),
-    source.slice(source.indexOf("  function openPanel()"), source.indexOf("  function leavePanel()")),
+    source.slice(source.indexOf("  function closePanel("), source.indexOf("  function connectNativeNavigation()")),
   ].join("\n");
-  let connected = false, attempts = 0, loads = 0;
-  let context = { user: { id: "first-user" } };
+  let connected = false, attempts = 0, captures = 0, loads = 0;
+  const initialContext = { user: { id: "first-user" }, projects: [{ id: "fixture-project" }] };
+  let context = initialContext;
+  let service = Promise.resolve();
   let frameLoad = Promise.resolve();
   const publications = [];
   const api = vm.runInNewContext(`(() => {
@@ -1766,20 +1766,22 @@ test("Panel retries failed loading and reuses a ready frame for the same account
     let frame = null, framePanelUrl = "", frameCapability = "", frameChallenge = "";
     let panelOrigin = "", frameOrigin = "";
     const dragRegion = null, noDragLeft = null, noDragRight = null;
-    let hostContextSnapshot = {}, currentCodexUser = null;
+    let hostContextSnapshot = {}, currentCodexUser = null, lastFocusedElement = null;
+    let accountNeedsConfirmation = false;
     const waitForFrameReady = async () => { frameReady = true; };
-    const postHostContext = () => publications.push([currentCodexUser?.id, frame.hidden]);
+    const postHostContext = () => publications.push([currentCodexUser?.id, frame.hidden, hostContextSnapshot?.projects?.[0]?.id]);
     ${functions}
-    return { prepare: () => preparePanel(++openGeneration), reloadFrame };
+    window.addEventListener("message", onCodexAccountNotification);
+    return { prepare: () => preparePanel(++openGeneration), reloadFrame, showPanel, closePanel };
   })()`, {
-    document, page, status, publications, URL, crypto,
+    window, document, page, status, publications, URL, crypto,
     FRAME_ID: "fixture-frame",
     FRAME_REFRESH_PARAM: "__codex_panel_refresh",
     resolvePanelUrl: () => new URL("http://127.0.0.1:1"),
     hasLiveHostBinding: () => connected,
-    requestHostEnsure: async () => { attempts++; return { restarted: false }; },
+    requestHostEnsure: async () => { attempts++; await service; return { restarted: false }; },
     isTrustedPanelOrigin: () => true,
-    captureHostContext: async () => context,
+    captureHostContext: async () => { captures++; return context; },
     usesPrivateFrame: () => true,
     cancelFrameReadyWaiters() {}, challengeFrameDocument() {},
     requestHostLoadFrame: async () => {
@@ -1787,7 +1789,8 @@ test("Panel retries failed loading and reuses a ready frame for the same account
       if (!connected) throw Error("bridge unavailable");
       await frameLoad;
     },
-    closeNativeBrowserPanel() {}, ensureEntry() {}, mountActivePage() {}, syncEntryState() {},
+    closeNativeBrowserPanel() {}, ensureEntry() {}, mountActivePage() { page.hidden = false; }, syncEntryState() {},
+    restoreNativeContent() {}, restoreNativeBrowserPanel() {}, restoreNativeRailIcons() {}, readHostContext() { return { projects: [] }; },
     connectNativeNavigation() { throw Error("retry must not navigate"); },
   });
   try {
@@ -1812,39 +1815,70 @@ test("Panel retries failed loading and reuses a ready frame for the same account
     assert.equal(api.reloadFrame(), true);
     await new Promise(setImmediate);
     const cachedFrame = page.querySelector("iframe");
-    const currentAccount = Promise.withResolvers();
-    context = currentAccount.promise;
-    const reopen = api.prepare();
-    assert.equal(status.hidden, true, "a usable frame should not display the startup message again");
-    assert.equal(cachedFrame.hidden, true, "hold the frame until the identity is confirmed");
-    currentAccount.resolve({ user: { id: "first-user" } });
-    await reopen;
-    assert.equal(attempts, 5);
+    const pendingChecks = Promise.withResolvers();
+    service = context = pendingChecks.promise;
+    api.closePanel(false);
+    assert.equal(page.hidden, true);
+    api.showPanel();
+    assert.equal(page.hidden, false);
+    assert.equal(status.hidden, true);
+    assert.equal(cachedFrame.hidden, false, "reveal the ready frame synchronously");
+    await new Promise(setImmediate);
+    assert.equal(attempts, 4, "opening a ready frame should not check the service again");
+    assert.equal(captures, 4, "opening a ready frame should not reread account or projects");
     assert.equal(loads, 5);
     assert.equal(page.querySelector("iframe"), cachedFrame, "reuse the cache-busted frame");
-    assert.deepEqual([...publications.at(-1)], ["first-user", true]);
-    assert.equal(status.hidden, true);
-    assert.equal(cachedFrame.hidden, false);
+    assert.deepEqual([...publications.at(-1)], ["first-user", false, "fixture-project"]);
+    pendingChecks.resolve();
 
-    for (const user of [{ id: "next-user" }, undefined]) {
+    const notifyAccount = (source = window) => window.dispatchEvent(new window.MessageEvent("message", {
+      source, origin: window.location.origin,
+      data: { type: "mcp-notification", hostId: "local", method: "account/updated" },
+    }));
+    notifyAccount(cachedFrame.contentWindow);
+    assert.equal(page.querySelector("iframe"), cachedFrame);
+
+    const accountRead = Promise.withResolvers();
+    context = accountRead.promise;
+    notifyAccount();
+    assert.equal(cachedFrame.hidden, true, "hide the old actor while native identity is unconfirmed");
+    accountRead.resolve(initialContext);
+    await new Promise(setImmediate);
+    assert.equal(page.querySelector("iframe"), cachedFrame, "keep the frame when rechecking confirms the same actor");
+    assert.equal(cachedFrame.hidden, false);
+    assert.equal(attempts, 5);
+    assert.equal(captures, 5);
+    assert.equal(loads, 5);
+
+    for (const [user, closed] of [[{ id: "next-user" }, false], [undefined, true]]) {
       const previousFrame = page.querySelector("iframe");
       const nextFrameLoad = Promise.withResolvers();
       frameLoad = nextFrameLoad.promise;
       context = { user };
-      const open = api.prepare();
+      if (closed) api.closePanel(false);
+      const previousAttempts = attempts;
+      notifyAccount();
+      assert.equal(previousFrame.hidden, true, "hide the old frame as soon as an account notification arrives");
+      if (closed) {
+        assert.equal(attempts, previousAttempts);
+        api.showPanel();
+      }
       await new Promise(setImmediate);
+      assert.equal(attempts, previousAttempts + 1);
       assert.equal(status.hidden, false);
       assert.equal(status.textContent, "正在启动任务面板…");
-      assert.equal(previousFrame.isConnected, false);
+      assert.equal(previousFrame.isConnected, false, "retire the old frame after confirming a different account");
       assert.equal(page.querySelector("iframe").hidden, true);
       nextFrameLoad.resolve();
-      await open;
-      assert.deepEqual([...publications.at(-1)], [user?.id, true]);
+      await new Promise(setImmediate);
+      assert.equal(publications.at(-1)[0], user?.id);
+      assert.equal(publications.at(-1)[1], true);
+      assert.equal(publications.at(-1)[2], undefined, "do not fall back to the previous account's projects");
       assert.equal(status.hidden, true);
       assert.equal(page.querySelector("iframe").hidden, false);
     }
   } finally {
-    dom.window.close();
+    window.close();
   }
 });
 

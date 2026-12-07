@@ -317,9 +317,9 @@ The wait duration is fixed. If no main renderer appears within 30 seconds, the l
 
 Click the sidebar **Panel** entry to open the task panel, then click the selected entry to close it and return to the previous native page. The entry’s accessible label switches between **Open Panel** and **Close Panel**. The Panel app and background service keep running, so you can reopen the task panel from the same entry.
 
-A ready task panel reopens under the same Codex account without the startup message. Panel still checks its service and the current account. Switching accounts or signing out loads a fresh page.
+A ready task panel at the same address reopens immediately. Panel checks the service, account and workspace on initial load. When Codex reports an account change, Panel confirms the identity and reloads the page if the user switched accounts or signed out.
 
-同一 Codex 账号再次打开已就绪的任务面板时，Panel 核对本地服务与账号后复用原页面，省去启动提示。切换账号或退出登录后会重新加载页面。
+地址相同且页面已就绪时，再次打开任务面板会立即显示已有页面。Panel 首次加载时检查服务、账号和项目。收到 Codex 账号变化通知后核对身份，确认切换账号或退出登录后重新加载页面。
 
 When Codex retains multiple sidebars, Panel skips hidden or inert copies and moves its existing entry to the available sidebar as interactivity changes. When switching between a text sidebar and an icon rail, Panel recreates the entry using the current native style so its text cannot widen the rail. Placement remains before Explore when that rail anchor exists, with the existing content-sidebar fallbacks otherwise. No setting is required.
 

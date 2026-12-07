@@ -102,6 +102,7 @@
   let pendingPanelClose = null;
   let lastNativeProjectId = "";
   let currentCodexUser = null;
+  let accountNeedsConfirmation = false;
   let suspendedNativeBrowserPanel = null;
   let active = false;
   let destroyed = false;
@@ -1464,7 +1465,7 @@
   }
 
   function postHostContext() {
-    if (!frame) return;
+    if (!frame || accountNeedsConfirmation) return;
     const theme = currentTheme();
     postToFrame({ type: "panel:theme", theme });
     if (!isTrustedPanelOrigin()) return;
@@ -2458,6 +2459,7 @@
   }
 
   function showFrame() {
+    if (accountNeedsConfirmation) return;
     if (status) status.hidden = true;
     if (frame) {
       frame.hidden = false;
@@ -2552,6 +2554,10 @@
   function reloadFrame() {
     if (!frame) return false;
     const generation = ++openGeneration;
+    if (active && accountNeedsConfirmation) {
+      void preparePanel(generation, true);
+      return true;
+    }
     if (active) showLoading();
     const frameRequest = loadPanelFrame(true);
     void (usesPrivateFrame() ? requestHostLoadFrame(frameRequest) : Promise.resolve())
@@ -2747,14 +2753,15 @@
     if (message.type === HOST_RESPONSE_MESSAGE) onHostResponse(message.response);
   }
 
-  async function preparePanel(generation) {
+  async function preparePanel(generation, cacheBust = false) {
     const panelUrl = resolvePanelUrl();
-    if (frameReady && status?.hidden && frameMatchesPanelUrl(panelUrl)) {
-      // Keep the prior account hidden while confirming the current identity.
-      frame.hidden = true;
-    } else {
-      showLoading();
+    const canReuse = !cacheBust && frameReady && frame?.isConnected && status?.hidden && frameMatchesPanelUrl(panelUrl);
+    if (canReuse && !accountNeedsConfirmation) {
+      showFrame();
+      postHostContext();
+      return;
     }
+    if (!canReuse) showLoading();
 
     try {
       const [result, context] = await Promise.all([
@@ -2767,6 +2774,8 @@
       const user = context?.user ?? null;
       const accountChanged = currentCodexUser?.id !== user?.id;
       currentCodexUser = user;
+      accountNeedsConfirmation = false;
+      if (accountChanged) hostContextSnapshot = null;
       hostContextSnapshot = {
         ...hostContextSnapshot,
         ...context,
@@ -2774,9 +2783,9 @@
           ? context.projects
           : hostContextSnapshot?.projects ?? [],
       };
-      if (!frameReady || result.restarted || accountChanged || !frameMatchesPanelUrl(panelUrl)) {
+      if (!canReuse || !frameReady || result.restarted || accountChanged) {
         showLoading();
-        const frameRequest = loadPanelFrame();
+        const frameRequest = loadPanelFrame(cacheBust);
         if (usesPrivateFrame()) await requestHostLoadFrame(frameRequest);
         await waitForFrameReady();
       }
@@ -2790,6 +2799,17 @@
         ? error.message
         : "未连接到 Panel 启动器。请在 Codex Panel 中启动或重启服务，然后点击“重新加载”。");
     }
+  }
+
+  function onCodexAccountNotification(event) {
+    if ((event.source !== window || event.origin !== window.location.origin) && (event.source !== null || event.origin)) return;
+    const message = event.data;
+    if (message?.type !== "mcp-notification" || message.hostId !== "local") return;
+    if (message.method !== "account/updated" && (message.method !== "account/login/completed" || message.params?.success !== true)) return;
+    if (!isTrustedPanelOrigin(resolvePanelUrl().origin)) return;
+    accountNeedsConfirmation = true;
+    if (frame) frame.hidden = true;
+    if (active) void preparePanel(++openGeneration);
   }
 
   function restoreNativeContent() {
@@ -2879,14 +2899,18 @@
     syncEntryState();
     if (restoreFocus) lastFocusedElement?.focus?.();
     lastFocusedElement = null;
-    hostContextSnapshot = null;
+    if (hostContextSnapshot) hostContextSnapshot = { projects: hostContextSnapshot.projects };
   }
 
   function showPanel() {
     if (destroyed) return;
     if (!active) {
       lastFocusedElement = document.activeElement;
-      hostContextSnapshot = readHostContext();
+      const context = readHostContext();
+      hostContextSnapshot = {
+        ...context,
+        projects: context.projects.length > 0 ? context.projects : hostContextSnapshot?.projects ?? [],
+      };
     }
     const generation = ++openGeneration;
     active = true;
@@ -4845,6 +4869,7 @@
     document.removeEventListener("click", markPendingThreadAssociationSubmitted, true);
     document.removeEventListener("keydown", markPendingThreadAssociationSubmitted, true);
     window.removeEventListener("message", onFrameMessage);
+    window.removeEventListener("message", onCodexAccountNotification);
     window.removeEventListener("message", onHostBridgeMessage);
     window.removeEventListener("message", onUsageNotification);
     disconnectNativeUsage();
@@ -4893,6 +4918,7 @@
   window[SENTINEL_KEY] = api;
 
   window.addEventListener("message", onFrameMessage);
+  window.addEventListener("message", onCodexAccountNotification);
   window.addEventListener("message", onHostBridgeMessage);
   window.addEventListener("message", onUsageNotification);
   window.addEventListener("resize", scheduleRefresh);
