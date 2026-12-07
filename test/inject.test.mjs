@@ -1737,7 +1737,42 @@ test("Panel retries failed loading and reuses a ready frame for the same account
     assert.equal(attempts, 4);
     assert.equal(loads, 4);
     assert.equal(status.hidden, true);
-    assert.equal(frame.hidden, false);
+    assert.equal(page.querySelector("iframe").hidden, false);
+
+    assert.equal(api.reloadFrame(), true);
+    await new Promise(setImmediate);
+    const cachedFrame = page.querySelector("iframe");
+    const currentAccount = Promise.withResolvers();
+    context = currentAccount.promise;
+    const reopen = api.prepare();
+    assert.equal(status.hidden, true, "a usable frame should not display the startup message again");
+    assert.equal(cachedFrame.hidden, true, "hold the frame until the identity is confirmed");
+    currentAccount.resolve({ user: { id: "first-user" } });
+    await reopen;
+    assert.equal(attempts, 5);
+    assert.equal(loads, 5);
+    assert.equal(page.querySelector("iframe"), cachedFrame, "reuse the cache-busted frame");
+    assert.deepEqual([...publications.at(-1)], ["first-user", true]);
+    assert.equal(status.hidden, true);
+    assert.equal(cachedFrame.hidden, false);
+
+    for (const user of [{ id: "next-user" }, undefined]) {
+      const previousFrame = page.querySelector("iframe");
+      const nextFrameLoad = Promise.withResolvers();
+      frameLoad = nextFrameLoad.promise;
+      context = { user };
+      const open = api.prepare();
+      await new Promise(setImmediate);
+      assert.equal(status.hidden, false);
+      assert.equal(status.textContent, "正在启动任务面板…");
+      assert.equal(previousFrame.isConnected, false);
+      assert.equal(page.querySelector("iframe").hidden, true);
+      nextFrameLoad.resolve();
+      await open;
+      assert.deepEqual([...publications.at(-1)], [user?.id, true]);
+      assert.equal(status.hidden, true);
+      assert.equal(page.querySelector("iframe").hidden, false);
+    }
   } finally {
     dom.window.close();
   }
