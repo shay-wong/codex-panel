@@ -396,6 +396,7 @@ dependencies = [
 name = "codex-panel-launcher"
 version = "0.7.12-fork"
 dependencies = [
+ "base64 0.22.1",
  "dispatch2",
  "dunce",
  "libc",

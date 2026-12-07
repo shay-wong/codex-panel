@@ -6,6 +6,7 @@ import { ModelContextSettings } from "./ModelContextSettings";
 import { PetAnimationSettings } from "./PetAnimationSettings";
 import { NativeAdapterGraph } from "./NativeAdapterGraph";
 import { GitHubLogin } from "./GitHubLogin";
+import { DreamSkin } from "./DreamSkin";
 
 export type LauncherSnapshot = {
   phase: string;
@@ -93,6 +94,7 @@ export function App() {
   // 编辑页会重新挂载正文，分类状态留在启动器以便返回原标签。
   const [preferenceTab, setPreferenceTab] = useState("general");
   const [view, setView] = useState("overview");
+  const [skinCommunityLink, setSkinCommunityLink] = useState<string | null>(null);
   const [petRefreshKey, setPetRefreshKey] = useState(0);
   const workflowFrame = useRef<HTMLIFrameElement>(null);
   const panelButton = useRef<HTMLButtonElement>(null);
@@ -178,6 +180,7 @@ export function App() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     let unlistenWindow: (() => void) | undefined;
+    let unlistenSkin: (() => void) | undefined;
     const timers = feedbackTimers.current;
     window.__TAURI__.core.invoke<LauncherState>("launcher_ui_state").then(next => {
       if (!cancelled) acceptState(next);
@@ -197,6 +200,13 @@ export function App() {
       }).catch(cause => { if (!cancelled) setError(String(cause)); });
     }).then(stop => { if (cancelled) stop(); else unlistenWindow = stop; })
       .catch(cause => { if (!cancelled) setError(String(cause)); });
+    window.__TAURI__.event.listen<string>("dream-skin-community-link", event => {
+      if (cancelled || typeof event.payload !== "string") return;
+      setView("skins");
+      setWorkflowUrl("");
+      setSkinCommunityLink(event.payload);
+    }).then(stop => { if (cancelled) stop(); else unlistenSkin = stop; })
+      .catch(cause => { if (!cancelled) setError(String(cause)); });
     function onKey(event: KeyboardEvent) {
       if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
@@ -208,6 +218,7 @@ export function App() {
       cancelled = true;
       unlisten?.();
       unlistenWindow?.();
+      unlistenSkin?.();
       document.removeEventListener("keydown", onKey);
       timers.forEach(clearTimeout);
     };
@@ -386,12 +397,16 @@ export function App() {
           <Tabs.Trigger value="overview"><LinearIcon name="home" />运行概览</Tabs.Trigger>
           <Tabs.Trigger value="preferences"><LinearIcon name="settings" />偏好设置</Tabs.Trigger>
           <Tabs.Trigger value="pets"><LinearIcon name="paw" />宠物</Tabs.Trigger>
+          <Tabs.Trigger value="skins"><LinearIcon name="sun" />皮肤</Tabs.Trigger>
           <Tabs.Trigger value="about"><LinearIcon name="file" />关于</Tabs.Trigger>
         </Tabs.List>
       </aside>
-    <main key={workflowUrl ? "workflow" : view} className={`launcher-main${workflowUrl ? " workflow-page" : ""}`} style={modelContextOpen || usageSettingsOpen ? { overflowY: "hidden" } : undefined}>
+    <main key={workflowUrl ? "workflow" : view} className={`launcher-main${workflowUrl ? " workflow-page" : view === "skins" ? " skins-page" : ""}`} style={modelContextOpen || usageSettingsOpen ? { overflowY: "hidden" } : undefined}>
       {!workflowUrl && <header className={`page-heading${view === "preferences" ? " preference-heading" : ""}`}>
-        <Box><Heading as="h2" size="5">{view === "overview" ? "运行概览" : view === "preferences" ? "偏好设置" : view === "pets" ? "宠物" : "关于"}</Heading><Text as="p" size="1" color="gray" mt="1">{view === "overview" ? "管理本机服务与 Codex 连接" : view === "preferences" ? "管理 Codex Panel 的连接与使用偏好" : view === "pets" ? "管理本地宠物，浏览并安装社区宠物" : "应用信息与版本更新"}</Text></Box>
+        <Box>
+          <Heading as="h2" size="5">{view === "overview" ? "运行概览" : view === "preferences" ? "偏好设置" : view === "pets" ? "宠物" : view === "skins" ? "皮肤" : "关于"}</Heading>
+          <Text as="p" size="1" color="gray" mt="1">{view === "overview" ? "管理本机服务与 Codex 连接" : view === "preferences" ? "管理 Codex Panel 的连接与使用偏好" : view === "pets" ? "管理本地宠物，浏览并安装社区宠物" : view === "skins" ? "Dream Skin" : "应用信息与版本更新"}</Text>
+        </Box>
         <Flex className="page-heading-actions" align="center" gap="2">
           {iconAction("refresh", "launcher_ui_state", "刷新状态", <span className="refresh-icon" aria-hidden="true">↻</span>)}
           {iconAction("browserPanel", "open_browser_panel", "在浏览器中打开", <LinearIcon name="openExternal" />, !hasProcess)}
@@ -634,6 +649,9 @@ export function App() {
           </Tabs.Content>
           <Tabs.Content value="pets" id="petsView">
             <PetAnimationSettings disabled={!state || savingPreference} connected={ready} refreshKey={petRefreshKey} soundsEnabled={preferences?.petSounds ?? true} onSoundsChange={enabled => void savePreference("petSounds", enabled)} />
+          </Tabs.Content>
+          <Tabs.Content value="skins" id="skinsView">
+            <DreamSkin connected={ready} communityLink={skinCommunityLink} onDismissCommunityLink={versionId => setSkinCommunityLink(current => current === versionId ? null : current)} />
           </Tabs.Content>
           <Tabs.Content value="about" id="aboutView">
             <Flex align="center" gap="4" mb="5">

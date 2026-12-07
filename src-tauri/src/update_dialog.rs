@@ -16,12 +16,12 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObject, NSSize, NSString};
 #[cfg(target_os = "macos")]
 use std::{cell::RefCell, sync::Arc};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, Window};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
-pub(super) fn prepare_dialog_window(app: &AppHandle) -> Result<WebviewWindow, String> {
-    let window = app.get_webview_window("main")
+pub(super) fn prepare_dialog_window(app: &AppHandle) -> Result<Window, String> {
+    let window = app.get_window("main")
         .ok_or("Codex Panel 管理窗口不可用")?;
     #[cfg(target_os = "macos")]
     {

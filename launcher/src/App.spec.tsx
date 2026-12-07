@@ -598,7 +598,7 @@ it("keeps restart reminders until a confirmed restart starts, including after re
     core: { invoke },
     event: { listen: async (event: string, listener: typeof statusListener) => {
       if (event === "launcher-status") statusListener = listener;
-      else windowOpened = listener as unknown as () => void;
+      else if (event === "launcher-window-opened") windowOpened = listener as unknown as () => void;
       return () => {};
     } },
   });

@@ -103,6 +103,22 @@ See [per-model context windows](#per-model-context-windows) for the model contex
 
 New Jira planning conversations are named `Jira ID · Jira 规划 · task title`. Replanning uses `Jira ID · Jira 重新规划 · task title`. Ordinary task conversations use `task ID · task title`. After you send the prepared draft, Panel waits for Codex to assign the conversation ID. Panel then validates the conversation, sets its native title, and reads it back before reporting completion. A missing sidebar row does not block this confirmation. Existing conversations are not bulk-renamed.
 
+## Dream Skin
+
+In the Codex Panel desktop sidebar, open **皮肤** (Skins) → **本地皮肤** (Local skins). Preview the bundled **Gothic Void Crusade** preset or import a JPG, PNG, WebP, or Dream Skin theme ZIP. Images can be up to 10 MiB and ZIPs up to 32 MiB. Duplicate theme packages reuse the existing entry. A revision with different content gets its own entry. Choose a theme and click **应用** (Apply) to style the connected Codex window without a restart. **暂停皮肤** (Pause) restores its original appearance. Themes start inactive. Panel remembers the active selection across connections.
+
+Adjust and save each theme’s background transparency, or use **恢复默认** (Reset) to use its authored defaults. Pause or switch an active imported theme before deleting it.
+
+**Gallery** and **Studio** open the original Dream Skin pages and require internet access. Choose a compatible theme in Gallery and confirm its download to add it to the local library and apply it. Studio exports a theme ZIP that you can import into the local library.
+
+在 Codex Panel 桌面侧栏打开 **皮肤 → 本地皮肤**。可预览内置的 **Gothic Void Crusade**，也可导入 JPG、PNG、WebP 或 Dream Skin 主题 ZIP。图片最大 10 MiB，ZIP 最大 32 MiB。重复导入相同内容时复用已有条目，内容有变化的版本独立保存。第一次使用时皮肤默认关闭。选好后点 **应用**，已连接的 Codex 窗口无需重启即可换肤。点 **暂停皮肤** 恢复原有外观。Panel 会为下次连接保存当前选择。
+
+背景透明度按主题保存，点 **恢复默认** 可回到主题作者的设定。删除正在应用的导入主题前，先暂停皮肤或切换主题。
+
+**Gallery** 和 **Studio** 打开 Dream Skin 官方页面，需要联网。在图库选择兼容主题并确认下载后，Panel 会把它加入本地主题库并应用。Studio 导出的主题 ZIP 可导回本地主题库。
+
+Panel bundles the MIT-licensed Dream Skin renderer and stylesheet. The Gothic Void Crusade background is by seansong-ideogram. [Upstream license and artwork credits](https://github.com/Fei-Away/Codex-Dream-Skin/blob/6fc42df48a6a5365011f55cc349e20c038e56d1d/macos/NOTICE.md)
+
 ## Imported pet animations
 
 The sidebar's separate **宠物** page shows built-in and imported resources as matching preview cards. The built-in Lumi, its custom override, and identical imported copies are combined into one Lumi card; their stored identities and files are preserved, and different custom versions remain separate. Connect Codex and select the built-in **Lumi** with **使用 Lumi**. Its **正在使用** badge follows the actual native selection; **取消使用** restores the default Codex pet. Reopening the page, returning to the window or refreshing status reads the current selection again. Lumi also appears in the native pet picker and supplies nine native states, sixteen look directions and an 18.75-second hover heart-and-dance sequence for main and floating pets. The updated pack cleans up hair-edge artifacts, uses a consistent curved outfit hem across every state, and completes the 2.813-second raise-heart-lower preparation before the dance. This Panel-local pet is excluded from native cloud selection sync. The Lumi card recognizes identical cloud copies as in use and can cancel them. An identical `panel-lumi` import uses the bundled resource directly without saving a duplicate override or showing a restore action. **恢复内置动画** is shown only for a different custom animation imported for `panel-lumi`.

@@ -1,4 +1,4 @@
-use super::{cdp::Connection, config::Environment, processes};
+use super::{cdp::Connection, config::Environment, dream_skin, processes};
 use crate::ApiError;
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
@@ -141,12 +141,7 @@ pub fn ready(value: &Value, hash: &str, token: Option<&str>) -> bool {
         && (0..=5000).contains(&age)
 }
 
-pub async fn install(cdp: &Connection, environment: &Environment) -> Result<i64, ApiError> {
-    cdp.send("Runtime.enable", json!({})).await?;
-    cdp.send("Page.enable", json!({})).await?;
-    // 私有 iframe 继承 Codex 的 CSP；须在写入 Panel 文档前恢复原注入器的绕过设置，模块脚本才能加载。
-    cdp.send("Page.setBypassCSP", json!({"enabled":true}))
-        .await?;
+async fn isolated_world(cdp: &Connection) -> Result<i64, ApiError> {
     let tree = cdp.send("Page.getFrameTree", json!({})).await?;
     let world = cdp
         .send(
@@ -154,9 +149,23 @@ pub async fn install(cdp: &Connection, environment: &Environment) -> Result<i64,
             json!({"frameId":tree["frameTree"]["frame"]["id"],"worldName":"codex-panel-host"}),
         )
         .await?;
-    let context = world["executionContextId"]
+    world["executionContextId"]
         .as_i64()
-        .ok_or_else(|| ApiError::new(502, "HOST_CONTEXT", "Codex returned no isolated world"))?;
+        .ok_or_else(|| ApiError::new(502, "HOST_CONTEXT", "Codex returned no isolated world"))
+}
+
+pub async fn clear_dream_skin(cdp: &Connection) -> Result<(), ApiError> {
+    let context = isolated_world(cdp).await?;
+    dream_skin::clear(cdp, context).await
+}
+
+pub async fn install(cdp: &Connection, environment: &Environment) -> Result<i64, ApiError> {
+    cdp.send("Runtime.enable", json!({})).await?;
+    cdp.send("Page.enable", json!({})).await?;
+    // 私有 iframe 继承 Codex 的 CSP；须在写入 Panel 文档前恢复原注入器的绕过设置，模块脚本才能加载。
+    cdp.send("Page.setBypassCSP", json!({"enabled":true}))
+        .await?;
+    let context = isolated_world(cdp).await?;
     for name in ["__codexPanelHostV1", "__codexPanelCodexNotificationV1"] {
         cdp.send(
             "Runtime.addBinding",
@@ -214,11 +223,13 @@ pub async fn heartbeat(
     if matches!(preferences["terminalLayout"].as_str(), Some("system" | "bottom" | "right")) {
         message["terminalLayout"] = preferences["terminalLayout"].clone();
     }
-    cdp.evaluate(
-        &format!("window.postMessage({},window.location.origin)", message),
+    let installed = cdp.evaluate(
+        &format!("window.postMessage({},window.location.origin); window.__CODEX_PANEL_DREAM_SKIN_STATE__?.revision", message),
         Some(context),
-    )
-    .await?;
+    ).await?;
+    if let Err(error) = dream_skin::sync(cdp, context, &environment.data_dir, installed.as_str()).await {
+        eprintln!("Panel Dream Skin: {}", error.message);
+    }
     Ok(())
 }
 

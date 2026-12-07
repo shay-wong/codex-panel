@@ -1,0 +1,160 @@
+use super::cdp::Connection;
+use crate::ApiError;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{io::ErrorKind, path::Path};
+use tokio::{fs::File, io::AsyncReadExt};
+
+const PRESET: &str = "preset-gothic-void-crusade";
+const PRESET_THEME: &str = include_str!("../../../inject/dream-skin/theme.json");
+const PRESET_ART: &[u8] = include_bytes!("../../../inject/dream-skin/background.jpg");
+const RENDERER: &str = include_str!("../../../inject/dream-skin/renderer-inject.js");
+const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
+const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
+const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
+const VERSION: &str = "1.5.21";
+const MIB: u64 = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ThemeAsset {
+    theme: Value,
+    image: String,
+    css: String,
+}
+
+async fn read_json(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ApiError> {
+    let mut file = match File::open(path).await {
+        Ok(file) => file.take(limit + 1),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > limit {
+        return Err(skin_error("皮肤文件大小超限"));
+    }
+    Ok(Some(bytes))
+}
+
+fn skin_error(message: &str) -> ApiError {
+    ApiError::new(400, "DREAM_SKIN", message)
+}
+
+// The standalone renderer and Panel's isolated world still share a document.
+fn owned_markers(source: &str) -> String {
+    source
+        .replace("__CODEX_DREAM_SKIN_", "__CODEX_PANEL_DREAM_SKIN_")
+        .replace("codex-dream-skin-style", "codex-panel-dream-skin-style")
+        .replace("data-dream-", "data-panel-dream-")
+        .replace("data-ds-", "data-panel-ds-")
+        .replace("--dream-", "--panel-dream-")
+        .replace("--ds-", "--panel-ds-")
+        .replace("dreamskin-community", "panel-dreamskin-community")
+}
+
+pub(super) async fn clear(cdp: &Connection, context: i64) -> Result<(), ApiError> {
+    cdp.evaluate(&format!("{STATE}?.cleanup()"), Some(context))
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn sync(
+    cdp: &Connection,
+    context: i64,
+    data_dir: &Path,
+    installed: Option<&str>,
+) -> Result<(), ApiError> {
+    let root = data_dir.join("dream-skin");
+    let library: Value = match read_json(&root.join("library.json"), MIB).await? {
+        Some(bytes) => serde_json::from_slice(&bytes)?,
+        None => Value::Null,
+    };
+    if library["enabled"] != true {
+        if installed.is_some() {
+            clear(cdp, context).await?;
+        }
+        return Ok(());
+    }
+
+    let id = library["selectedId"]
+        .as_str()
+        .ok_or_else(|| skin_error("皮肤未选中"))?;
+    let entry = library["themes"]
+        .as_array()
+        .and_then(|themes| themes.iter().find(|entry| entry["id"] == id))
+        .ok_or_else(|| skin_error("所选皮肤不存在"))?;
+    let transparency = entry["transparency"]
+        .as_f64()
+        .filter(|value| (0.0..=100.0).contains(value));
+    let revision = format!("{VERSION}:{id}:{}", json!(transparency));
+    if installed == Some(revision.as_str()) {
+        return Ok(());
+    }
+    let ThemeAsset {
+        mut theme,
+        image,
+        css,
+    } = if id == PRESET {
+        ThemeAsset {
+            theme: serde_json::from_str(PRESET_THEME)?,
+            image: STANDARD.encode(PRESET_ART),
+            css: String::new(),
+        }
+    } else {
+        uuid::Uuid::parse_str(id.strip_prefix("local-").unwrap_or(id))
+            .map_err(|_| skin_error("皮肤 ID 无效"))?;
+        let bytes = read_json(&root.join(format!("{id}.json")), 16 * MIB)
+            .await?
+            .ok_or_else(|| skin_error("皮肤文件不存在"))?;
+        serde_json::from_slice(&bytes)?
+    };
+    let mime = match theme["image"].as_str() {
+        Some("background.jpg") => "image/jpeg",
+        Some("background.png") => "image/png",
+        Some("background.webp") => "image/webp",
+        _ => return Err(skin_error("皮肤背景图格式无效")),
+    };
+    let theme_fields = theme
+        .as_object_mut()
+        .ok_or_else(|| skin_error("皮肤配置无效"))?;
+    theme_fields.insert("userTransparency".into(), json!(transparency));
+    theme_fields.insert("artKey".into(), json!(id));
+
+    let mut stylesheet = STYLE.to_string();
+    if !css.is_empty() {
+        let validator = VALIDATOR.replace("\nexport ", "\n");
+        let expression = format!(
+            "(() => {{\n{validator}\nreturn compileSafeCss({});\n}})()",
+            json!(css)
+        );
+        let compiled = cdp.evaluate(&expression, Some(context)).await?;
+        stylesheet.push_str(
+            compiled
+                .as_str()
+                .ok_or_else(|| skin_error("皮肤 CSS 无法编译"))?,
+        );
+    }
+
+    let renderer = owned_markers(RENDERER)
+        .replace("__DREAM_SKIN_VERSION_JSON__", &json!(VERSION).to_string())
+        .replace(
+            "__DREAM_SKIN_STYLE_REVISION_JSON__",
+            &json!(revision).to_string(),
+        )
+        .replace(
+            "__DREAM_SKIN_PAYLOAD_REVISION_JSON__",
+            &json!(revision).to_string(),
+        )
+        .replace("__DREAM_SKIN_CSS_JSON__", "css")
+        .replace("__DREAM_SKIN_ART_JSON__", "art")
+        .replace("__DREAM_SKIN_THEME_JSON__", "theme");
+    let expression = format!(
+        "((css, art, theme) => {{ if ({STATE}?.revision !== {}) return (\n{renderer}\n); }})({}, {}, {theme})",
+        json!(revision),
+        json!(owned_markers(&stylesheet)),
+        json!(format!("data:{mime};base64,{image}"))
+    );
+    cdp.evaluate(&expression, Some(context)).await?;
+    Ok(())
+}

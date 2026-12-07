@@ -2,6 +2,8 @@
 mod adapters;
 #[path = "injector/bridge.rs"]
 mod bridge;
+#[path = "injector/dream_skin.rs"]
+mod dream_skin;
 #[path = "injector/cdp.rs"]
 mod cdp;
 #[path = "injector/config.rs"]
@@ -2087,6 +2089,12 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         }
     }
     for target in targets.values() {
+        if stop && !target.connection.is_closed() {
+            target._events.0.abort();
+            if let Err(error) = bridge::clear_dream_skin(&target.connection).await {
+                eprintln!("Panel Dream Skin cleanup: {}", error.message);
+            }
+        }
         if browser.is_some() {
             target.connection.detach().await;
         } else {

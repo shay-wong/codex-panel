@@ -11,6 +11,9 @@ mod restart_reminder;
 mod shared_cli;
 mod github_auth;
 mod github_credentials;
+mod dream_skin;
+mod dream_skin_community;
+mod dream_skin_site;
 #[cfg(target_os = "macos")]
 mod codex_update;
 
@@ -1586,7 +1589,7 @@ fn show_message_dialog(app: &AppHandle, title: &str, message: &str, kind: Messag
 
 fn show_main_window(app: &AppHandle) -> Result<(), String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "Codex Panel 管理窗口不可用".to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.emit("launcher-window-opened", ()).map_err(|error| error.to_string())?;
@@ -3627,11 +3630,11 @@ async fn cancel_imported_pet(
 #[tauri::command]
 async fn import_pet_animation(
     app: AppHandle,
-    window: tauri::WebviewWindow,
+    webview: tauri::Webview,
     state: State<'_, Arc<LauncherState>>,
 ) -> Result<Option<Vec<PetAnimationSummary>>, String> {
     let picker = app.dialog().file().set_title("导入宠物包")
-        .add_filter("动画清单", &["json"]).set_parent(&window);
+        .add_filter("动画清单", &["json"]).set_parent(&webview.window());
     let selected = tauri::async_runtime::spawn_blocking(move || picker.blocking_pick_file())
         .await.map_err(|error| error.to_string())?;
     let Some(selected) = selected else { return Ok(None) };
@@ -4295,6 +4298,7 @@ fn main() {
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(dream_skin_site::SiteState::default())
         .invoke_handler(tauri::generate_handler![
             launcher_ui_state,
             start_service,
@@ -4323,6 +4327,13 @@ fn main() {
             cancel_imported_pet,
             import_pet_animation,
             remove_pet_animation,
+            dream_skin::dream_skin_state,
+            dream_skin::dream_skin_preview,
+            dream_skin::dream_skin_action,
+            dream_skin_site::show_dream_skin_site,
+            dream_skin_site::hide_dream_skin_site,
+            dream_skin_community::dream_skin_community_metadata,
+            dream_skin_community::dream_skin_community_package,
             read_model_context_settings,
             refresh_model_catalog,
             set_model_context_windows,
@@ -4383,7 +4394,7 @@ fn main() {
                 let exit_app = app.handle().clone();
                 macos_exit::install(move || exit_app.exit(0)).map_err(std::io::Error::other)?;
                 app.set_activation_policy(ActivationPolicy::Regular);
-                if let Some(window) = app.get_webview_window("main") {
+                if let Some(window) = app.get_window("main") {
                     if let Ok(theme) = window.theme() {
                         let _ = set_application_icon(theme);
                     }
@@ -4437,7 +4448,7 @@ fn main() {
             app.manage(state.clone());
             #[cfg(target_os = "macos")]
             apply_saved_codex_update_preferences(&state);
-            if let (Some(window), Some(size)) = (app.get_webview_window("main"), preferences.window_size.filter(|size| size.valid())) {
+            if let (Some(window), Some(size)) = (app.get_window("main"), preferences.window_size.filter(|size| size.valid())) {
                 window.set_size(tauri::LogicalSize::new(size.width, size.height))?;
             }
 

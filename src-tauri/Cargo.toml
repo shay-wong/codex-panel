@@ -14,6 +14,7 @@ version = "2.6.0"
 features = []
 
 [dependencies]
+base64 = "0.22"
 dunce = "1.0.5"
 libc = "0.2"
 reqwest = "0.13"
@@ -29,7 +30,7 @@ features = [ "derive" ]
 
 [dependencies.tauri]
 version = "2.11.5"
-features = [ "tray-icon" ]
+features = [ "tray-icon", "unstable" ]
 
 [dependencies.uuid]
 version = "1"
