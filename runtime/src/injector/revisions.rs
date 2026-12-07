@@ -13,7 +13,7 @@ pub struct Revisions {
     pub compose: String,
 }
 
-const FEATURE_NAMES: [&str; 13] = [
+const FEATURE_NAMES: [&str; 14] = [
     "quota",
     "ultrafast",
     "dot",
@@ -23,6 +23,7 @@ const FEATURE_NAMES: [&str; 13] = [
     "projectlessChat",
     "repositoryBranchPrefix",
     "settingsPresentation",
+    "forceReloadSkills",
     "recommendedModelTiers",
     "terminal",
     "nativeUpdate",

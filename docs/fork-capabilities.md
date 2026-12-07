@@ -16,6 +16,12 @@ macOS 和 Windows 正式包使用 GitHub Actions 的发布运行编号，同一�
 
 **Preferences → Chat → 新聊天默认不带项目** is off by default. When enabled, ordinary new-chat actions and creation from **Recent** start without a project. Creating a chat inside a specific project still keeps that project. It does not change existing chats or explicit project choices. Panel can load the cached adapter on Codex startup. Once loaded, switch changes affect the next new chat immediately. See [configuration and verification](codex-compatibility.md#new-chats-outside-projects).
 
+## Reload skills in local chats
+
+With Panel connected and its adapter loaded, turn on **Preferences → Chat → 在本地聊天中显示技能重载命令**. In a local Codex chat, open **Actions** with `⌘⇧P` on macOS and choose **Force reload skills**. Codex reloads the skill catalog for the active chat’s workspace, including the focused chat in split view.
+
+The setting is off by default. Turning it off restores Codex’s command visibility rules. Changes take effect once the connected Codex window receives the saved preference. The adapter was checked against the Rspack renderer in Codex 26.1201.41126 (Build 33981).
+
 ## Native settings presentation
 
 While Panel is connected to Codex, open **Preferences → General → Codex 设置界面** and choose **跟随 Codex** (Follow Codex), **弹窗** (Dialog), or **整页** (Full page). Follow Codex is the default and preserves Codex's current choice. Panel saves the preference locally; reopen native settings to apply a changed choice without restarting Codex.

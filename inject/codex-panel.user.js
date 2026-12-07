@@ -2744,6 +2744,7 @@
       window.__codexPanelProviderUltrafastV1__?.setEnabled(message.customProviderUltrafast === true);
       window.__codexPanelDotEntryV1__?.setEnabled(message.showCustomProviderDot === true);
       window.__codexPanelProjectlessChatV1__?.setEnabled(message.defaultProjectlessChat === true);
+      window.__codexPanelForceReloadSkillsV1__?.setEnabled(message.showForceReloadSkills === true);
       window.__codexPanelSettingsPresentationV1__?.setMode(message.nativeSettingsMode);
       window.__codexPanelBottomTerminalV1__?.setLayout(message.terminalLayout);
       syncUsageBannerVisibility();

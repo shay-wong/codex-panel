@@ -324,6 +324,8 @@ struct LauncherPreferences {
     #[serde(default)]
     default_projectless_chat: bool,
     #[serde(default)]
+    show_force_reload_skills: bool,
+    #[serde(default)]
     native_settings_mode: NativeSettingsMode,
     #[serde(default)]
     terminal_layout: TerminalLayout,
@@ -366,6 +368,7 @@ impl Default for LauncherPreferences {
             codex_automatic_checks_before_block: None,
             shared_session_backend: false,
             default_projectless_chat: false,
+            show_force_reload_skills: false,
             native_settings_mode: NativeSettingsMode::System,
             terminal_layout: TerminalLayout::Bottom,
             pet_sounds: true,
@@ -3665,7 +3668,7 @@ async fn set_launcher_preference(
     enabled: bool,
     update_model_discovery: Option<bool>,
 ) -> Result<LauncherPreferences, String> {
-    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "defaultProjectlessChat" | "petSounds") {
+    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "defaultProjectlessChat" | "showForceReloadSkills" | "petSounds") {
         return Err("未知的偏好设置".to_string());
     }
     #[cfg(target_os = "windows")]
@@ -3721,6 +3724,7 @@ async fn set_launcher_preference(
         "disableCodexAutoUpdateCheck" => preferences.disable_codex_auto_update_check = enabled,
         "sharedSessionBackend" => preferences.shared_session_backend = enabled,
         "defaultProjectlessChat" => preferences.default_projectless_chat = enabled,
+        "showForceReloadSkills" => preferences.show_force_reload_skills = enabled,
         "petSounds" => preferences.pet_sounds = enabled,
         _ => unreachable!(),
     })?;

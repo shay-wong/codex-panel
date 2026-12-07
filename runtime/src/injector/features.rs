@@ -471,6 +471,102 @@ fn dependencies(ast: &Ast, roots: Vec<Id>) -> HashSet<Id> {
     }
     visited
 }
+
+pub fn force_reload_skills(
+    source: &str,
+    module: &str,
+    context: &Context,
+) -> Result<Option<String>, ApiError> {
+    if !source.contains("providePlanCommand") {
+        return Ok(None);
+    }
+    let ast = context.ast(module)?;
+    let renders = ast.all(ast.root, |node| {
+        ast.kind(node) == "CallExpression"
+            && ast.array(node, "arguments").get(1).is_some_and(|props| {
+                ["providePlanCommand", "composerMode", "hostId", "roots"]
+                    .iter()
+                    .all(|key| ast.property(*props, key).is_some())
+            })
+    });
+    if renders.is_empty() {
+        return Ok(None);
+    }
+    let render = unique(renders, "Native planning skill component is ambiguous")?;
+    let planning = ast.value(ast.array(render, "arguments")[0]);
+    let composer = function(&ast, render).ok_or_else(|| failure("Native composer is unavailable"))?;
+    let command = unique(
+        ast.all(composer, |node| {
+            call(&ast, node)
+                && function(&ast, node) == Some(composer)
+                && ast.array(node, "arguments").first().is_some_and(|arg| {
+                    ast.field(*arg, "value") == "composer.addPhotos"
+                })
+        }),
+        "Native composer command hook is unavailable",
+    )?;
+    let react = react(&ast, composer)?;
+    let declaration = unique(
+        ast.all(planning, |node| {
+            ast.kind(node) == "VariableDeclarator"
+                && ast.child(node, "id").is_some_and(|pattern| {
+                    ast.kind(pattern) == "ObjectPattern"
+                        && ast.property(pattern, "skills").is_some()
+                })
+                && ast.child(node, "init").is_some_and(|init| {
+                    call(&ast, init) && ast.array(ast.unwrap(init), "arguments").len() == 3
+                })
+        }),
+        "Native planning skills hook is unavailable",
+    )?;
+    let skills = ast.unwrap(ast.child(declaration, "init").unwrap());
+    let native_skills = context.resolve(module, ast.child(skills, "callee").unwrap())?;
+    if !native_skills.ast.text(native_skills.node).contains("forceReloadSkills") {
+        return Err(failure("Native skills reload command is unavailable"));
+    }
+    let args = ast.array(skills, "arguments");
+    let enabled = unique(
+        binding_values(&ast, args[2], &mut HashSet::new())
+            .into_iter()
+            .filter_map(|options| ast.property_value(options, "enabled"))
+            .collect(),
+        "Native planning skills gate is unavailable",
+    )?;
+    let mode = unique(
+        ast.all(planning, |node| ast.kind(node) == "ObjectPattern")
+            .into_iter()
+            .filter_map(|pattern| ast.property_value(pattern, "composerMode"))
+            .collect(),
+        "Native composer mode is unavailable",
+    )?;
+    let command_hook = ast.text(ast.child(command, "callee").unwrap());
+    let pattern = ast.child(declaration, "id").unwrap();
+    let runtime = "globalThis.__codexPanelForceReloadSkillsV1__";
+    let start = body_start(&ast, ast.root)?;
+    // 技能组件的局部变量可能遮蔽原生 React 和命令模块的导入名。
+    let hooks = format!(
+        "const panelUseForceReloadSkillsPreference=()=>\
+         (0,{react}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);\
+         const panelUseForceReloadSkillsCommand=(handler,options)=>\
+         ({command_hook})(\"forceReloadSkills\",handler,options);"
+    );
+    let register = format!(
+        "panelUseForceReloadSkillsCommand(panelForceReloadSkills,{{\
+         enabled:panelUseForceReloadSkillsPreference()&&!({})&&{}===\"local\"&&{}!==\"cloud\",\
+         priority:\"fallback\"}});",
+        ast.text(enabled), ast.text(args[1]), ast.text(mode)
+    );
+    Ok(Some(edits(source, vec![
+        Edit { start, end: start, text: hooks },
+        Edit {
+            start: ast.start(pattern) + 1,
+            end: ast.start(pattern) + 1,
+            text: "forceReload:panelForceReloadSkills,".into(),
+        },
+        after_declaration(&ast, declaration, register)?,
+    ])?))
+}
+
 fn quota_signal(context: &Context, module: &str, id: Id) -> Result<bool, ApiError> {
     let resolved = context.resolve(module, id)?;
     let ast = &resolved.ast;

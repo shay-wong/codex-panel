@@ -203,6 +203,7 @@ pub async fn heartbeat(
         "usageAnimationMaxSpeed":preferences.get("usageAnimationMaxSpeed").cloned().unwrap_or(json!(40)),
         "customProviderQuotaFix":preferences["customProviderQuotaFix"]==true,"customProviderUltrafast":preferences["customProviderUltrafast"]==true,
         "showCustomProviderDot":preferences["showCustomProviderDot"]==true,"defaultProjectlessChat":preferences["defaultProjectlessChat"]==true,
+        "showForceReloadSkills":preferences["showForceReloadSkills"]==true,
         "nativeSettingsMode":"system","terminalLayout":"bottom"});
     if matches!(
         preferences["nativeSettingsMode"].as_str(),

@@ -765,6 +765,7 @@ fn adapter_label(feature: &str) -> &str {
         "projectlessChat" => "无项目聊天",
         "repositoryBranchPrefix" => "仓库分支前缀",
         "settingsPresentation" => "设置界面",
+        "forceReloadSkills" => "技能重载命令",
         "recommendedModelTiers" => "推荐档位",
         "terminal" => "底部终端",
         "nativeUpdate" => "Codex 更新",

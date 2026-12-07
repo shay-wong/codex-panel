@@ -38,7 +38,7 @@ export type LauncherSnapshot = {
 };
 export type NativeSettingsMode = "system" | "dialog" | "page";
 export type TerminalLayout = "system" | "bottom" | "right";
-export type LauncherPreferences = { defaultProjectlessChat: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; terminalLayout: TerminalLayout };
+export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; terminalLayout: TerminalLayout };
 export type LauncherState = {
   snapshot: LauncherSnapshot;
   preferences: LauncherPreferences;
@@ -569,6 +569,8 @@ export function App() {
                 <Tabs.Content value="chat">
                   <div className="preference-rows">
                     <Setting id="defaultProjectlessChat" title="新聊天默认不带项目" detail="普通新建和“最近”中新建的聊天不关联项目；从具体项目内新建时保留项目。" checked={preferences?.defaultProjectlessChat ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("defaultProjectlessChat", enabled)} />
+                    <Separator size="4" />
+                    <Setting id="showForceReloadSkills" title="在本地聊天中显示技能重载命令" detail="从 Codex 的“操作”菜单选择“强制重新加载技能”，重新读取当前工作目录的技能。" checked={preferences?.showForceReloadSkills ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("showForceReloadSkills", enabled)} />
                     <Separator size="4" />
                     <Flex className="preference-row" align="center" justify="between" gap="4">
                       <Box><Text as="div" size="2" weight="medium">会话用量</Text><Text as="p" size="1" color="gray" mt="1">显示位置、数字样式与动画速度</Text></Box>

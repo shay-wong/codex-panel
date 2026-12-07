@@ -779,7 +779,7 @@ fn normalize_factory(source: &str) -> String {
         .into_owned()
 }
 
-const IMPLEMENTED_FEATURES: [&str; 11] = [
+const IMPLEMENTED_FEATURES: [&str; 12] = [
     "quota",
     "ultrafast",
     "dot",
@@ -789,6 +789,7 @@ const IMPLEMENTED_FEATURES: [&str; 11] = [
     "projectlessChat",
     "repositoryBranchPrefix",
     "settingsPresentation",
+    "forceReloadSkills",
     "recommendedModelTiers",
     "terminal",
 ];
@@ -819,6 +820,7 @@ fn candidate(feature: &str, source: &str) -> bool {
         .iter()
         .any(|term| source.contains(term)),
         "settingsPresentation" => source.contains("3561799561"),
+        "forceReloadSkills" => source.contains("providePlanCommand"),
         "recommendedModelTiers" => super::recommendations::candidate(source),
         "terminal" => [
             "toggleTerminal",
@@ -847,6 +849,7 @@ fn transform(
         "projectlessChat" => source_ast::projectless_chat(source),
         "repositoryBranchPrefix" => super::repository::rewrite(source, module, context),
         "settingsPresentation" => source_ast::settings_presentation(source),
+        "forceReloadSkills" => super::features::force_reload_skills(source, module, context),
         "recommendedModelTiers" => super::recommendations::rewrite(source, module, context),
         "terminal" => super::terminal::rewrite(source, module, context),
         _ => Err(ApiError::new(
@@ -1124,6 +1127,7 @@ pub fn browser_source(
         ("ProviderUltrafast", "customProviderUltrafast"),
         ("DotEntry", "showCustomProviderDot"),
         ("ProjectlessChat", "defaultProjectlessChat"),
+        ("ForceReloadSkills", "showForceReloadSkills"),
     ] {
         let enabled = preferences[preference] == true;
         source.push_str(&format!(
