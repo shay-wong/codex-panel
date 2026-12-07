@@ -34,6 +34,7 @@ mod terminal;
 mod update_bindings;
 
 use crate::ApiError;
+pub(crate) use adapters::prepare_update_cache;
 use base64::Engine;
 use config::{Environment, Options};
 use futures_util::{
@@ -720,10 +721,17 @@ async fn sync_shared_session(
 }
 
 async fn reload_renderer(connection: &cdp::Connection) -> Result<(), ApiError> {
-    let mut events = connection.events();
+    let events = connection.events();
     connection
         .send("Page.reload", json!({"ignoreCache":true}))
         .await?;
+    wait_for_renderer_reload(connection, events).await
+}
+
+async fn wait_for_renderer_reload(
+    connection: &cdp::Connection,
+    mut events: broadcast::Receiver<Value>,
+) -> Result<(), ApiError> {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Ok(event) = events.recv().await {
             if connection.owns_event(&event) && event["method"] == "Page.loadEventFired" {
@@ -1001,8 +1009,16 @@ async fn native_adapters(
                 }
                 Some((source, registration["identifier"].clone()))
             };
+            let mut automatic_reload_started = false;
             if rspack && !reload_requested && !native_adapters_applied(&current, &prepared.revision, rspack) {
-                publish_adapter_progress("pendingStartup", "原生模块已准备，等待 Codex 加载。", &features, None);
+                let apply_when_safe = options.apply_adapters_after_update
+                    && features.values().any(|feature| feature["phase"] == "prepared");
+                let message = if apply_when_safe {
+                    "原生模块已准备，待输入框无草稿、附件且发送处理完毕后自动应用。"
+                } else {
+                    "原生模块已准备，等待 Codex 加载。"
+                };
+                publish_adapter_progress("pendingStartup", message, &features, None);
                 let menu_prepared = features.get("tabs").is_some_and(|feature| feature["phase"] == "prepared");
                 if current["threadTabsReady"] != true {
                     emit("threadTabsStatus", json!({
@@ -1011,6 +1027,7 @@ async fn native_adapters(
                     }));
                 }
                 adapting.store(false, Ordering::SeqCst);
+                let mut reload_check = tokio::time::interval(Duration::from_secs(1));
                 loop {
                     tokio::select! {
                         _ = retry.notified() => {
@@ -1019,6 +1036,33 @@ async fn native_adapters(
                             }
                             current = bridge::status(&connection).await?;
                             break;
+                        }
+                        _ = reload_check.tick(), if apply_when_safe => {
+                            if let Ok(status) = bridge::status(&connection).await {
+                                if native_adapters_applied(&status, &prepared.revision, rspack) {
+                                    current = status;
+                                    break;
+                                }
+                                if connection.evaluate(
+                                    "window.__codexPanelInjection__?.canReloadNativeAdapters?.() === true", None,
+                                ).await.is_ok_and(|safe| safe == true) {
+                                    applying.store(true, Ordering::SeqCst);
+                                    // 同任务内核对输入并刷新。禁用缓存确保入口响应经过 Fetch 拦截。
+                                    connection.send("Network.setCacheDisabled", json!({"cacheDisabled":true})).await?;
+                                    let reload_events = connection.events();
+                                    let started = connection.evaluate(
+                                        "window.__codexPanelInjection__?.reloadNativeAdaptersIfSafe?.()", None,
+                                    ).await;
+                                    if started.is_ok_and(|started| started == true) {
+                                        current = status;
+                                        events = reload_events;
+                                        automatic_reload_started = true;
+                                        break;
+                                    }
+                                    connection.send("Network.setCacheDisabled", json!({"cacheDisabled":false})).await?;
+                                    applying.store(false, Ordering::SeqCst);
+                                }
+                            }
                         }
                         event = events.recv() => {
                             match event {
@@ -1045,7 +1089,14 @@ async fn native_adapters(
                 reopen_panel = current["pageVisible"] == true;
                 applying.store(true, Ordering::SeqCst);
                 publish_adapter_progress("applying", "正在统一应用适配，刷新 Codex 界面一次…", &features, None);
-                reload_renderer(&connection).await?;
+                if automatic_reload_started {
+                    let loaded = wait_for_renderer_reload(&connection, events).await;
+                    let restored = connection.send("Network.setCacheDisabled", json!({"cacheDisabled":false})).await;
+                    loaded?;
+                    restored?;
+                } else {
+                    reload_renderer(&connection).await?;
+                }
             }
             if let Some((source, identifier)) = legacy_script {
                 connection.evaluate(&source, None).await?;
@@ -1575,7 +1626,11 @@ async fn launch_codex(
     client: &reqwest::Client,
 ) -> Result<(processes::ManagedProcess, Option<cdp::Connection>, Option<AbortTask>), ApiError> {
     let executable = processes::executable(options).await?;
-    let entry = match adapters::cached_startup_entry(&options.app_path, environment).await {
+    let entry = match adapters::startup_entry(
+        &options.app_path,
+        environment,
+        options.apply_adapters_after_update,
+    ).await {
         Ok(entry) => entry,
         Err(error) => {
             eprintln!("Panel startup adapter cache: {}", error.message);
@@ -1744,6 +1799,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
     updates.restore().await?;
     if !options.pipe {
         if let Some(port) = processes::discover_port(&client, options.port).await {
+            options.apply_adapters_after_update &= port == options.port;
             options.port = port;
         } else if options.refresh_if_running {
             println!(
@@ -1945,6 +2001,8 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                             },Err(error)=>Err(error)};
                             match result {
                                 Ok(target)=>{
+                                    // 更新只接续首次挂载，后续断线重连不发起自动刷新。
+                                    options.apply_adapters_after_update = false;
                                     let policy_manager=policies.clone();let rpc=bridge::native_automation_rpc(&target.connection);
                                     tokio::spawn(async move{if let Err(error)=policy_manager.restore(rpc).await{eprintln!("Panel automation policy restore: {}",error.message);}});
                                     let start_adapters=target.retry.clone();
@@ -2001,7 +2059,9 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                         if !options.watch{return Err(error);}
                         if last_error!=error.message{emit("waitingForCodex",json!({"message":error.message}));last_error=error.message;}
                         if options.attach_existing&&!options.pipe {
-                            if let Some(port)=processes::discover_port(&client,options.port).await{options.port=port;
+                            if let Some(port)=processes::discover_port(&client,options.port).await{
+                                options.apply_adapters_after_update &= port == options.port;
+                                options.port=port;
                                 if let (Some(file),Some(descriptor))=(&environment.runtime_file,descriptor.as_mut()){descriptor.port=Some(port);control::publish(file,descriptor).await?;}
                             }
                         }

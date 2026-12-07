@@ -144,6 +144,7 @@ function loadMarkPendingThreadAssociationSubmitted() {
   const functionSource = source.slice(start, end);
   return (pending, event) => vm.runInNewContext(`(() => {
     let pendingThreadAssociation = pending;
+    let nativeComposerSubmitSequence = 0;
     ${functionSource}
     markPendingThreadAssociationSubmitted(event);
     return pendingThreadAssociation;
@@ -803,6 +804,75 @@ test("explicit new conversation waits for its composer and never recovers the ol
       assert.ok(pending.existingThreadIds.has("old-thread"));
     } else assert.equal(pending, null);
   }
+});
+
+test("an update waits for drafts and native submission confirmation before refreshing", async t => {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM('<div data-codex-composer-root><div data-codex-composer="true" contenteditable="true"></div></div>');
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  Object.defineProperty(document, "readyState", { value: "complete" });
+  let threadId = "existing-conversation";
+  let blockers = ["tasks.active-turn"];
+  let readBlockers = async () => blockers;
+  let reloads = 0;
+  const start = source.indexOf("  function canReloadNativeAdapters(");
+  const end = source.indexOf("  function nativeTodoProgress(", start);
+  const startSubmit = source.indexOf("  function markPendingThreadAssociationSubmitted(");
+  const endSubmit = source.indexOf("  async function publishPendingThreadAssociation(", startSubmit);
+  const context = {
+    document,
+    window: {
+      location: { reload: () => reloads++ },
+      __codexPanelRspack__: {
+        nativeUpdate: { restartBlockers: { id: "updater", name: "service" } },
+        loadModule: async () => ({ service: { getRestartBlockers: () => readBlockers() } }),
+      },
+    },
+    nativeNavigator: {},
+    active: false,
+    pendingThreadCreation: null,
+    pendingThreadAssociation: null,
+    nativeClaimPollInFlight: false,
+    quickPhraseSending: false,
+    nativeComposerSubmitSequence: 0,
+    threadIdFromLocation: () => threadId,
+    normalizedLabel: value => value?.trim().toLowerCase() || "",
+  };
+  const { reload, submit } = vm.runInNewContext(`
+    ${source.slice(start, end)}
+    ${source.slice(startSubmit, endSubmit)}
+    ({ reload: reloadNativeAdaptersIfSafe, submit: markPendingThreadAssociationSubmitted })
+  `, context);
+  const composer = document.querySelector("[data-codex-composer-root]");
+  const editor = composer.firstElementChild;
+  editor.textContent = "Unsent draft";
+  assert.equal(await reload(), false);
+  editor.textContent = "";
+  composer.insertAdjacentHTML("beforeend", '<span data-composer-attachment-pill></span>');
+  assert.equal(await reload(), false);
+  composer.lastElementChild.remove();
+  threadId = "client-new-thread:fixture";
+  assert.equal(await reload(), false);
+  threadId = "existing-conversation";
+  context.active = true;
+  assert.equal(await reload(), false);
+  context.active = false;
+  for (const kind of ["pending-submission", "pending-start", "pending-send", "unconfirmed-submission"]) {
+    blockers = ["tasks.active-turn", `tasks.${kind}`];
+    assert.equal(await reload(), false);
+  }
+  blockers = ["tasks.active-turn"];
+  const nativeCheck = Promise.withResolvers();
+  readBlockers = () => nativeCheck.promise;
+  const refreshing = reload();
+  submit({ type: "keydown", key: "Enter", target: editor });
+  nativeCheck.resolve(blockers);
+  assert.equal(await refreshing, false, "a submit during the native check must postpone the reload");
+  assert.equal(reloads, 0);
+  composer.insertAdjacentHTML("beforeend", '<button aria-label="Stop generating"></button>');
+  assert.equal(await reload(), true, "the accepted turn can keep running through the reload");
+  assert.equal(reloads, 1);
 });
 
 test("planning and execution prefill the same bound conversation in the requested mode", async () => {

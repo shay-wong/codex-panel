@@ -619,6 +619,10 @@ The macOS update card lists upgrade targets with a direct delta from the install
 
 macOS 更新卡片列出有适用官方增量包的目标。默认优先选择「已验证源码适配」中的最新构建。该标记对应明确的版本、构建号和架构，包含 macOS arm64 版 Codex 26.1123.101703（Build 33106）。安装确认框显示所选版本，若 Codex 自带更新与选定版本冲突，Panel 会在退出 Codex 前提示。
 
+Panel builds the adapter cache from the verified update package before installation. The next launch tries to apply the prepared adapters with the first window load. If the window loads first, Panel refreshes it once after the task panel is closed, the composer has no unsent drafts or attachments, and sends have settled. Turns already accepted by Codex can keep running. The session menu reports **已加载** (Loaded) once the menu and sidebar are ready.
+
+Panel 验证新版更新包后会提前生成适配缓存。通过 Panel 安装更新并重启时，会优先随首屏加载。错过首屏时，Panel 等任务面板关闭，以及草稿、附件和待确认的发送处理完毕，再统一刷新一次。Codex 已接收的会话回合可以继续运行。菜单和侧栏就绪后，会话菜单显示「已加载」。
+
 Downloads use the official feed snapshot from the matching check rather than requesting another rollout offer. If downloading fails, the card offers **Check for updates**; a successful recheck replaces the snapshot and restores the download action.
 
 下载沿用本次检查的官方清单快照，避免重新生成更新标识后灰度分流到另一版本。下载失败时卡片提供“检查更新”，重新检查成功后替换快照并恢复下载入口。

@@ -40,11 +40,12 @@ struct Page {
     tabs_mounted: bool,
     reloads: usize,
     reload_delay_ms: u64,
-    first_request_pending: bool,
-    first_request_interrupted: bool,
+    submission_pending: bool,
+    submission_interrupted: bool,
     reloading: bool,
     hidden_target_polls: usize,
     fetch_enabled: bool,
+    cache_disabled: bool,
     fetch_enables: usize,
     fetch_disables: usize,
     fulfilled_scripts: usize,
@@ -55,6 +56,7 @@ struct Fake {
     page: Arc<Mutex<Page>>,
     port: u16,
     disconnect: Arc<tokio::sync::Notify>,
+    reload_probe: Arc<tokio::sync::Notify>,
 }
 
 async fn targets(State(state): State<Fake>) -> Json<Value> {
@@ -129,6 +131,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
             };
             let Some(Ok(Message::Text(text)))=message else{break;};
             let request:Value=serde_json::from_str(text.as_str()).unwrap();
+            let mut reload = request["method"] == "Page.reload";
             let result=match request["method"].as_str().unwrap_or(""){
                 "Page.getFrameTree"=>json!({"frameTree":{"frame":{"id":"frame","url":"app://-/index.html"}}}),
                 "Page.createIsolatedWorld"=>json!({"executionContextId":1}),
@@ -144,6 +147,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                 "Page.setBypassCSP"=>{state.page.lock().unwrap().csp_bypassed=request["params"]["enabled"]==true;json!({})},
                 "Fetch.enable"=>{let mut page=state.page.lock().unwrap();page.fetch_enabled=true;page.fetch_enables+=1;json!({})},
                 "Fetch.disable"=>{let mut page=state.page.lock().unwrap();page.fetch_enabled=false;page.fetch_disables+=1;json!({})},
+                "Network.setCacheDisabled"=>{state.page.lock().unwrap().cache_disabled=request["params"]["cacheDisabled"]==true;json!({})},
                 "Fetch.fulfillRequest"=>{
                     let source=base64::engine::general_purpose::STANDARD.decode(request["params"]["body"].as_str().unwrap()).unwrap();
                     let delay={
@@ -158,15 +162,6 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                         page.reload_delay_ms
                     };
                     let loaded=loaded.clone();tokio::spawn(async move{tokio::time::sleep(Duration::from_millis(delay)).await;loaded.notify_one();});
-                    json!({})
-                },
-                "Page.reload"=>{
-                    let mut page=state.page.lock().unwrap();
-                    if page.first_request_pending {
-                        page.first_request_pending=false;
-                        page.first_request_interrupted=true;
-                    }
-                    page.reloads+=1;page.reloading=true;page.mounted=false;page.visible=false;page.hash.clear();
                     json!({})
                 },
                 "Runtime.evaluate"=>{
@@ -190,14 +185,32 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                     let value=if expression.contains("readyState:document.readyState"){json!({"readyState":"complete","href":"app://-/index.html"})}
                     else if expression.contains("document.querySelectorAll('script[type=\"module\"][src]')"){json!(["app://-/assets/main.js"])}
                     else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":page.native_entry_wrapped&&page.native_prepared["tabs"]==true&&page.tabs_mounted})}
+                    else if expression.contains("reloadNativeAdaptersIfSafe"){
+                        assert!(page.cache_disabled, "a script-initiated reload must bypass the cache");
+                        reload = !page.submission_pending;
+                        state.reload_probe.notify_one();
+                        json!(reload)
+                    }
                     else if expression.contains("__codexPanelInjection__"){json!(true)}else{Value::Null};
                     if waiting_for_navigation{json!({"exceptionDetails":{"exception":{"description":"Error: 无法连接 Codex 原生导航，请等待页面加载后重试"}}})}
                     else{json!({"result":{"type":"object","value":value}})}
                 }
                 _=>json!({}),
             };
+            if reload {
+                let mut page = state.page.lock().unwrap();
+                if page.submission_pending {
+                    page.submission_pending = false;
+                    page.submission_interrupted = true;
+                }
+                page.reloads += 1;
+                page.reloading = true;
+                page.mounted = false;
+                page.visible = false;
+                page.hash.clear();
+            }
             if out.send(Message::Text(json!({"id":request["id"],"result":result}).to_string().into())).await.is_err(){break;}
-            if request["method"]=="Page.reload"{
+            if reload {
                 let enabled=state.page.lock().unwrap().fetch_enabled;
                 assert!(enabled,"reload must retain native Fetch interception");
                 if out.send(Message::Text(json!({"method":"Fetch.requestPaused","params":{"requestId":"reload-main","request":{"url":"app://-/assets/main.js"},"resourceType":"Script","responseStatusCode":200,"responseHeaders":[{"name":"content-type","value":"text/javascript"}]}}).to_string().into())).await.is_err(){break;}
@@ -305,20 +318,33 @@ fn write_archive(app: &Path, with_tabs: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_cli_publishes_owned_control_and_cleans_shutdown() {
-    run_smoke(false, false).await;
+    run_smoke(false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_startup_waits_for_navigation_and_allows_private_frame_scripts() {
-    run_smoke(true, false).await;
+    run_smoke(true, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_adapts_after_connecting_and_reuses_revision_across_reconnect() {
-    run_smoke(false, true).await;
+    run_smoke(false, Some(AdapterStartup::Ordinary)).await;
 }
 
-async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_update_applies_prepared_adapters_once_submission_is_confirmed() {
+    run_smoke(false, Some(AdapterStartup::AfterUpdate)).await;
+}
+
+#[derive(PartialEq)]
+enum AdapterStartup {
+    Ordinary,
+    AfterUpdate,
+}
+
+async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStartup>) {
+    let after_update = adapter_startup == Some(AdapterStartup::AfterUpdate);
+    let adapt_modules = adapter_startup.is_some();
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     tokio::fs::create_dir(root.join("inject")).await.unwrap();
@@ -332,7 +358,7 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
     tokio::fs::create_dir(&data).await.unwrap();
     let app = root.join("Mock.app");
     if adapt_modules {
-        write_archive(&app, false);
+        write_archive(&app, after_update);
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -340,11 +366,13 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
         page: Arc::new(Mutex::new(Page {
             navigation_waits: if delayed_navigation { 2 } else { 0 },
             reload_delay_ms: if adapt_modules { 2200 } else { 0 },
-            first_request_pending: adapt_modules,
+            submission_pending: adapt_modules,
+            tabs_mounted: after_update,
             ..Page::default()
         })),
         port,
         disconnect: Arc::new(tokio::sync::Notify::new()),
+        reload_probe: Arc::new(tokio::sync::Notify::new()),
     };
     let router = Router::new()
         .route("/json/list", get(targets))
@@ -380,6 +408,7 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
                 "--app-path",
             ])
             .arg(&app)
+            .args(after_update.then_some("--apply-adapters-after-update"))
             .args(if delayed_navigation {
                 vec!["--open"]
             } else {
@@ -410,7 +439,9 @@ async fn run_smoke(delayed_navigation: bool, adapt_modules: bool) {
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     assert!(ready, "mock renderer did not become ready");
-    if adapt_modules {
+    if after_update {
+        verify_adapters_after_update(&mut child, &state, &descriptor, &log).await;
+    } else if adapt_modules {
         verify_adapters(&mut child, &state, &descriptor, &log, &app).await;
     }
     if delayed_navigation {
@@ -492,6 +523,40 @@ async fn wait_adapter_events(
     }
 }
 
+async fn verify_adapters_after_update(
+    child: &mut Child,
+    state: &Fake,
+    descriptor: &Path,
+    log: &EventLog,
+) {
+    tokio::time::timeout(Duration::from_secs(5), state.reload_probe.notified())
+        .await
+        .expect("the update must check whether the page can reload");
+    {
+        let mut page = state.page.lock().unwrap();
+        assert_eq!(page.reloads, 0);
+        assert!(page.submission_pending && !page.submission_interrupted);
+        page.submission_pending = false;
+    }
+    wait_adapter_events(child, log, 1, adapters_finished).await;
+    assert_eq!(
+        exchange(descriptor, "status").await.unwrap()["status"]["threadTabsReady"],
+        true
+    );
+    {
+        let mut page = state.page.lock().unwrap();
+        assert_eq!(page.reloads, 1);
+        assert_eq!(page.fulfilled_scripts, 1);
+        assert!(!page.cache_disabled, "restore the original cache behavior after reloading");
+        assert!(page.rewritten_entry && !page.submission_interrupted);
+        page.native_entry_wrapped = false;
+    }
+    let pending = log.snapshot().iter().filter(|event| adapters_pending_startup(event)).count();
+    state.disconnect.notify_one();
+    wait_adapter_events(child, log, pending + 1, adapters_pending_startup).await;
+    assert_eq!(state.page.lock().unwrap().reloads, 1);
+}
+
 async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log: &EventLog, app: &Path) {
     let events = wait_adapter_events(child, log, 1, adapters_pending_startup).await;
     let connected = events
@@ -529,10 +594,10 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
         let mut page = state.page.lock().unwrap();
         assert_eq!(page.reloads, 0, "preparing adapters must leave the main window intact");
         assert!(
-            page.first_request_pending && !page.first_request_interrupted,
+            page.submission_pending && !page.submission_interrupted,
             "startup adaptation must preserve the first renderer request"
         );
-        page.first_request_pending = false;
+        page.submission_pending = false;
     }
     // 模拟用户收到回复后，从运行概览手动重试会话菜单。
     exchange(descriptor, "open").await.unwrap();

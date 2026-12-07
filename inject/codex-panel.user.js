@@ -91,6 +91,7 @@
   let openGeneration = 0;
   let pendingThreadCreation = null;
   let pendingThreadAssociation = null;
+  let nativeComposerSubmitSequence = 0;
   let nativeClaimPollInFlight = false;
   let lastNativeThreadId = "";
   let nativeNavigator = null;
@@ -1141,6 +1142,34 @@
     return composer ? false : undefined;
   }
 
+  function canReloadNativeAdapters() {
+    if (document.readyState !== "complete" || !nativeNavigator || active
+      || pendingThreadCreation || nativeClaimPollInFlight || quickPhraseSending
+      || (pendingThreadAssociation?.submitted && Date.now() <= pendingThreadAssociation.expiresAt)
+      || threadIdFromLocation().startsWith("client-new-thread:")) return false;
+    const editors = document.querySelectorAll('[data-codex-composer="true"][contenteditable="true"]');
+    return !document.querySelector("[data-composer-attachment-pill]")
+      && !Array.from(editors).some(editor => editor.textContent.trim());
+  }
+
+  async function reloadNativeAdaptersIfSafe() {
+    if (!canReloadNativeAdapters()) return false;
+    const submitSequence = nativeComposerSubmitSequence;
+    const runtime = window.__codexPanelRspack__;
+    const binding = runtime?.nativeUpdate?.restartBlockers;
+    if (!binding) return false;
+    const module = await runtime.loadModule(binding.id);
+    const blockers = await module[binding.name].getRestartBlockers();
+    if (!Array.isArray(blockers) || blockers.some(reason => typeof reason !== "string"
+      || reason.startsWith("app-update-view.") || [
+        "tasks.pending-submission", "tasks.pending-start", "tasks.pending-send",
+        "tasks.unconfirmed-submission", "tasks.manager-disconnected",
+      ].includes(reason))) return false;
+    if (submitSequence !== nativeComposerSubmitSequence || !canReloadNativeAdapters()) return false;
+    window.location.reload();
+    return true;
+  }
+
   function nativeTodoProgress() {
     const indicator = Array.from(
       document.querySelectorAll('[data-in-progress-fixed-content="true"]'),
@@ -1329,13 +1358,14 @@
   }
 
   function markPendingThreadAssociationSubmitted(event) {
-    const pending = pendingThreadAssociation;
-    if (!pending || pending.submitted || Date.now() > pending.expiresAt) return;
     const enter = event.type === "keydown" && event.key === "Enter"
       && !event.shiftKey
       && !event.isComposing;
     const button = event.type === "click" ? event.target?.closest?.("button") : null;
     if (!enter && (!button || !SEND_LABELS.includes(normalizedLabel(button.getAttribute("aria-label"))))) return;
+    if (event.target?.closest?.("[data-codex-composer-root]")) nativeComposerSubmitSequence += 1;
+    const pending = pendingThreadAssociation;
+    if (!pending || pending.submitted || Date.now() > pending.expiresAt) return;
     const selector = '[data-codex-composer="true"][contenteditable="true"]';
     let editor = pending.composer;
     if (enter && event.target !== editor) {
@@ -4851,6 +4881,8 @@
     },
     refresh,
     reloadFrame,
+    canReloadNativeAdapters,
+    reloadNativeAdaptersIfSafe,
     open: openPanel,
     close: leavePanel,
     destroy,

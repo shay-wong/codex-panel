@@ -26,6 +26,8 @@ Codex 新会话页和已有会话右侧均以原生浮窗卡片独立显示**快
 
 macOS 上，可在「Codex 更新」卡片选择目标版本。列表提供适用于当前构建、系统和架构的官方增量升级，优先选中最新的「已验证源码适配」版本。更新卡片直接查询官方清单，不受原生更新弹窗及“跳过这个版本”影响，手动检查会重新查询。下载复用本次检查的清单，避免灰度分流后目标版本消失；下载失败后显示“检查更新”，重新检查成功后再提供下载。卡片常驻：发现新版时提供“下载更新”，点击通过 macOS 系统网络直接下载匹配当前版本的官方增量包，不再弹下载确认框；支持暂停、继续和取消；网络中断或超时后，在同一次 Panel 运行中重试相同版本会接着已有进度下载，关闭 Panel 后不保留续传状态。验证及合成新版后切换为安装按钮；在 **运行概览 → 功能与维护 → 安装 Codex 更新并重启** 中完成更新。确认安装后，Panel 正常退出 Codex，替换已验证的新版应用后再启动连接，省去手动二次重启；忙碌或检查超时后可手动重试。详见[通过 Panel 完成 Codex 更新](docs/fork-capabilities.md#codex-updates-through-panel)。
 
+新版更新包验签后，Panel 会提前准备适配。通过「安装 Codex 更新并重启」升级时优先随首屏加载，必要时等任务面板关闭、草稿和附件及待确认的发送处理完毕，再统一刷新界面一次。Codex 已接收的会话回合可以继续运行。
+
 macOS 和 Windows 均可在 **运行概览 → 功能与维护 → Codex 更新** 使用「禁止 Codex 自动更新」。没有已保存的选择时默认开启，通过 Panel 重启 Codex 后停用内置更新器。macOS 支持在 Panel 手动更新。Windows 通过 Codex 应用包的启动别名应用开关，商店更新由 Microsoft Store 管理。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)
 
 macOS 同一张卡片的「禁止 Codex 自动检查更新」会暂停 Panel 对 Codex 版本的定时查询。通过 Panel 重启 Codex 后，内置更新器也会停用。手动检查仍可在卡片上操作。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)

@@ -14,6 +14,8 @@ Fast / Ultrafast 重连与平台可用性（本次修复，等待上游吸收）
 
 原生适配启动时机（2026-11-29，等待上游吸收）。Panel 启动 Codex 时按安装包内容与模块依赖查询已合成的 Rspack 补丁。启动拦截仅在匹配的主框架加载入口脚本时替换响应。首轮无缓存或错过入口时，连接和原生服务先可用，界面补丁等待当前窗口的后续页面加载。会话菜单保留手动重试入口。页面已应用相同版本时重连复用。
 
+通过 Panel 更新 Codex 时，`runtime/src/codex_update.rs` 从验签后的暂存应用生成适配缓存，安装后按资源内容复用。首次启动前也可为已安装的原生更新准备缺失缓存。启动器以 `--apply-adapters-after-update` 将本次自动应用交给首次成功挂载的主窗口。错过首屏时，注入脚本读取原生 `getRestartBlockers` 的待发与未确认提交状态，确认任务面板已关闭、原生输入框无草稿和附件后，在同一次脚本调用中触发刷新。已被 Codex 接收的回合可以继续运行。刷新期间绕过浏览器缓存以拦截入口，然后回读菜单和侧栏。定向验证见 `runtime/src/injector/adapters.rs`、`runtime/src/injector/update_bindings.rs`、`runtime/tests/injector_smoke.rs` 和 `test/inject.test.mjs`。来源可用 `git log -S'--apply-adapters-after-update' -- src-tauri/src/main.rs` 定位。[用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
+
 代码在 `runtime/src/injector.rs`、`runtime/src/injector/startup.rs`、`runtime/src/injector/adapters.rs` 和 `launcher/src/App.tsx`。通过 `git log -S'pendingStartup' -- runtime/src/injector.rs` 定位。隔离 smoke 测试覆盖首条请求仍在处理时的后台准备、手动重试、入口接管和重连。隔离 Electron 验证管道模式在首次加载时应用实际补丁。macOS 的 LaunchServices + TCP 模式仍取决于调试连接和窗口的启动顺序。中英文 README、能力索引和中文 CHANGELOG 的未发布条目记录用户行为。上游提供等价的启动时机和入口验证后可移除。
 
 Rust 会话菜单初始化顺序修复（2026-11-27，等待上游吸收）：完整适配计划直接随改写后的原生入口初始化，保证先于 factory 注册执行，不再只依赖新文档脚本。`entryWrapped` 区分已准备计划与真正接管入口；同版本重连仍检查入口是否已接管。尚未接管时等待原生页面加载，用户也可通过运行概览的会话菜单重试。菜单等待 15 秒仍未执行会明确失败，后续侧栏真正执行时恢复就绪；启动器从周期状态与主动查询同步菜单，避免首次通知遗漏后继续等待。代码在 `runtime/src/injector/{source_ast.rs,adapters.rs}`、`runtime/src/injector.rs` 及运行时资产；验证覆盖无预注入的初始/延迟模块执行、同版本有效重连与失效重连恢复。用户说明见中英文 README、中文 `CHANGELOG.md` 和会话标签能力索引。上游提供同等初始化与状态确认后可移除此差异。

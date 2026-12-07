@@ -2576,6 +2576,7 @@ fn start_launcher_locked(
     app: &AppHandle,
     state: &Arc<LauncherState>,
     should_open: bool,
+    apply_adapters_after_update: bool,
 ) -> Result<LauncherSnapshot, String> {
     if state.exit.requested.load(Ordering::SeqCst) {
         return Err("Codex Panel 正在退出。".into());
@@ -2694,6 +2695,9 @@ fn start_launcher_locked(
     command.args(["--launch", "--watch", "--cdp-pipe"]);
     if should_open {
         command.arg("--open");
+    }
+    if apply_adapters_after_update {
+        command.arg("--apply-adapters-after-update");
     }
     command
         .args(["--startup-token", &instance_token, "--app-path"])
@@ -2882,7 +2886,7 @@ fn start_launcher_locked(
             {
                 return;
             }
-            let result = start_launcher_locked(&event_app, &event_state, false);
+            let result = start_launcher_locked(&event_app, &event_state, false, false);
             let generation = event_state.generation.load(Ordering::SeqCst);
             (result, generation)
         };
@@ -2914,7 +2918,7 @@ fn start_launcher(
 ) -> Result<LauncherSnapshot, String> {
     let _lifecycle = state.lifecycle.lock().unwrap();
     reset_recovery(state);
-    start_launcher_locked(app, state, should_open)
+    start_launcher_locked(app, state, should_open, false)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3037,7 +3041,9 @@ fn restart_launcher(
                     codex_update::wait_for_installation(&codex_app, &original_info, Duration::from_secs(120), verify_codex_app)?;
                 }
             }
-            let snapshot = start_launcher_locked(app, state, should_open)?;
+            let snapshot = start_launcher_locked(
+                app, state, should_open, target == RestartTarget::CodexUpdate,
+            )?;
             if snapshot.child_pid.is_some() {
                 if let Some(reminder) = restart_reminder {
                     let _guard = state.restart_reminder_guard.lock().unwrap();
@@ -4109,7 +4115,7 @@ fn install_prepared_update(app: &AppHandle, state: &Arc<LauncherState>) -> Resul
         let _lifecycle = state.lifecycle.lock().unwrap();
         state.update_installing.store(false, Ordering::SeqCst);
         let recovery = if was_running {
-            start_launcher_locked(app, state, false).err()
+            start_launcher_locked(app, state, false, false).err()
         } else {
             None
         };

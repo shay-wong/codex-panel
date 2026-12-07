@@ -40,6 +40,7 @@ function composerHarness(t, {
   let api;
   api = vm.runInNewContext(`(() => {
     let pendingThreadCreation = null, pendingThreadAssociation = null;
+    let nativeComposerSubmitSequence = 0;
     let lastNativeThreadId = "", lastNativeProjectId = "";
     ${functionsBetween("  function persistPendingThreadAssociation()", "  function restorePendingThreadAssociation()")}
     ${functionsBetween("  function restorePendingThreadAssociation()", "  restorePendingThreadAssociation();")}

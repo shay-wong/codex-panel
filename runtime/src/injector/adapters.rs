@@ -1012,7 +1012,7 @@ fn build_services(
 fn build_update(catalog: &Catalog, context: &super::features::Context) -> Result<Value, ApiError> {
     let mut plan = empty_plan();
     let native = super::update_bindings::build(catalog, context)?;
-    for kind in ["subscription", "channel"] {
+    for kind in ["subscription", "channel", "restartBlockers"] {
         if let Some(id) = native[kind]["id"].as_str() {
             plan["chunks"][id] = json!(catalog.modules[id].variants[0].chunks);
         }
@@ -1273,16 +1273,23 @@ fn read_cached_startup_plan(
         .map(|main| (catalog_from_main(&main, digest), plan)))
 }
 
-pub async fn cached_startup_entry(
+pub async fn startup_entry(
     app: &Path,
     environment: &Environment,
+    prepare_missing: bool,
 ) -> Result<Option<StartupEntry>, ApiError> {
     let path = archive_path(app)?;
     let directory = environment.data_dir.join("codex-adapters");
     let cached = tokio::task::spawn_blocking(move || read_cached_startup_plan(&path, &directory))
         .await
         .map_err(|error| ApiError::new(500, "NATIVE_ADAPTER", error.to_string()))??;
-    let Some((catalog, plan)) = cached else {
+    let prepared = match cached {
+        None if prepare_missing => prepare_archive(app, &environment.data_dir, false, Arc::new(|_| {}))
+            .await?
+            .filter(|(_, plan)| has_startup_patches(plan)),
+        cached => cached,
+    };
+    let Some((catalog, plan)) = prepared else {
         return Ok(None);
     };
     Ok(Some(StartupEntry {
@@ -1290,6 +1297,26 @@ pub async fn cached_startup_entry(
         source: browser_source_for_environment(&plan, environment).await?,
         main_source: catalog.main_source,
     }))
+}
+
+pub(crate) async fn prepare_update_cache(app: &Path, data_dir: &Path) -> Result<(), ApiError> {
+    prepare_archive(app, data_dir, false, Arc::new(|_| {})).await?;
+    Ok(())
+}
+
+async fn prepare_archive(
+    app: &Path,
+    data_dir: &Path,
+    pets_only: bool,
+    progress: ProgressCallback,
+) -> Result<Option<(Catalog, Value)>, ApiError> {
+    let path = archive_path(app)?;
+    let directory = data_dir.join("codex-adapters");
+    tokio::task::spawn_blocking(move || {
+        cached_plan_progress(&path, &directory, pets_only, &progress)
+    })
+    .await
+    .map_err(|error| ApiError::new(500, "NATIVE_ADAPTER", error.to_string()))?
 }
 
 async fn browser_source_for_environment(
@@ -1340,13 +1367,7 @@ async fn prepare_mode(
     pets_only: bool,
     progress: ProgressCallback,
 ) -> Result<Option<Prepared>, ApiError> {
-    let path = archive_path(app)?;
-    let directory = environment.data_dir.join("codex-adapters");
-    let prepared = tokio::task::spawn_blocking(move || {
-        cached_plan_progress(&path, &directory, pets_only, &progress)
-    })
-    .await
-    .map_err(|error| ApiError::new(500, "NATIVE_ADAPTER", error.to_string()))??;
+    let prepared = prepare_archive(app, &environment.data_dir, pets_only, progress).await?;
     let Some((catalog, plan)) = prepared else {
         return Ok(None);
     };
@@ -1576,6 +1597,26 @@ mod tests {
         let progress: ProgressCallback =
             Arc::new(move |event| captured.lock().unwrap().push(event));
         (progress, events)
+    }
+
+    #[tokio::test]
+    async fn prepared_update_cache_is_reused_after_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let staged = directory.path().join("Staged.app");
+        let resources = staged.join("Contents/Resources");
+        let data = directory.path().join("data");
+        std::fs::create_dir_all(&resources).unwrap();
+        fixture_archive(&resources);
+
+        prepare_update_cache(&staged, &data).await.unwrap();
+        let installed = directory.path().join("Installed.app");
+        std::fs::rename(staged, &installed).unwrap();
+        let (catalog, plan) = read_cached_startup_plan(
+            &archive_path(&installed).unwrap(),
+            &data.join("codex-adapters"),
+        ).unwrap().unwrap();
+        assert_eq!(catalog.main_url_path, "/assets/main.js");
+        assert_eq!(plan["prepared"]["settingsPresentation"], true);
     }
 
     #[test]

@@ -449,6 +449,7 @@ struct Inner {
 }
 pub struct UpdateManager {
     app: PathBuf,
+    data_dir: PathBuf,
     root: PathBuf,
     assets: PathBuf,
     inner: Mutex<Inner>,
@@ -464,6 +465,7 @@ impl UpdateManager {
         Arc::new(Self {
             app,
             root: data.join("codex-update"),
+            data_dir: data,
             assets,
             control: Mutex::new(()),
             inner: Mutex::new(Inner {
@@ -886,6 +888,20 @@ impl UpdateManager {
         )
         .await?;
         verify_app_cancel(&destination, &release, &build, Some(&session.cancel)).await?;
+        if !self.set_status(
+            &session.id,
+            status("verifying", "更新包已验证，正在准备新版 Codex 适配…"),
+        ).await {
+            return Err(error("下载已取消"));
+        }
+        let preparation = tokio::select! {
+            biased;
+            _ = session.cancel.cancelled() => return Err(error("下载已取消")),
+            result = crate::injector::prepare_update_cache(&destination, &self.data_dir) => result,
+        };
+        if let Err(failure) = preparation {
+            eprintln!("Panel update adapter cache: {}", failure.message);
+        }
         let installed = session.installed.as_ref().unwrap();
         let metadata = json!({"version":1,"availableVersion":release,"availableBuildVersion":build,"installedVersion":installed["CFBundleShortVersionString"],"installedBuildVersion":installed["CFBundleVersion"],"architecture":arch()});
         write_private(

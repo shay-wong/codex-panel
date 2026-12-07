@@ -52,6 +52,7 @@ fn descriptor(context: &Context, module: &str, node: Id) -> Result<Option<Value>
 pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
     let mut related = BTreeSet::new();
     let mut changes = Vec::new();
+    let mut restart_blockers = BTreeMap::new();
     for (id, module) in &catalog.modules {
         if !module.source.contains("stateChanged") || !module.source.contains("getRestartBlockers")
         {
@@ -67,26 +68,51 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
                     .as_deref()
                     == Some("stateChanged")
         }) {
-            let owner = ast.parent(function).and_then(|parent| ast.parent(parent));
-            let updater = owner.is_some_and(|owner| {
-                ast.array(owner, "body")
-                    .into_iter()
-                    .chain(ast.array(owner, "properties"))
-                    .any(|node| ast.name(node).as_deref() == Some("getRestartBlockers"))
-            });
             // 文件下载等服务也有 stateChanged；只有更新器拥有重启阻塞检查。
-            if !updater {
+            let Some(owner) = ast.parent(function).and_then(|parent| ast.parent(parent)) else {
                 continue;
+            };
+            let Some(check) = ast
+                .array(owner, "body")
+                .into_iter()
+                .chain(ast.array(owner, "properties"))
+                .find(|node| ast.name(*node).as_deref() == Some("getRestartBlockers"))
+            else {
+                continue;
+            };
+            if !ast.boolean(check, "static")
+                && ast
+                    .child(check, "value")
+                    .is_some_and(|value| ast.is_function(value))
+                && [
+                    "app-update-view.not-ready",
+                    "app-update-view.binding-changed",
+                ]
+                .iter()
+                .all(|marker| ast.text(check).contains(marker))
+            {
+                for (name, value) in ast.exports() {
+                    let instance = ast.value(value);
+                    let instance_owner = if ast.kind(instance) == "NewExpression" {
+                        ast.child(instance, "callee")
+                            .and_then(|callee| ast.child(ast.value(callee), "body"))
+                    } else {
+                        Some(instance)
+                    };
+                    if instance_owner == Some(owner) {
+                        restart_blockers
+                            .entry((id.clone(), instance))
+                            .or_insert_with(|| json!({"id":id,"name":name}));
+                    }
+                }
             }
             for target in functions(context, id, function, &mut BTreeSet::new())? {
                 related.insert(target.module.clone());
-                if updater {
-                    for node in target.ast.all(target.node, |node| {
-                        target.ast.kind(node) == "AssignmentExpression"
-                    }) {
-                        if let Some(left) = target.ast.child(node, "left") {
-                            changes.push((target.module.clone(), left));
-                        }
+                for node in target.ast.all(target.node, |node| {
+                    target.ast.kind(node) == "AssignmentExpression"
+                }) {
+                    if let Some(left) = target.ast.child(node, "left") {
+                        changes.push((target.module.clone(), left));
                     }
                 }
             }
@@ -285,9 +311,11 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
             }
         }
     }
-    Ok(
-        json!({"subscription":if subscriptions.len()==1{subscriptions.into_values().next()}else{None},"channel":if channels.len()==1{channels.into_values().next()}else{None}}),
-    )
+    Ok(json!({
+        "subscription": if subscriptions.len() == 1 { subscriptions.into_values().next() } else { None },
+        "channel": if channels.len() == 1 { channels.into_values().next() } else { None },
+        "restartBlockers": if restart_blockers.len() == 1 { restart_blockers.into_values().next() } else { None },
+    }))
 }
 
 pub(super) fn complete(bindings: &Value) -> bool {
@@ -348,7 +376,7 @@ mod tests {
     fn follows_native_subscription_and_channel_across_modules() {
         let sources=[
             ("feed","function(module,exports,load){load.d(exports,{watch:()=>subscribe,publish:()=>changed});const listeners=new Set();let state=null;function changed(value){state=value;for(const listener of listeners)listener(value)}function subscribe(callback){const cleanup=()=>listeners.delete(callback);listeners.add(callback);state!=null&&callback(state);return cleanup}}"),
-            ("service","function(module,exports,load){const feed=load(\"feed\");const bridge={getRestartBlockers(){return []},stateChanged(next){feed.publish(next)}};load.d(exports,{bridge:()=>bridge})}"),
+            ("service","function(module,exports,load){const feed=load(\"feed\");class UpdateView{async getRestartBlockers(){return ready?[]:[\"app-update-view.not-ready\",\"app-update-view.binding-changed\"]}stateChanged(next){feed.publish(next)}}const bridge=new UpdateView;load.d(exports,{bridge:()=>bridge,constructor:()=>UpdateView})}"),
             ("policy","function(module,exports,load){function read(get){const settings={appBetaPreferencesByAccountId:\"beta\"};return {isLoading:false,enabled:get(settings.appBetaPreferencesByAccountId)}}load.d(exports,{read:()=>read})}"),
             ("channel","function(module,exports,load){load.d(exports,{selected:()=>choice});const policy=load(\"policy\");const choice=makeAtom(AppScope,({get})=>policy.read(get));}"),
             ("files","function(module,exports,load){let snapshot=null;const listeners=new Set();class Files{stateChanged(value){snapshot=value;for(const listener of listeners)listener(value)}}function watch(callback){listeners.add(callback);snapshot!=null&&callback(snapshot);return ()=>listeners.delete(callback)}load.d(exports,{watch:()=>watch})}"),
@@ -380,8 +408,13 @@ mod tests {
         let result = build(&catalog, &Context::new(&catalog)).unwrap();
         assert_eq!(
             result,
-            json!({"subscription":{"id":"feed","name":"watch"},"channel":{"id":"channel","name":"selected"}})
+            json!({"subscription":{"id":"feed","name":"watch"},"channel":{"id":"channel","name":"selected"},"restartBlockers":{"id":"service","name":"bridge"}})
         );
+        let source = &mut catalog.modules.get_mut("service").unwrap().source;
+        *source = source.replace("app-update-view.binding-changed", "other-status");
+        let result = build(&catalog, &Context::new(&catalog)).unwrap();
+        assert!(result["restartBlockers"].is_null());
+        assert!(complete(&result));
         let source = &mut catalog.modules.get_mut("feed").unwrap().source;
         *source = source.replace("listeners.delete(callback)", "new Set().delete(callback)");
         assert!(build(&catalog, &Context::new(&catalog)).unwrap()["subscription"].is_null());
