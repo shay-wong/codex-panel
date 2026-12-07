@@ -37,6 +37,8 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/version-tools" --no-audit --no-fund --ignore-scripts --package-lock=false "smol-toml@$(node -p 'require("./package-lock.json").packages["node_modules/smol-toml"].version')"
           ln -s "$RUNNER_TEMP/version-tools/node_modules" node_modules
       - name: Commit published version to main
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$RELEASE_TAG^{commit}" HEAD
@@ -47,7 +49,8 @@ jobs:
             echo "main already has a newer version: $CURRENT" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/version-sync-notes.md" --archive-changelog
+          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/version-sync-notes.md" --archive-changelog
           git add -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json runtime/Cargo.toml runtime/Cargo.lock CHANGELOG.md
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
@@ -85,10 +88,13 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Prepare version from tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           test -n "$CODEX_PANEL_UPDATER_PUBLIC_KEY"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
+          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
       - name: Check release metadata and updater signatures
         run: node --test test/prepare-fork-release.test.mjs test/release-metadata.test.mjs test/updater-signature.test.mjs
       - uses: dtolnay/rust-toolchain@2eae45db285e407f22119950686d47e1101e071b # 1.88.0
@@ -180,9 +186,10 @@ jobs:
 
   dispatch-macos-fallback:
     needs: [build-macos, package-macos, build-windows]
+    # ARM 未获分配时上游作业会被取消，仍需查询 GitHub 的分配结果。
     if: >-
-      !cancelled() && github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
-      (needs['build-macos'].result == 'cancelled' || needs['package-macos'].result == 'cancelled')
+      always() && github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
+      needs['package-macos'].result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -401,7 +408,11 @@ jobs:
       - run: npm ci
       - name: Prepare release version
         shell: bash
-        run: node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
       - name: Build Windows updater package
         shell: pwsh
         env:

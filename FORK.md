@@ -50,7 +50,9 @@ Codex 更新清单快照与失败重查（2026-11-21，等待上游吸收）：�
 
 发布完整性与构建缓存（2026-11-19，长期保留）。`.github/workflows/release-macos.yml` 首次在 ARM `macos-15` 执行 macOS 通用版编译及打包，重试改用 `macos-15-intel`。两种运行器均生成包含 Apple Silicon 与 Intel 的通用版。编译任务用 tar 保存未签名 App 和发布说明，独立 `package-macos` 恢复产物并签名、验签、打包。打包任务重试时复用成功的编译产物。两个平台保留 Rust 缓存及 `cache-on-failure`。产物上传关闭重复压缩，重跑全部任务可替换同名产物。编译时提供更新公钥，供 Rust 嵌入。
 
-首次发布中，macOS ARM 编译或打包任务取消时，由主发布工作流检查运行器分配结果。GitHub 确认 ARM 未获分配且任务没有启动任何步骤后，主流程通过 `workflow_dispatch` 创建 Intel 重试运行。ARM 成功的发布只在主运行内跳过该检查。重试工作流在默认分支运行，等待原发布结束，再用自带的 `GITHUB_TOKEN` 重跑对应任务一次。重跑沿用原标签、提交、运行编号、Build 号和已成功的产物。合并时保留上述触发与重试边界。GitHub 或上游提供等价调度后可评估移除。验证使用 `node --test test/release-workflow.test.mjs` 和 `actionlint`。来源可用 `git log -- scripts/retry-macos-release.sh` 定位。[主发布流程](.github/workflows/release-macos.yml) · [重试工作流](.github/workflows/release-macos-runner-fallback.yml)
+首次发布的 macOS 打包未成功时，主工作流使用 `always()` 执行分配检查。GitHub 确认 ARM 未获分配且任务没有启动任何步骤后，主流程通过 `workflow_dispatch` 创建 Intel 重试运行。ARM 成功的发布只在主运行内跳过该检查。重试工作流在默认分支运行，等待原发布结束，再用自带的 `GITHUB_TOKEN` 重跑对应任务一次。重跑沿用原标签、提交、运行编号、Build 号和已成功的产物。Build 59 曾在 ARM 分配失败后跳过派发作业，手动执行检查已使原发布进入 Intel 重试。合并时保留上述触发与重试边界。GitHub 或上游提供等价调度后可评估移除。验证使用 `node --test test/release-workflow.test.mjs` 和 `actionlint`。来源可用 `git log -- .github/workflows/release-macos.yml scripts/retry-macos-release.sh` 定位。[主发布流程](.github/workflows/release-macos.yml) · [重试工作流](.github/workflows/release-macos-runner-fallback.yml)
+
+发布说明和主分支日志归档以 GitHub 已正式发布的 Release 为准，再用对应 Git 标签快照读取条目。隔离预演发现已取消的 `v0.7.11-fork` 会让新版说明漏掉三条产品更新，归档也会写入已取消的版本。合并时保留正式发布筛选和标签快照归档。验证见 [发布准备测试](test/prepare-fork-release.test.mjs)，来源可用 `git log -- scripts/prepare-fork-release.mjs` 定位。
 
 Rust 迁移后，macOS 与 Windows 的发布缓存都包含 `src-tauri/target` 和 `runtime/target`。需要预热时，在 `main` 上手动运行 [Warm release build cache](.github/workflows/warm-release-cache.yml)。它用与发布一致的运行器、工具链及 Release 编译模式生成依赖缓存，命中完整缓存时跳过编译。新标签可从 `main` 恢复匹配的依赖缓存，正式构建仍重新编译应用和运行时。切换到 Intel 运行器重跑时使用该架构自己的缓存。预热任务止于编译，日常推送继续走轻量检查。验证配置用 `actionlint .github/workflows/release-macos.yml .github/workflows/warm-release-cache.yml`，实际命中与耗时以发布日志为准。
 

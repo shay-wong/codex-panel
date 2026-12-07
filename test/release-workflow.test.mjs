@@ -88,17 +88,16 @@ test("runner fallback is dispatched only for ARM allocation failure and retries 
   assert.deepEqual(Object.keys(fallback.on), ["workflow_dispatch"]);
   assert.equal(fallback.on.workflow_dispatch.inputs.run_id.required, true);
   assert.deepEqual(dispatch.needs, ["build-macos", "package-macos", "build-windows"]);
-  const shouldDispatch = (build, pack, attempt = "1", cancelled = false) => expressionValue(dispatch.if, {
-    cancelled: () => cancelled,
+  const shouldCheck = (pack, attempt = "1") => expressionValue(dispatch.if, {
+    always: () => true,
     github: { repository, run_attempt: attempt },
-    needs: { "build-macos": { result: build }, "package-macos": { result: pack } },
+    needs: { "package-macos": { result: pack } },
   });
-  assert.equal(shouldDispatch("success", "success"), false);
-  assert.equal(shouldDispatch("failure", "skipped"), false);
-  assert.equal(shouldDispatch("cancelled", "skipped"), true);
-  assert.equal(shouldDispatch("success", "cancelled"), true);
-  assert.equal(shouldDispatch("cancelled", "skipped", "2"), false);
-  assert.equal(shouldDispatch("cancelled", "skipped", "1", true), false);
+  assert.equal(shouldCheck("success"), false);
+  assert.equal(shouldCheck("skipped"), true);
+  assert.equal(shouldCheck("cancelled"), true);
+  assert.equal(shouldCheck("failure"), true);
+  assert.equal(shouldCheck("skipped", "2"), false);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: "refs/heads/main" } }), true);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: `refs/tags/${tag}` } }), false);
   for (const build of [buildMacos, workflow.jobs["build-windows"]]) {
@@ -154,6 +153,7 @@ export -f gh
   assert.equal(check(dispatchScript, { macosJob: packageJob }), dispatchRequest);
   assert.equal(check(dispatchScript, { macosJob: { ...armJob, runner_id: 777, conclusion: "failure" } }), "");
   assert.equal(check(dispatchScript, { annotations: [] }), "");
+  assert.equal(check(dispatchScript, { initialRun: { ...completedRun, conclusion: "cancelled" } }), "");
   assert.equal(check(retryScript), `wait for 123\n${retryUrl}`);
   assert.equal(check(retryScript, { macosJob: packageJob, initialRun: completedRun }), retryUrl);
   assert.equal(check(retryScript, { currentRun: { ...completedRun, conclusion: "cancelled" } }), "wait for 123");

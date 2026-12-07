@@ -18,7 +18,7 @@ function changelogAtTag(git, tag) {
   return file ? git("show", `${tag}:${file}`) : "";
 }
 
-export function prepareForkRelease(root, tag, notesPath) {
+export function prepareForkRelease(root, tag, notesPath, publishedTags) {
   const version = tag?.startsWith("v") ? tag.slice(1) : "";
   const metadata = releaseMetadata(version, tag, ["arm64", "x86_64"]);
   const read = (file) => readFileSync(path.join(root, file), "utf8");
@@ -38,7 +38,8 @@ export function prepareForkRelease(root, tag, notesPath) {
 
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
   const previous = git("tag", "--merged", "HEAD", "--sort=-version:refname")
-    .split("\n").find((value) => value !== tag && /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/.test(value));
+    .split("\n").find(value => value !== tag && (!publishedTags || publishedTags.has(value))
+      && /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/.test(value));
   const section = read("CHANGELOG.md").split("## 未发布\n")[1]?.split(/^## /m)[0] || "";
   // 历史条目可能仍在未发布段，也可能已归档；两种情况都不能重复发到新版说明。
   const oldEntries = new Set(previous ? changelogEntries(changelogAtTag(git, previous)) : []);
@@ -66,11 +67,13 @@ export function prepareForkRelease(root, tag, notesPath) {
 }
 
 // 发布标签固定本次范围，不能把发布期间 main 新增的条目提前归档。
-export function archivePublishedChangelogs(root, tag) {
+export function archivePublishedChangelogs(root, tag, publishedTags) {
   releaseMetadata(tag.replace(/^v/, ""), tag, ["arm64", "x86_64"]);
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  // 当前发布作业已成功，发布列表更新前也可以归档本次标签。
   const tags = git("tag", "--merged", tag, "--sort=version:refname").split("\n")
-    .filter(value => /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/.test(value));
+    .filter(value => (value === tag || !publishedTags || publishedTags.has(value))
+      && /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/.test(value));
   const file = "CHANGELOG.md", heading = "未发布";
   const filename = path.join(root, file);
   const content = readFileSync(filename, "utf8");
@@ -101,8 +104,10 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const [tag, notesPath, mode] = process.argv.slice(2);
   if (!tag || !notesPath) throw new Error("Usage: prepare-fork-release.mjs <vX.Y.Z-fork> <release-notes.md>");
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const metadata = prepareForkRelease(root, tag, notesPath);
-  if (mode === "--archive-changelog") archivePublishedChangelogs(root, tag);
+  const releaseHistory = process.env.CODEX_PANEL_PUBLISHED_RELEASE_TAGS;
+  const publishedTags = releaseHistory === undefined ? undefined : new Set(releaseHistory.split(/\r?\n/));
+  const metadata = prepareForkRelease(root, tag, notesPath, publishedTags);
+  if (mode === "--archive-changelog") archivePublishedChangelogs(root, tag, publishedTags);
   if (process.env.GITHUB_ENV) {
     appendFileSync(process.env.GITHUB_ENV, `RELEASE_DMG=${metadata.assetNames[0]}\nRELEASE_ARCHIVE=${metadata.archive}\n`);
   }
