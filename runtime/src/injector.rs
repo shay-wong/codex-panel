@@ -58,7 +58,7 @@ use std::{
 };
 use tokio::{
     process::Child,
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
 };
 
@@ -94,6 +94,7 @@ fn emit(event: &str, mut data: Value) {
 struct Target {
     connection: cdp::Connection,
     _events: AbortTask,
+    skin_refresh: Option<mpsc::Sender<oneshot::Sender<bool>>>,
     patches: Option<JoinHandle<()>>,
     retry: Arc<tokio::sync::Notify>,
     applying: Arc<AtomicBool>,
@@ -201,6 +202,7 @@ async fn bridge_events(
     client: reqwest::Client,
     startup: Option<String>,
     policies: Arc<crate::automation::PolicyManager>,
+    mut skin_refresh: mpsc::Receiver<oneshot::Sender<bool>>,
 ) {
     let mut receiver = cdp.events();
     let mut context = initial_context;
@@ -217,6 +219,13 @@ async fn bridge_events(
             _=heartbeat.tick()=>{
                 if cdp.is_closed(){break;}
                 if let Err(error)=bridge::heartbeat(&cdp,context,&environment,startup.as_deref()).await {eprintln!("Panel heartbeat: {error}");}
+            },
+            Some(response) = skin_refresh.recv() => {
+                let result = dream_skin::refresh(&cdp, context, &environment.data_dir).await;
+                if let Err(error) = &result {
+                    eprintln!("Panel Dream Skin: {}", error.message);
+                }
+                let _ = response.send(result.is_ok());
             },
             message=receiver.recv()=>{
                 let Ok(message)=message else {break;};
@@ -320,6 +329,7 @@ async fn attach(
         )
         .await?;
     let context = bridge::install(&connection, environment).await?;
+    let (skin_refresh, skin_requests) = mpsc::channel(1);
     let events = AbortTask(tokio::spawn(bridge_events(
         connection.clone(),
         context,
@@ -327,6 +337,7 @@ async fn attach(
         client.clone(),
         options.startup_token.clone(),
         policies,
+        skin_requests,
     )));
     // Reconnecting can reuse the old session's identifier for the new script.
     if let Some(identifier) = previous["scriptIdentifier"]
@@ -350,7 +361,7 @@ async fn attach(
             None,
         )
         .await?;
-    bridge::heartbeat(
+    bridge::post_heartbeat(
         &connection,
         context,
         environment,
@@ -391,6 +402,7 @@ async fn attach(
             return Ok(Target {
                 connection,
                 _events: events,
+                skin_refresh: Some(skin_refresh),
                 patches,
                 retry,
                 applying,
@@ -1774,6 +1786,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                 Target {
                     connection,
                     _events: AbortTask(tokio::spawn(async {})),
+                    skin_refresh: None,
                     patches: None,
                     retry: Arc::new(tokio::sync::Notify::new()),
                     applying: Arc::new(AtomicBool::new(false)),
@@ -1879,6 +1892,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     "open" => "open",
                     "status" => "status",
                     "retry-thread-tabs" => "retry-thread-tabs",
+                    "sync-dream-skin" => "sync-dream-skin",
                     "stop" => "shutdown",
                     _ => continue,
                 };
@@ -1948,6 +1962,32 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
             _=async { #[cfg(unix)] {open_signal.recv().await;} #[cfg(not(unix))] {std::future::pending::<()>().await;} }=>open_pending=true,
             request=control_rx.recv()=>{
                 if let Some(request)=request {
+                    if request.value["action"] == "sync-dream-skin" {
+                        let acknowledgments = targets
+                            .values()
+                            .filter_map(|target| target.skin_refresh.as_ref())
+                            .map(|target| {
+                                let (response, acknowledgment) = oneshot::channel();
+                                target.try_send(response).ok().map(|_| acknowledgment)
+                            })
+                            .collect::<Vec<_>>();
+                        if !request.response.is_closed() {
+                            tokio::spawn(async move {
+                                let ready = !acknowledgments.is_empty()
+                                    && tokio::time::timeout(Duration::from_millis(1500), async {
+                                        for acknowledgment in acknowledgments {
+                                            let Some(acknowledgment) = acknowledgment else { return false; };
+                                            if !matches!(acknowledgment.await, Ok(true)) {
+                                                return false;
+                                            }
+                                        }
+                                        true
+                                    }).await.unwrap_or(false);
+                                let _ = request.response.send(Ok(json!({"ready":ready})));
+                            });
+                        }
+                        continue;
+                    }
                     let mut result=if request.value["action"]=="shutdown"{stop=true;Ok(json!({"stopping":true}))}
                         else if request.value["action"]=="open"&&!targets.values().any(|target|!target.connection.is_closed()){
                             open_pending=true;Ok(json!({"ready":false,"opening":true}))
@@ -2198,6 +2238,7 @@ mod tests {
         let connection = cdp::Connection::pipe(reader, writer);
         let events = tokio::spawn(bridge_events(
             connection.clone(), 7, environment, reqwest::Client::new(), None, policies.clone(),
+            mpsc::channel(1).1,
         ));
         let peer = tokio::spawn(async move {
             let (reader, mut writer) = tokio::io::split(server);
@@ -2296,7 +2337,9 @@ mod tests {
         });
         let target = Target {
             connection: connection.clone(),
-            _events: AbortTask(tokio::spawn(async {})), patches: None,
+            _events: AbortTask(tokio::spawn(async {})),
+            skin_refresh: None,
+            patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: Arc::new(AtomicBool::new(false)), adapting: Arc::new(AtomicBool::new(false)),
         };
@@ -2436,6 +2479,7 @@ mod tests {
         let target = Target {
             connection,
             _events: AbortTask(tokio::spawn(async {})),
+            skin_refresh: None,
             patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: applying.clone(),

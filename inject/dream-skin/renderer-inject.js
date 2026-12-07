@@ -39,6 +39,8 @@
   const STYLE_REVISION = __DREAM_SKIN_STYLE_REVISION_JSON__;
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
   const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
+  let userTransparency = THEME.userTransparency;
+  let userAccent = THEME.userAccent ?? null;
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
   // authored RGB/alpha (including percentages); local preferences replace alpha
@@ -211,6 +213,40 @@
     .map((value) => clamp(Math.round(value), 0, 255).toString(16).padStart(2, "0"))
     .join("")}`;
 
+  const nativeComposerAccent = (root) => {
+    const composer = queryAll("button.bg-composer-primary")[0]
+      ?? queryAll("[data-composer-appearance]")[0] ?? root;
+    const style = window.getComputedStyle(composer);
+    let color = style.getPropertyValue("--color-background-composer-primary").trim()
+      || style.getPropertyValue("--color-background-primary-solid").trim();
+    if (!color || !window.CSS?.supports("color", color)) return null;
+
+    let rgb = parseRgb(color);
+    if (!rgb && document.head) {
+      // Resolve context-sensitive values such as light-dark() using Codex's color scheme.
+      const probe = document.createElement("meta");
+      probe.style.colorScheme = style.colorScheme;
+      probe.style.color = color;
+      document.head.append(probe);
+      color = window.getComputedStyle(probe).color;
+      probe.remove();
+      rgb = parseRgb(color);
+    }
+    if (!rgb) {
+      // Let Chromium convert CSS colors such as OKLCH or Display P3 into sRGB.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, alpha] = context.getImageData(0, 0, 1, 1).data;
+      rgb = { r, g, b, alpha: alpha / 255 };
+    }
+    if (rgb.alpha === 0) return null;
+    return rgb.alpha === 1 ? rgbToHex(rgb) : `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${rgb.alpha})`;
+  };
+
   const relativeLuminance = ({ r, g, b }) => {
     const channels = [r, g, b].map((value) => {
       const normalized = clamp(value, 0, 255) / 255;
@@ -358,10 +394,10 @@
     };
     // Preferences are supplied by the local injector, never by the theme ZIP.
     // Transparency is the visible wallpaper percentage (30 => alpha .70).
-    const userAlpha = typeof THEME.userTransparency === "number"
-      && Number.isFinite(THEME.userTransparency)
-      && THEME.userTransparency >= 0 && THEME.userTransparency <= 100
-      ? (100 - THEME.userTransparency) / 100 : null;
+    const userAlpha = typeof userTransparency === "number"
+      && Number.isFinite(userTransparency)
+      && userTransparency >= 0 && userTransparency <= 100
+      ? (100 - userTransparency) / 100 : null;
     const panelAlpha = userAlpha ?? explicitAlpha("panel") ?? 0.70;
     const backgroundAlpha = userAlpha ?? explicitAlpha("background") ?? panelAlpha;
     const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
@@ -388,8 +424,10 @@
       const allowExplicit = explicit.has(name) && !(legacyLight && structural.has(name));
       return allowExplicit && typeof colors[name] === "string" ? colors[name] : adaptive[name];
     };
-    const accent = pick("accent");
-    const accentAlt = explicit.has("accentAlt") ? pick("accentAlt") : (explicit.has("accent") ? accent : adaptive.accentAlt);
+    const preferredAccent = userAccent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
+    const accent = preferredAccent ?? pick("accent");
+    const accentAlt = preferredAccent
+      ?? (explicit.has("accentAlt") ? pick("accentAlt") : (explicit.has("accent") ? accent : adaptive.accentAlt));
     const variables = {
       "--ds-bg": pick("background"),
       "--ds-panel": pick("panel"),
@@ -406,13 +444,15 @@
     for (const [name, value] of Object.entries(variables)) {
       if (typeof value === "string" && value) setStyleProperty(root, name, value);
     }
-    if (explicit.has("accent")) {
+    if (preferredAccent || explicit.has("accent")) {
       const accentInk = readableAccentInk(
         accent,
         variables["--ds-panel"],
         panelAlpha ?? 0.94,
       );
       if (accentInk) setStyleProperty(root, "--ds-on-accent", accentInk);
+    } else {
+      root.style.removeProperty("--ds-on-accent");
     }
     const publicColors = {
       "--ds-theme-color-background": `rgb(${rgbString(variables["--ds-bg"])} / ${backgroundAlpha})`,
@@ -1072,12 +1112,20 @@
     ? window.navigation : null;
   const navigationHandler = navigationApi ? () => {
     metrics.navigationEvents += 1;
-    scheduleEnsure({ scope: true, parts: true }, 180);
+    scheduleEnsure({ root: THEME.followNativeAccent && userAccent === null, scope: true, parts: true }, 180);
   } : null;
 
   window[STATE_KEY] = {
     ensure,
     cleanup,
+    setPreferences(transparency, accent, revision) {
+      if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
+      userTransparency = transparency;
+      userAccent = accent;
+      applyTheme(document.documentElement, resolvedShell());
+      this.revision = revision;
+      return true;
+    },
     rootObserver,
     partObserver,
     timer: null,

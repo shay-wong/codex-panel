@@ -12,8 +12,9 @@ const PRESET_ART: &[u8] = include_bytes!("../../../inject/dream-skin/background.
 const RENDERER: &str = include_str!("../../../inject/dream-skin/renderer-inject.js");
 const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
 const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
-const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
+pub(super) const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
 const VERSION: &str = "1.5.21";
+const STYLE_REVISION: u8 = 2;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -59,6 +60,17 @@ pub(super) async fn clear(cdp: &Connection, context: i64) -> Result<(), ApiError
     Ok(())
 }
 
+pub(super) async fn refresh(
+    cdp: &Connection,
+    context: i64,
+    data_dir: &Path,
+) -> Result<(), ApiError> {
+    let installed = cdp
+        .evaluate(&format!("{STATE}?.revision"), Some(context))
+        .await?;
+    sync(cdp, context, data_dir, installed.as_str()).await
+}
+
 pub(super) async fn sync(
     cdp: &Connection,
     context: i64,
@@ -87,9 +99,31 @@ pub(super) async fn sync(
     let transparency = entry["transparency"]
         .as_f64()
         .filter(|value| (0.0..=100.0).contains(value));
-    let revision = format!("{VERSION}:{id}:{}", json!(transparency));
+    let accent = entry["accent"].as_str().filter(|value| {
+        value.strip_prefix('#').is_some_and(|digits| {
+            digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    });
+    let theme_revision = format!("{VERSION}:{STYLE_REVISION}:{id}:");
+    let revision = format!("{theme_revision}{}", json!([transparency, accent]));
     if installed == Some(revision.as_str()) {
         return Ok(());
+    }
+    if installed.is_some_and(|installed| installed.starts_with(&theme_revision)) {
+        let updated = cdp
+            .evaluate(
+                &format!(
+                    "{STATE}?.setPreferences?.({}, {}, {})",
+                    json!(transparency),
+                    json!(accent),
+                    json!(revision)
+                ),
+                Some(context),
+            )
+            .await?;
+        if updated == true {
+            return Ok(());
+        }
     }
     let ThemeAsset {
         mut theme,
@@ -118,7 +152,13 @@ pub(super) async fn sync(
     let theme_fields = theme
         .as_object_mut()
         .ok_or_else(|| skin_error("皮肤配置无效"))?;
+    let follow_native_accent = id != PRESET && css.is_empty()
+        && ["colors", "palette"].iter().all(|key| {
+            theme_fields.get(*key).and_then(Value::as_object).is_none_or(|colors| colors.is_empty())
+        });
     theme_fields.insert("userTransparency".into(), json!(transparency));
+    theme_fields.insert("userAccent".into(), json!(accent));
+    theme_fields.insert("followNativeAccent".into(), json!(follow_native_accent));
     theme_fields.insert("artKey".into(), json!(id));
 
     let mut stylesheet = STYLE.to_string();
@@ -140,7 +180,7 @@ pub(super) async fn sync(
         .replace("__DREAM_SKIN_VERSION_JSON__", &json!(VERSION).to_string())
         .replace(
             "__DREAM_SKIN_STYLE_REVISION_JSON__",
-            &json!(revision).to_string(),
+            &json!(STYLE_REVISION).to_string(),
         )
         .replace(
             "__DREAM_SKIN_PAYLOAD_REVISION_JSON__",
@@ -150,11 +190,13 @@ pub(super) async fn sync(
         .replace("__DREAM_SKIN_ART_JSON__", "art")
         .replace("__DREAM_SKIN_THEME_JSON__", "theme");
     let expression = format!(
-        "((css, art, theme) => {{ if ({STATE}?.revision !== {}) return (\n{renderer}\n); }})({}, {}, {theme})",
+        "((css, art, theme) => {{ if ({STATE}?.revision === {}) return true; return (\n{renderer}\n)?.installed === true; }})({}, {}, {theme})",
         json!(revision),
         json!(owned_markers(&stylesheet)),
         json!(format!("data:{mime};base64,{image}"))
     );
-    cdp.evaluate(&expression, Some(context)).await?;
+    if cdp.evaluate(&expression, Some(context)).await? != true {
+        return Err(skin_error("Codex 未确认应用皮肤"));
+    }
     Ok(())
 }

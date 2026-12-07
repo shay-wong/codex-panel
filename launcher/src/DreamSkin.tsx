@@ -3,7 +3,7 @@ import { AlertDialog, Badge, Box, Button, Flex, Heading, Select, Tabs, Text } fr
 import { readDreamSkinImport, readDreamSkinPackage } from "./dreamSkinImport";
 
 type Site = "gallery" | "studio";
-type Theme = { id: string; name: string; builtin: boolean; transparency: number | null; defaultTransparency: number };
+type Theme = { id: string; name: string; builtin: boolean; transparency: number | null; defaultTransparency: number; accent: string | null };
 type Library = { themes: Theme[]; selectedId: string; enabled: boolean; importedId?: string };
 type CommunityTheme = {
   id: string;
@@ -85,14 +85,13 @@ function DreamSkinSite({ page }: { page: Site }) {
   </div>;
 }
 
-function Transparency({ theme, busy, onSave }: {
-  theme: Theme;
+function Transparency({ transparency, defaultTransparency, busy, onChange }: {
+  transparency: number | null;
+  defaultTransparency: number;
   busy: boolean;
-  onSave: (value: number | null) => Promise<void>;
+  onChange: (value: number | null) => void;
 }) {
-  const saved = theme.transparency ?? theme.defaultTransparency ?? 30;
-  const [draft, setDraft] = useState<number | null>(null);
-  const value = draft ?? saved;
+  const value = transparency ?? defaultTransparency;
 
   return <Box>
     <Flex align="center" justify="between" gap="2" wrap="wrap">
@@ -101,16 +100,9 @@ function Transparency({ theme, busy, onSave }: {
     </Flex>
     <input id="dreamSkinTransparency" className="dream-skin-transparency" type="range"
       min={0} max={100} value={value} aria-valuetext={value + "%"} disabled={busy}
-      onChange={event => setDraft(event.currentTarget.valueAsNumber)} />
-    <Flex align="center" gap="2" wrap="wrap">
-      <Button size="1" variant="soft" disabled={busy || value === saved}
-        onClick={() => void onSave(value).then(() => setDraft(null)).catch(() => {})}>保存</Button>
-      <Button size="1" variant="ghost" disabled={busy || (theme.transparency === null && draft === null)}
-        onClick={() => {
-          if (theme.transparency === null) setDraft(null);
-          else void onSave(null).then(() => setDraft(null)).catch(() => {});
-        }}>恢复默认</Button>
-    </Flex>
+      onChange={event => onChange(event.currentTarget.valueAsNumber)} />
+    <Button size="1" variant="ghost" disabled={busy || transparency === null}
+      onClick={() => onChange(null)}>恢复默认</Button>
   </Box>;
 }
 
@@ -121,6 +113,7 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
 }) {
   const [tab, setTab] = useState("local");
   const [library, setLibrary] = useState<Library | null>(null);
+  const [transparencyDraft, setTransparencyDraft] = useState<{ id: string; value: number | null } | null>(null);
   const [themeId, setThemeId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; url?: string; error?: string } | null>(null);
   const [operation, setOperation] = useState("");
@@ -131,12 +124,14 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
   const imagePicker = useRef<HTMLInputElement>(null);
   const packagePicker = useRef<HTMLInputElement>(null);
   const localTab = useRef<HTMLButtonElement>(null);
+  const pendingTransparency = useRef<typeof transparencyDraft>(null);
+  const savingTransparency = useRef(false);
 
   const selected = library?.themes.find(theme => theme.id === library.selectedId);
   const theme = library?.themes.find(theme => theme.id === themeId) ?? selected;
   const enabled = library?.enabled ?? false;
   const active = Boolean(enabled && theme?.id === selected?.id);
-  const busy = Boolean(operation);
+  const busy = Boolean(operation || transparencyDraft);
 
   useEffect(() => {
     let cancelled = false;
@@ -184,18 +179,44 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
     }
   }
 
-  async function importLocal(event: ChangeEvent<HTMLInputElement>) {
+  async function importLocal(event: ChangeEvent<HTMLInputElement>, apply: boolean) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
-    const state = await run("正在导入皮肤…", async () => action({ action: "import", ...await readDreamSkinImport(file) }));
-    if (state?.importedId) setThemeId(state.importedId);
+    await run(apply ? "正在应用图片…" : "正在导入皮肤…", async () => {
+      const state = await action({ action: "import", ...await readDreamSkinImport(file) });
+      if (!state.importedId) return state;
+      setThemeId(state.importedId);
+      if (!apply) return state;
+      setLibrary(state);
+      return action({ action: "apply", id: state.importedId });
+    });
   }
 
-  async function saveTransparency(value: number | null) {
-    if (!theme || !await run("正在保存透明度…", () => action({ action: "transparency", id: theme.id, value }))) {
-      throw new Error("Dream Skin transparency was not saved");
+  async function changeTransparency(id: string, value: number | null) {
+    const draft = { id, value };
+    setTransparencyDraft(draft);
+    pendingTransparency.current = draft;
+    if (savingTransparency.current) return;
+
+    savingTransparency.current = true;
+    // Coalesce input while the previous value is being saved.
+    while (pendingTransparency.current) {
+      const change = pendingTransparency.current;
+      pendingTransparency.current = null;
+      try {
+        const [next] = await Promise.all([
+          action({ action: "transparency", ...change }),
+          new Promise(resolve => window.setTimeout(resolve, 80)),
+        ]);
+        setLibrary(next);
+        setError("");
+      } catch (cause) {
+        setError(String(cause));
+      }
     }
+    savingTransparency.current = false;
+    setTransparencyDraft(null);
   }
 
   const link = community?.versionId === communityLink ? community : null;
@@ -241,9 +262,9 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
             </Text>}
           </Box>
           <Flex gap="2" wrap="wrap">
-            <input type="file" accept=".png,.jpg,.jpeg,.webp" ref={imagePicker} hidden onChange={event => void importLocal(event)} />
-            <input type="file" accept=".zip" ref={packagePicker} hidden onChange={event => void importLocal(event)} />
-            <Button size="2" variant="soft" disabled={busy || !library} onClick={() => imagePicker.current?.click()}>导入图片</Button>
+            <input type="file" accept=".png,.jpg,.jpeg,.webp" ref={imagePicker} hidden onChange={event => void importLocal(event, true)} />
+            <input type="file" accept=".zip" ref={packagePicker} hidden onChange={event => void importLocal(event, false)} />
+            <Button size="2" variant="soft" disabled={busy || !library} onClick={() => imagePicker.current?.click()}>选图并应用</Button>
             <Button size="2" variant="soft" disabled={busy || !library} onClick={() => packagePicker.current?.click()}>导入主题包</Button>
           </Flex>
         </Flex>
@@ -272,7 +293,23 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
                 <Text size="2" color="red" role="alert">无法预览皮肤。{preview.error}</Text>
             ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
           </div>
-          <Transparency key={theme.id} theme={theme} busy={busy} onSave={saveTransparency} />
+          <Transparency
+            transparency={transparencyDraft?.id === theme.id ? transparencyDraft.value : theme.transparency}
+            defaultTransparency={theme.defaultTransparency}
+            busy={Boolean(operation)}
+            onChange={value => void changeTransparency(theme.id, value)}
+          />
+          <Flex align="center" gap="2" wrap="wrap">
+            <Text as="label" htmlFor="dreamSkinAccent" size="2">强调色</Text>
+            <input id="dreamSkinAccent" type="color" className="dream-skin-accent"
+              aria-label="自定义强调色" value={theme.accent ?? "#808080"} disabled={busy}
+              onChange={event => {
+                const accent = event.currentTarget.value;
+                void run("正在调整强调色…", () => action({ action: "accent", id: theme.id, accent }));
+              }} />
+            <Button size="1" variant="ghost" disabled={busy || !theme.accent}
+              onClick={() => void run("正在恢复默认色…", () => action({ action: "accent", id: theme.id, accent: null }))}>恢复默认色</Button>
+          </Flex>
           {!theme.builtin && <Box>
             <AlertDialog.Root open={deleteTheme !== null} onOpenChange={open => { if (!open && !busy) setDeleteTheme(null); }}>
               <AlertDialog.Trigger>

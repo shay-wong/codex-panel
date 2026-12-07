@@ -32,6 +32,8 @@ struct Theme {
     name: String,
     builtin: bool,
     transparency: Option<f64>,
+    #[serde(default)]
+    accent: Option<String>,
     default_transparency: u8,
 }
 
@@ -191,6 +193,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 name: theme["name"].as_str().ok_or("内置皮肤名称无效。")?.into(),
                 builtin: true,
                 transparency: None,
+                accent: None,
                 default_transparency: default_transparency(&theme),
             }],
             imported_id: None,
@@ -496,8 +499,9 @@ pub(super) async fn dream_skin_action(
     theme: Option<Value>,
     image: Option<String>,
     css: Option<String>,
+    accent: Option<String>,
 ) -> Result<Library, String> {
-    with_library(&state, move |directory| {
+    let (library, refresh) = with_library(&state, move |directory| {
         let mut library = load_library(directory)?;
         let manifest = directory.join("library.json");
         if action == "import" {
@@ -515,7 +519,7 @@ pub(super) async fn dream_skin_action(
                 let path = directory.join(format!("{}.json", theme.id));
                 if read_json::<Asset>(&path, MAX_ASSET_BYTES)?.as_ref() == Some(&asset) {
                     library.imported_id = Some(theme.id.clone());
-                    return Ok(library);
+                    return Ok((library, false));
                 }
             }
             let id = Uuid::new_v4().to_string();
@@ -529,6 +533,7 @@ pub(super) async fn dream_skin_action(
                     .into(),
                 builtin: false,
                 transparency: None,
+                accent: None,
                 default_transparency: default_transparency(&asset.theme),
             });
             // Publish the immutable asset before committing any reference to it.
@@ -538,8 +543,9 @@ pub(super) async fn dream_skin_action(
                 return Err(error);
             }
             library.imported_id = Some(id);
-            return Ok(library);
+            return Ok((library, false));
         }
+        let mut refresh = matches!(action.as_str(), "apply" | "pause");
         if action == "pause" {
             library.enabled = false;
         } else {
@@ -558,7 +564,25 @@ pub(super) async fn dream_skin_action(
                     if !valid_transparency(value) {
                         return Err("透明度须在 0% 至 100% 之间。".into());
                     }
+                    refresh = library.enabled
+                        && library.selected_id == id
+                        && library.themes[index].transparency != value;
                     library.themes[index].transparency = value;
+                }
+                "accent" => {
+                    let accent = accent
+                        .map(|value| {
+                            if hex_color(&value).is_some_and(|digits| digits.len() == 6) {
+                                Ok(value.to_ascii_lowercase())
+                            } else {
+                                Err("自定义主色须为六位十六进制颜色。")
+                            }
+                        })
+                        .transpose()?;
+                    refresh = library.enabled
+                        && library.selected_id == id
+                        && library.themes[index].accent != accent;
+                    library.themes[index].accent = accent;
                 }
                 "remove" => {
                     if library.themes[index].builtin
@@ -573,13 +597,25 @@ pub(super) async fn dream_skin_action(
                     // Remove the reference first so the injector never sees a missing selection.
                     save_json(&manifest, &library, MAX_LIBRARY_BYTES)?;
                     remove_asset(&directory.join(format!("{id}.json")));
-                    return Ok(library);
+                    return Ok((library, false));
                 }
                 _ => return Err("不支持此皮肤操作。".into()),
             }
         }
         save_json(&manifest, &library, MAX_LIBRARY_BYTES)?;
-        Ok(library)
+        Ok((library, refresh))
     })
-    .await
+    .await?;
+    if refresh {
+        // A saved skin is picked up by the injector when a Codex window reconnects.
+        let state = Arc::clone(state.inner());
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _ = crate::send_injector_control_request(&state, "sync-dream-skin", None);
+            #[cfg(target_os = "windows")]
+            let _ = crate::write_windows_control(&state, "sync-dream-skin");
+        })
+        .await;
+    }
+    Ok(library)
 }

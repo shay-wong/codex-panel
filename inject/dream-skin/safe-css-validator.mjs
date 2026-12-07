@@ -589,8 +589,8 @@ function compileRuntimeCss(parsed) {
     const toolbarColor = part === "composer-toolbar"
       ? declarations.find(({ property }) => property === "color") : null;
     if (toolbarColor) {
-      const controls = `${selector} :where(button:not([class~="bg-token-foreground"]), ` +
-        `button:not([class~="bg-token-foreground"]) *)`;
+      const ordinary = "button:not(.bg-token-foreground, .bg-composer-primary)";
+      const controls = `${selector} :where(${ordinary}, ${ordinary} *)`;
       compiledRules.push(`  ${controls} {\n    color: ${toolbarColor.value} !important;\n  }`);
     }
   }

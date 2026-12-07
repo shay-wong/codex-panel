@@ -196,12 +196,12 @@ pub async fn install(cdp: &Connection, environment: &Environment) -> Result<i64,
     Ok(context)
 }
 
-pub async fn heartbeat(
+pub async fn post_heartbeat(
     cdp: &Connection,
     context: i64,
     environment: &Environment,
     startup: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Result<Value, ApiError> {
     let preferences = environment.renderer_preferences().await;
     let mut message = json!({"type":"__codexPanelHostHeartbeatV1","capability":environment.capability,
         "at":chrono::Utc::now().timestamp_millis(),"startupToken":startup,
@@ -223,10 +223,19 @@ pub async fn heartbeat(
     if matches!(preferences["terminalLayout"].as_str(), Some("system" | "bottom" | "right")) {
         message["terminalLayout"] = preferences["terminalLayout"].clone();
     }
-    let installed = cdp.evaluate(
-        &format!("window.postMessage({},window.location.origin); window.__CODEX_PANEL_DREAM_SKIN_STATE__?.revision", message),
+    cdp.evaluate(
+        &format!("window.postMessage({message},window.location.origin); {}?.revision", dream_skin::STATE),
         Some(context),
-    ).await?;
+    ).await
+}
+
+pub async fn heartbeat(
+    cdp: &Connection,
+    context: i64,
+    environment: &Environment,
+    startup: Option<&str>,
+) -> Result<(), ApiError> {
+    let installed = post_heartbeat(cdp, context, environment, startup).await?;
     if let Err(error) = dream_skin::sync(cdp, context, &environment.data_dir, installed.as_str()).await {
         eprintln!("Panel Dream Skin: {}", error.message);
     }
