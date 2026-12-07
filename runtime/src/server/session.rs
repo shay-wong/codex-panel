@@ -1,7 +1,10 @@
 use super::{store, AppState};
 use crate::ApiError;
 use serde_json::{json, Value};
-use std::{io::SeekFrom, path::PathBuf};
+use std::{
+    io::SeekFrom,
+    path::{Path, PathBuf},
+};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 async fn find(state: &AppState, thread: &str) -> Result<Option<PathBuf>, ApiError> {
@@ -25,7 +28,14 @@ async fn find(state: &AppState, thread: &str) -> Result<Option<PathBuf>, ApiErro
     Ok(None)
 }
 
-pub async fn binding(state: &AppState, thread: &str) -> Result<Option<Value>, ApiError> {
+pub async fn binding(
+    state: &AppState,
+    thread: &str,
+    task: &Value,
+) -> Result<Option<Value>, ApiError> {
+    if let Some(origin) = published_planning_origin(state, thread, task)? {
+        return published_planning_binding(state, thread, &origin).await;
+    }
     {
         let runtime = state
             .host_runtime
@@ -50,19 +60,14 @@ pub async fn binding(state: &AppState, thread: &str) -> Result<Option<Value>, Ap
             }
         }
     }
-    let value = store::read(
-        &state.config.codex_home.join(".codex-global-state.json"),
-        json!({}),
-    )
-    .await?;
-    let assignment = &value["thread-project-assignments"][thread];
-    if assignment["projectKind"] != "local"
-        || !assignment["projectId"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
-    {
+    let global = codex_global_state(state).await?;
+    let assignment = &global["thread-project-assignments"][thread];
+    let Some(project) = assignment["projectId"]
+        .as_str()
+        .filter(|id| assignment["projectKind"] == "local" && !id.trim().is_empty())
+    else {
         return Ok(None);
-    }
+    };
     let Some(path) = find(state, thread).await? else {
         return Ok(None);
     };
@@ -76,15 +81,102 @@ pub async fn binding(state: &AppState, thread: &str) -> Result<Option<Value>, Ap
         if record["type"] == "session_meta" && record["payload"]["id"] == thread {
             if let Some(cwd) = record["payload"]["cwd"]
                 .as_str()
-                .filter(|s| std::path::Path::new(s).is_absolute())
+                .filter(|s| Path::new(s).is_absolute())
             {
-                return Ok(Some(
-                    json!({"threadId":thread,"codexProjectId":assignment["projectId"],"codexProjectKind":"local","codexHostId":"local","workspacePath":cwd}),
-                ));
+                return Ok(Some(local_binding(thread, project, cwd)));
             }
         }
     }
     Ok(None)
+}
+
+async fn codex_global_state(state: &AppState) -> Result<Value, ApiError> {
+    store::read(
+        &state.config.codex_home.join(".codex-global-state.json"),
+        json!({}),
+    )
+    .await
+}
+
+fn published_planning_origin(
+    state: &AppState,
+    thread: &str,
+    task: &Value,
+) -> Result<Option<Value>, ApiError> {
+    let registered = state.db("getAiChatThread", &[json!(thread)])?;
+    let origin = &registered["origin"];
+    let Some(project) = origin["projectId"].as_str().filter(|_| {
+        registered["codexThreadId"] == thread
+            && registered["purpose"] == "formal"
+            && registered["archivedAt"].is_null()
+            && origin["codexProjectKind"] != "remote"
+            && origin["projectId"] == task["projectId"]
+    }) else {
+        return Ok(None);
+    };
+    let context = state.db("getJiraContext", &[task["id"].clone()])?;
+    let plan = &context["plan"];
+    if plan["status"] != "published"
+        || plan["threadId"] != thread
+        || !plan["items"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item["taskId"] == task["id"] && item["projectId"] == project)
+        })
+    {
+        return Ok(None);
+    }
+    Ok(Some(origin.clone()))
+}
+
+async fn published_planning_binding(
+    state: &AppState,
+    thread: &str,
+    origin: &Value,
+) -> Result<Option<Value>, ApiError> {
+    let project = origin["projectId"].as_str().unwrap();
+    let descriptor = std::env::var_os("CODEX_PANEL_RUNTIME_FILE")
+        .or_else(|| std::env::var_os("CODEX_TASKBOARD_RUNTIME_FILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.config.data_dir.join("launcher-runtime.json"));
+    let Ok(result) = crate::injector::control_request(
+        &descriptor,
+        "app-server",
+        json!({"hostId":"local","method":"thread/read","params":{"threadId":thread,"includeTurns":false},"timeoutMs":3000}),
+    )
+    .await else {
+        return Ok(None);
+    };
+    let native = &result["thread"];
+    let Some(cwd) = native["cwd"].as_str().filter(|cwd| {
+        native["id"] == thread && Path::new(cwd).is_absolute() && !cwd.contains('\0')
+    }) else {
+        return Ok(None);
+    };
+    if native["projectId"].is_null() {
+        // The registered plan identifies the project when the native chat is still ungrouped.
+        let Some(workspace) = origin["workspacePath"].as_str() else {
+            return Ok(None);
+        };
+        let Ok(actual) = tokio::fs::canonicalize(cwd).await else {
+            return Ok(None);
+        };
+        if tokio::fs::canonicalize(workspace).await.ok().as_ref() != Some(&actual) {
+            return Ok(None);
+        }
+    } else if native["projectId"] != project {
+        let global = codex_global_state(state).await?;
+        let host = format!("local:{}", state.config.codex_home.display());
+        let mapped = &global["app-server-project-id-by-legacy-project-id-by-host"][host][project];
+        if !native["projectId"].is_string() || native["projectId"] != *mapped {
+            return Ok(None);
+        }
+    }
+    Ok(Some(local_binding(thread, project, cwd)))
+}
+
+fn local_binding(thread: &str, project: &str, cwd: &str) -> Value {
+    json!({"threadId":thread,"codexProjectId":project,"codexProjectKind":"local","codexHostId":"local","workspacePath":cwd})
 }
 
 pub async fn progress(state: &AppState, thread: &str) -> Result<Value, ApiError> {

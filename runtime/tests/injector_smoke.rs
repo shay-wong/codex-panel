@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
 };
 use base64::Engine;
+use codex_panel_runtime::database::Database;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{
@@ -50,6 +51,8 @@ struct Page {
     fetch_disables: usize,
     fulfilled_scripts: usize,
     rewritten_entry: bool,
+    planning_thread: Value,
+    planning_thread_reads: usize,
 }
 #[derive(Clone)]
 struct Fake {
@@ -191,6 +194,14 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                         state.reload_probe.notify_one();
                         json!(reload)
                     }
+                    else if let Some((_, call)) = expression.split_once(r#"const method = "thread/read", params = "#) {
+                        let (params, _) = call.split_once(';').unwrap();
+                        let params: Value = serde_json::from_str(params).unwrap();
+                        assert_eq!(params, json!({"threadId":page.planning_thread["id"],"includeTurns":false}));
+                        assert!(expression.contains(r#"hostId: "local""#));
+                        page.planning_thread_reads += 1;
+                        json!({"ok":true,"result":{"thread":page.planning_thread}})
+                    }
                     else if expression.contains("__codexPanelInjection__"){json!(true)}else{Value::Null};
                     if waiting_for_navigation{json!({"exceptionDetails":{"exception":{"description":"Error: 无法连接 Codex 原生导航，请等待页面加载后重试"}}})}
                     else{json!({"result":{"type":"object","value":value}})}
@@ -318,33 +329,42 @@ fn write_archive(app: &Path, with_tabs: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_cli_publishes_owned_control_and_cleans_shutdown() {
-    run_smoke(false, None).await;
+    run_smoke(Smoke::Startup).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_startup_waits_for_navigation_and_allows_private_frame_scripts() {
-    run_smoke(true, None).await;
+    run_smoke(Smoke::DelayedNavigation).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn injector_adapts_after_connecting_and_reuses_revision_across_reconnect() {
-    run_smoke(false, Some(AdapterStartup::Ordinary)).await;
+    run_smoke(Smoke::Adapters).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_update_applies_prepared_adapters_once_submission_is_confirmed() {
-    run_smoke(false, Some(AdapterStartup::AfterUpdate)).await;
+    run_smoke(Smoke::AfterUpdate).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn published_jira_issue_starts_in_the_same_planning_conversation() {
+    run_smoke(Smoke::PlanningBinding).await;
 }
 
 #[derive(PartialEq)]
-enum AdapterStartup {
-    Ordinary,
+enum Smoke {
+    Startup,
+    DelayedNavigation,
+    Adapters,
     AfterUpdate,
+    PlanningBinding,
 }
 
-async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStartup>) {
-    let after_update = adapter_startup == Some(AdapterStartup::AfterUpdate);
-    let adapt_modules = adapter_startup.is_some();
+async fn run_smoke(scenario: Smoke) {
+    let delayed_navigation = scenario == Smoke::DelayedNavigation;
+    let after_update = scenario == Smoke::AfterUpdate;
+    let adapt_modules = after_update || scenario == Smoke::Adapters;
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
     tokio::fs::create_dir(root.join("inject")).await.unwrap();
@@ -362,12 +382,27 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let planning = (scenario == Smoke::PlanningBinding).then(|| seed_planning(root, &data));
+    let panel_port = if planning.is_some() {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    } else {
+        port
+    };
     let state = Fake {
         page: Arc::new(Mutex::new(Page {
             navigation_waits: if delayed_navigation { 2 } else { 0 },
             reload_delay_ms: if adapt_modules { 2200 } else { 0 },
             submission_pending: adapt_modules,
             tabs_mounted: after_update,
+            planning_thread: planning.as_ref().map(|plan| json!({
+                "id":PLANNING_THREAD,
+                "cwd":plan.workspace,
+                "projectId":null
+            })).unwrap_or(Value::Null),
             ..Page::default()
         })),
         port,
@@ -384,9 +419,15 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
     });
     let descriptor = data.join("launcher-runtime.json");
     // 使用假的应用路径与既有 mock 服务，绝不启动用户 Codex 或读取用户配置。
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codex-panel-runtime"));
+    command.env_clear();
+    if planning.is_some() {
+        command
+            .env("CODEX_PANEL_INSTANCE_TOKEN", "isolated-planning-fixture")
+            .env("CODEX_PANEL_INSTANCE_SECRET", "fa17decaf17decaf17decaf17decaf17de");
+    }
     let mut child = Child(
-        Command::new(env!("CARGO_BIN_EXE_codex-panel-runtime"))
-            .env_clear()
+        command
             .env("HOME", root)
             .env("USERPROFILE", root)
             .env("CODEX_HOME", root.join("codex"))
@@ -395,7 +436,8 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
             .env("CODEX_PANEL_DATA_DIR", &data)
             .env("CODEX_PANEL_CODEX_PROFILE", root.join("profile"))
             .env("CODEX_PANEL_RUNTIME_FILE", &descriptor)
-            .env("CODEX_PANEL_PORT", port.to_string())
+            .env("CODEX_PANEL_HOST", "127.0.0.1")
+            .env("CODEX_PANEL_PORT", panel_port.to_string())
             .env("CODEX_PANEL_SHARED_SESSION_BACKEND", "0")
             .current_dir(root)
             .args([
@@ -415,12 +457,12 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
                 vec![]
             })
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(if planning.is_some() { Stdio::null() } else { Stdio::piped() })
+            .stderr(if planning.is_some() { Stdio::inherit() } else { Stdio::null() })
             .spawn()
             .unwrap(),
     );
-    let log = EventLog::capture(child.0.stdout.take().unwrap());
+    let log = child.0.stdout.take().map(EventLog::capture);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut ready = false;
     while tokio::time::Instant::now() < deadline {
@@ -440,9 +482,9 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
     }
     assert!(ready, "mock renderer did not become ready");
     if after_update {
-        verify_adapters_after_update(&mut child, &state, &descriptor, &log).await;
+        verify_adapters_after_update(&mut child, &state, &descriptor, log.as_ref().unwrap()).await;
     } else if adapt_modules {
-        verify_adapters(&mut child, &state, &descriptor, &log, &app).await;
+        verify_adapters(&mut child, &state, &descriptor, log.as_ref().unwrap(), &app).await;
     }
     if delayed_navigation {
         let page = state.page.lock().unwrap();
@@ -466,8 +508,16 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
     let saved: Value =
         serde_json::from_slice(&tokio::fs::read(&descriptor).await.unwrap()).unwrap();
     assert_eq!(saved["pid"], child.0.id());
-    let opened = exchange(&descriptor, "open").await.unwrap();
-    assert_eq!(opened["status"]["pageVisible"], true);
+    let verification = if let Some(plan) = planning {
+        assert_eq!(saved["url"], format!("http://127.0.0.1:{panel_port}/isolated-planning-fixture"));
+        let descriptor = descriptor.clone();
+        let state = state.clone();
+        tokio::spawn(async move { verify_planning_binding(&state, &descriptor, &plan).await }).await
+    } else {
+        let opened = exchange(&descriptor, "open").await.unwrap();
+        assert_eq!(opened["status"]["pageVisible"], true);
+        Ok(())
+    };
     exchange(&descriptor, "shutdown").await.unwrap();
     for _ in 0..100 {
         if child.0.try_wait().unwrap().is_some() {
@@ -479,6 +529,203 @@ async fn run_smoke(delayed_navigation: bool, adapter_startup: Option<AdapterStar
     assert!(!descriptor.exists());
     assert!(!data.join(".codex-panel.sock").exists());
     fake_server.abort();
+    if let Err(panic) = verification {
+        std::panic::resume_unwind(panic.into_panic());
+    }
+}
+
+const PLANNING_THREAD: &str = "00000000-0000-4000-8000-000000000019";
+const PLANNING_PROJECT: &str = "local-fixture-repository";
+const NATIVE_PROJECT: &str = "00000000-0000-4000-8000-000000000029";
+const JIRA_ID: &str = "jira:fixture:19";
+
+struct PlanningFixture {
+    workspace: std::path::PathBuf,
+    plan_version: Value,
+}
+
+fn seed_planning(root: &Path, data: &Path) -> PlanningFixture {
+    let workspace = root.join("workspace");
+    let codex_home = root.join("codex");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::create_dir(&codex_home).unwrap();
+    std::fs::write(
+        codex_home.join(".codex-global-state.json"),
+        json!({
+            "local-projects":{PLANNING_PROJECT:{"rootPaths":[workspace]}},
+            "app-server-project-id-by-legacy-project-id-by-host": {
+                (format!("local:{}", codex_home.display())):{PLANNING_PROJECT:NATIVE_PROJECT}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut database = Database::open(&data.join("panel.sqlite")).unwrap();
+    let mut call = |method: &str, args: &[Value]| {
+        database
+            .call(method, args)
+            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    };
+    let agent = json!({"type":"agent","id":"codex-agent","name":"Codex Agent","avatarUrl":null});
+    call(
+        "createProject",
+        &[json!({"id":PLANNING_PROJECT,"name":"Fixture repository","workspacePath":workspace})],
+    );
+    call(
+        "syncJiraTasks",
+        &[
+            json!([{"id":JIRA_ID,"identifier":"JIRA:fixture:19","externalId":"19","externalKey":"FIX-19",
+            "externalOrigin":"fixture","externalUrl":"https://example.invalid/FIX-19",
+            "externalStatus":"Open","title":"Fixture requirement","description":"A planned backend task",
+            "status":"backlog","priority":"medium","sortOrder":1000,
+            "creator":agent,"assignee":agent,"labels":[],"dueDate":null,
+            "externalUpdatedAt":"2026-12-04T09:57:00.000Z","createdAt":"2026-12-04T09:57:00.000Z",
+            "updatedAt":"2026-12-04T09:57:00.000Z","archived":false}]),
+            json!({"originId":"fixture","projectName":"Fixture Jira"}),
+        ],
+    );
+    let jira = call("getTask", &[json!(JIRA_ID)]);
+    call(
+        "setJiraProjects",
+        &[
+            jira["id"].clone(),
+            jira["version"].clone(),
+            json!([PLANNING_PROJECT]),
+            agent,
+        ],
+    );
+    let jira = call("getTask", &[json!(JIRA_ID)]);
+    call(
+        "createAiChatThread",
+        &[json!({
+            "id":PLANNING_THREAD,"codexThreadId":PLANNING_THREAD,"title":"Jira planning","purpose":"formal",
+            "origin":{"projectId":PLANNING_PROJECT,"projectName":"Fixture repository","workspacePath":workspace},
+            "model":"fixture-model","reasoningEffort":"low","sandbox":"read-only"
+        })],
+    );
+    let started = call(
+        "beginJiraPlanning",
+        &[
+            jira["id"].clone(),
+            jira["version"].clone(),
+            json!(PLANNING_THREAD),
+        ],
+    );
+    let plan = call(
+        "saveJiraPlanSpec",
+        &[
+            jira["id"].clone(),
+            started["plan"]["version"].clone(),
+            json!("# Fixture Spec"),
+        ],
+    );
+    PlanningFixture {
+        workspace,
+        plan_version: plan["version"].clone(),
+    }
+}
+
+async fn verify_planning_binding(state: &Fake, descriptor: &Path, fixture: &PlanningFixture) {
+    let saved: Value = serde_json::from_slice(&std::fs::read(descriptor).unwrap()).unwrap();
+    let base = saved["url"].as_str().unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let items = ["ungrouped", "assigned"].map(|key| json!({
+        "key":key,"projectId":PLANNING_PROJECT,"title":key,"description":"Implement fixture Spec",
+        "priority":"medium","labels":[],"blockedBy":[]
+    }));
+    let response = client
+        .post(format!("{base}/api/tasks/{JIRA_ID}/jira-planning/publish"))
+        .json(&json!({"version":fixture.plan_version,"items":items}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let published: Value = response.json().await.unwrap();
+    assert_eq!(status, 200, "{published}");
+    let binding = json!({
+        "threadId":PLANNING_THREAD,"codexProjectId":PLANNING_PROJECT,"codexProjectKind":"local",
+        "codexHostId":"local","workspacePath":fixture.workspace
+    });
+    let items = published["plan"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for (item, project_id) in items.iter().zip([Value::Null, json!(NATIVE_PROJECT)]) {
+        state.page.lock().unwrap().planning_thread["projectId"] = project_id;
+        let issue = item["task"]["identifier"].as_str().unwrap();
+        assert_eq!(item["task"]["status"], "backlog");
+        let bound = planning_cli(
+            descriptor,
+            &fixture.workspace,
+            &["conversation", "bind", issue],
+        )
+        .await;
+        assert_eq!(bound["task"]["status"], "backlog");
+        assert_eq!(bound["task"]["threadBinding"], binding);
+        let version = bound["task"]["version"].as_u64().unwrap().to_string();
+        let moved = planning_cli(
+            descriptor,
+            &fixture.workspace,
+            &[
+                "issue",
+                "move",
+                issue,
+                "--status",
+                "in_progress",
+                "--if-version",
+                &version,
+                "--binding-thread-id",
+                bound["task"]["threadBinding"]["threadId"].as_str().unwrap(),
+                "--binding-codex-project-id",
+                bound["task"]["threadBinding"]["codexProjectId"]
+                    .as_str()
+                    .unwrap(),
+                "--binding-codex-project-kind",
+                bound["task"]["threadBinding"]["codexProjectKind"]
+                    .as_str()
+                    .unwrap(),
+                "--binding-codex-host-id",
+                bound["task"]["threadBinding"]["codexHostId"]
+                    .as_str()
+                    .unwrap(),
+                "--binding-workspace-path",
+                bound["task"]["threadBinding"]["workspacePath"]
+                    .as_str()
+                    .unwrap(),
+            ],
+        )
+        .await;
+        assert_eq!(moved["task"]["status"], "in_progress");
+        assert_eq!(moved["task"]["threadBinding"], binding);
+    }
+    let page = state.page.lock().unwrap();
+    assert_eq!(page.planning_thread_reads, 2);
+    assert!(
+        !page.visible,
+        "claiming must work before the Panel iframe is opened"
+    );
+}
+
+async fn planning_cli(descriptor: &Path, workspace: &Path, args: &[&str]) -> Value {
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_panelctl"))
+        .env_clear()
+        .env("CODEX_PANEL_RUNTIME_FILE", descriptor)
+        .env("CODEX_THREAD_ID", PLANNING_THREAD)
+        .current_dir(workspace)
+        .args(args)
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn adapters_finished(event: &Value) -> bool {

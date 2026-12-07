@@ -1587,16 +1587,9 @@ async fn task_action(
     if action == "bind-thread" {
         v::allowed(&body, &["threadId", "replaceThreadId"])?;
         let thread = v::required_string(body.get("threadId"), "threadId", 256)?;
-        let mut input = json!({"threadId":thread});
-        resolve_attribution(state, &mut input)?;
-        if input.get("threadBinding").is_none() {
-            if let Some(binding) = super::session::binding(state, &thread).await? {
-                input["threadBinding"] = binding;
-            }
-        }
-        let binding = input
-            .get("threadBinding")
-            .filter(|binding| binding["codexProjectId"].is_string())
+        let current = task(state, id)?;
+        let binding = super::session::binding(state, &thread, &current)
+            .await?
             .ok_or_else(|| {
                 ApiError::new(
                     409,
@@ -1604,7 +1597,6 @@ async fn task_action(
                     "当前 Codex 会话没有完整的项目、主机和工作区身份，无法绑定议题",
                 )
             })?;
-        let current = task(state, id)?;
         if !current["archivedAt"].is_null() {
             return Err(ApiError::new(
                 409,
@@ -1653,7 +1645,7 @@ async fn task_action(
                 current["version"].clone(),
                 json!({}),
                 json!(thread),
-                binding.clone(),
+                binding,
                 v::actor(headers)?,
                 Value::Null,
                 json!(replacement.is_some()),
