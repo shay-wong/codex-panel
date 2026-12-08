@@ -20,7 +20,7 @@
     "data-dream-skin", SHELL_ATTR, "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
-    "data-dream-art-ready", "data-dream-custom-colors",
+    "data-dream-art-ready", "data-dream-custom-colors", "data-dream-composer-clear",
   ];
   const initialRoute = new URLSearchParams(String(location.search || ""))
     .get("initialRoute") || "";
@@ -39,8 +39,9 @@
   const STYLE_REVISION = __DREAM_SKIN_STYLE_REVISION_JSON__;
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
   const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
-  let userTransparency = THEME.userTransparency;
-  let userOverlayTransparency = THEME.userOverlayTransparency;
+  let userBackgroundOpacity = THEME.userBackgroundOpacity;
+  let userOverlayOpacity = THEME.userOverlayOpacity;
+  let userComposerOpacity = THEME.userComposerOpacity;
   let userColors = THEME.userColors ?? {};
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
@@ -74,7 +75,7 @@
   const ANALYSIS_CACHE_KEY = "__CODEX_DREAM_SKIN_ANALYSIS_CACHE__";
   const THEME_VARIABLES = [
     "--ds-upload-panel-alpha", "--ds-upload-bg-alpha", "--ds-upload-panel-alt-alpha",
-    "--ds-user-surface-alpha", "--ds-overlay-alpha", "--ds-overlay-filter-off",
+    "--ds-user-surface-alpha", "--ds-overlay-alpha", "--ds-overlay-filter-off", "--ds-composer-alpha",
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
     "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
@@ -376,6 +377,9 @@
     return detectShellAppearance();
   };
 
+  const opacityAlpha = (opacity) =>
+    typeof opacity === "number" && opacity >= 0 && opacity <= 100 ? opacity / 100 : null;
+
   const applyTheme = (root, shell) => {
     const declaredColors = THEME.colors && typeof THEME.colors === "object" ? THEME.colors : {};
     const legacyPalette = THEME.palette && typeof THEME.palette === "object" ? THEME.palette : {};
@@ -397,21 +401,22 @@
       return supplied ? parseRgb(source)?.alpha ?? null : null;
     };
     // Preferences are supplied by the local injector, never by the theme ZIP.
-    // Transparency is the visible wallpaper percentage (30 => alpha .70).
-    const userAlpha = typeof userTransparency === "number"
-      && Number.isFinite(userTransparency)
-      && userTransparency >= 0 && userTransparency <= 100
-      ? (100 - userTransparency) / 100 : null;
+    const userAlpha = opacityAlpha(userBackgroundOpacity);
+    const overlayAlpha = opacityAlpha(userOverlayOpacity);
+    const composerAlpha = opacityAlpha(userComposerOpacity);
     const panelAlpha = userAlpha ?? explicitAlpha("panel") ?? 0.70;
     const backgroundAlpha = userAlpha ?? explicitAlpha("background") ?? panelAlpha;
     const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
     if (userAlpha !== null) setStyleProperty(root, "--ds-user-surface-alpha", String(userAlpha));
     else root.style.removeProperty("--ds-user-surface-alpha");
-    if (typeof userOverlayTransparency === "number" && userOverlayTransparency >= 0 && userOverlayTransparency <= 100) {
-      setStyleProperty(root, "--ds-overlay-alpha", String((100 - userOverlayTransparency) / 100));
-    } else root.style.removeProperty("--ds-overlay-alpha");
-    if (userOverlayTransparency === 100) setStyleProperty(root, "--ds-overlay-filter-off", "none");
+    if (overlayAlpha !== null) setStyleProperty(root, "--ds-overlay-alpha", String(overlayAlpha));
+    else root.style.removeProperty("--ds-overlay-alpha");
+    if (overlayAlpha === 0) setStyleProperty(root, "--ds-overlay-filter-off", "none");
     else root.style.removeProperty("--ds-overlay-filter-off");
+    if (composerAlpha !== null) setStyleProperty(root, "--ds-composer-alpha", String(composerAlpha));
+    else root.style.removeProperty("--ds-composer-alpha");
+    if ((composerAlpha ?? panelAlpha) === 0) setAttribute(root, "data-dream-composer-clear", "true");
+    else root.removeAttribute("data-dream-composer-clear");
     const uploadAlphas = {
       "--ds-upload-panel-alpha": panelAlpha,
       "--ds-upload-bg-alpha": backgroundAlpha,
@@ -1150,10 +1155,11 @@
   window[STATE_KEY] = {
     ensure,
     cleanup,
-    setPreferences(transparency, overlayTransparency, colors, revision) {
+    setPreferences(backgroundOpacity, overlayOpacity, composerOpacity, colors, revision) {
       if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
-      userTransparency = transparency;
-      userOverlayTransparency = overlayTransparency;
+      userBackgroundOpacity = backgroundOpacity;
+      userOverlayOpacity = overlayOpacity;
+      userComposerOpacity = composerOpacity;
       userColors = colors;
       applyTheme(document.documentElement, resolvedShell());
       this.revision = revision;

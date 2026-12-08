@@ -22,20 +22,21 @@ export type DreamSkinPalette = {
   overrides: Partial<Record<ColorField, string>>;
 };
 type AdditionalColorField = Exclude<ColorField, "accent">;
-type TransparencyField = "transparency" | "overlay-transparency";
-type PreferenceField = ColorField | TransparencyField;
+type OpacityField = "background-opacity" | "overlay-opacity" | "composer-opacity";
+type PreferenceField = ColorField | OpacityField;
 type PreferenceChange = { id: string } & (
   | { action: "color"; colorKey: AdditionalColorField; color: string | null }
   | { action: "accent"; accent: string | null }
-  | { action: TransparencyField; value: number | null }
+  | { action: OpacityField; value: number | null }
 );
 type Theme = {
   id: string;
   name: string;
   builtin: boolean;
-  transparency: number | null;
-  defaultTransparency: number;
-  overlayTransparency?: number | null;
+  backgroundOpacity?: number | null;
+  defaultBackgroundOpacity: number;
+  overlayOpacity?: number | null;
+  composerOpacity?: number | null;
   accent: string | null;
   colorOverrides?: Partial<Record<AdditionalColorField, string>>;
 };
@@ -128,25 +129,25 @@ function DreamSkinSite({ page }: { page: Site }) {
   </div>;
 }
 
-function Transparency({ id, label, transparency, defaultTransparency, busy, onChange }: {
+function Opacity({ id, label, opacity, defaultOpacity, busy, onChange }: {
   id: string;
   label: string;
-  transparency: number | null;
-  defaultTransparency: number;
+  opacity: number | null;
+  defaultOpacity: number;
   busy: boolean;
   onChange: (value: number | null) => void;
 }) {
-  const value = transparency ?? defaultTransparency;
+  const value = opacity ?? defaultOpacity;
 
   return <Box>
     <Flex align="center" justify="between" gap="2" wrap="wrap">
       <Text as="label" htmlFor={id} size="2">{label}</Text>
       <Text size="2" color="gray">{value}%</Text>
     </Flex>
-    <input id={id} className="dream-skin-transparency" type="range"
+    <input id={id} className="dream-skin-opacity" type="range"
       min={0} max={100} value={value} aria-valuetext={value + "%"} disabled={busy}
       onChange={event => onChange(event.currentTarget.valueAsNumber)} />
-    <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || transparency === null}
+    <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || opacity === null}
       onClick={() => onChange(null)}>恢复默认</Button>
   </Box>;
 }
@@ -179,8 +180,11 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
   const active = Boolean(enabled && theme?.id === selected?.id);
   const appliedPalette = active && connected && palette?.id === theme?.id ? palette : null;
   const busy = Boolean(operation) || preferenceDrafts.size > 0;
-  const transparencyDraft = preferenceDrafts.get("transparency");
-  const overlayTransparencyDraft = preferenceDrafts.get("overlay-transparency");
+  const backgroundOpacityDraft = preferenceDrafts.get("background-opacity");
+  const backgroundOpacity = backgroundOpacityDraft?.action === "background-opacity" && backgroundOpacityDraft.id === theme?.id
+    ? backgroundOpacityDraft.value : theme?.backgroundOpacity ?? null;
+  const overlayOpacityDraft = preferenceDrafts.get("overlay-opacity");
+  const composerOpacityDraft = preferenceDrafts.get("composer-opacity");
 
   useEffect(() => {
     let cancelled = false;
@@ -349,23 +353,31 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
                 <Text size="2" color="red" role="alert">无法预览皮肤。{preview.error}</Text>
             ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
           </div>
-          <Transparency
-            id="dreamSkinTransparency"
-            label="背景透明度"
-            transparency={transparencyDraft?.action === "transparency" && transparencyDraft.id === theme.id
-              ? transparencyDraft.value : theme.transparency}
-            defaultTransparency={theme.defaultTransparency}
+          <Opacity
+            id="dreamSkinBackgroundOpacity"
+            label="背景底色不透明度"
+            opacity={backgroundOpacity}
+            defaultOpacity={theme.defaultBackgroundOpacity}
             busy={Boolean(operation)}
-            onChange={value => void changePreference({ action: "transparency", id: theme.id, value })}
+            onChange={value => changePreference({ action: "background-opacity", id: theme.id, value })}
           />
-          <Transparency
-            id="dreamSkinOverlayTransparency"
-            label="浮层透明度"
-            transparency={overlayTransparencyDraft?.action === "overlay-transparency" && overlayTransparencyDraft.id === theme.id
-              ? overlayTransparencyDraft.value : theme.overlayTransparency ?? null}
-            defaultTransparency={15}
+          <Opacity
+            id="dreamSkinOverlayOpacity"
+            label="浮层不透明度"
+            opacity={overlayOpacityDraft?.action === "overlay-opacity" && overlayOpacityDraft.id === theme.id
+              ? overlayOpacityDraft.value : theme.overlayOpacity ?? null}
+            defaultOpacity={85}
             busy={Boolean(operation)}
-            onChange={value => changePreference({ action: "overlay-transparency", id: theme.id, value })}
+            onChange={value => changePreference({ action: "overlay-opacity", id: theme.id, value })}
+          />
+          <Opacity
+            id="dreamSkinComposerOpacity"
+            label="输入框不透明度"
+            opacity={composerOpacityDraft?.action === "composer-opacity" && composerOpacityDraft.id === theme.id
+              ? composerOpacityDraft.value : theme.composerOpacity ?? null}
+            defaultOpacity={backgroundOpacity ?? theme.defaultBackgroundOpacity}
+            busy={Boolean(operation)}
+            onChange={value => changePreference({ action: "composer-opacity", id: theme.id, value })}
           />
           <Box>
             <div className="dream-skin-colors">

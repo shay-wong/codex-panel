@@ -19,6 +19,7 @@
   --ds-overlay-alpha: .85;
   --ds-overlay-background: rgb(var(--ds-panel-2-rgb) / var(--ds-overlay-alpha));
   --ds-overlay-blur: var(--ds-overlay-filter-off, blur(calc(24px * var(--ds-overlay-alpha))));
+  --ds-composer-background: rgb(var(--ds-panel-rgb) / var(--ds-composer-alpha, var(--ds-upload-panel-alpha, .94)));
   --ds-text-rgb: 237 240 241;
   --ds-muted-rgb: 163 170 174;
   --ds-accent-rgb: 130 152 163;
@@ -930,7 +931,7 @@ html[data-dream-skin="active"] :is(.composer-surface-chrome, [class*="_ComposerL
   overflow: visible !important;
   border: 1px solid rgb(var(--ds-muted-rgb) / .18) !important;
   border-radius: 22px !important;
-  background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .94)) !important;
+  background: var(--ds-composer-background) !important;
   box-shadow: 0 10px 28px rgb(var(--ds-bg-rgb) / .24) !important;
   backdrop-filter: blur(16px) saturate(108%) !important;
 }
@@ -963,7 +964,7 @@ html[data-dream-skin="active"] [data-codex-composer-root][data-composer-placemen
    Match its surface to the public composer without affecting task routes. */
 html[data-dream-skin="active"] [data-codex-composer-root][data-composer-placement="home"]
   [data-composer-home-utility-bar-position="above"] {
-  background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .94)) !important;
+  background: var(--ds-composer-background) !important;
   border: 1px solid rgb(var(--ds-muted-rgb) / .18) !important;
   border-bottom: 0 !important;
   border-radius: 22px 22px 0 0 !important;
@@ -1026,7 +1027,7 @@ html[data-dream-skin="active"]:not(:has(main:is(.main-surface, [data-app-shell-m
   overflow: visible !important;
   border: 1px solid rgb(var(--ds-muted-rgb) / .18) !important;
   border-radius: 22px !important;
-  background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .94)) !important;
+  background: var(--ds-composer-background) !important;
   box-shadow: 0 10px 28px rgb(var(--ds-bg-rgb) / .24) !important;
   backdrop-filter: blur(16px) saturate(108%) !important;
 }
@@ -1199,7 +1200,7 @@ html[data-dream-skin="active"] :is([class*="_homeUtilityBar_"], [class*="_Compos
   margin-inline: 0 !important;
   padding-inline: 18px !important;
   border-radius: 22px 22px 0 0 !important;
-  background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .94)) !important;
+  background: var(--ds-composer-background) !important;
   box-shadow:
     inset 1px 0 rgb(var(--ds-muted-rgb) / .18),
     inset -1px 0 rgb(var(--ds-muted-rgb) / .18),
@@ -1538,6 +1539,14 @@ html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][
 }
 
 @layer dreamskin-accessibility {
+  html[data-dream-skin="active"][data-dream-composer-clear] :is(
+    [data-ds-part="composer"], [data-ds-part="composer-toolbar"],
+    [data-composer-home-utility-bar-position="above"],
+    [class*="_homeUtilityBar_"], [class*="_ComposerHomeUtilityBar_"]
+  ) {
+    backdrop-filter: none !important;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     html[data-dream-skin="active"] *,
     html[data-dream-skin="active"] *::before,
@@ -1610,7 +1619,7 @@ html[data-dream-skin="active"]:is([data-dream-shell="light"][data-theme="dark"],
   --color-surface-elevated-secondary: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, 1));
 }
 html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] {
-  --ds-immersive-composer-solid: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
+  --ds-immersive-composer-solid: var(--ds-composer-background);
   --color-surface: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
   --color-surface-secondary: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
   --color-surface-tertiary: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
@@ -1625,7 +1634,17 @@ html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"]
 /* Work and Codex place the same composer body at different depths. Paint the
    public root once; nested body/action-bar surfaces must not cover its alpha. */
 html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] [data-ds-part="composer"] {
-  background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha)) !important;
+  background: var(--ds-composer-background) !important;
+}
+/* Community backgrounds use the same alpha on the composer's own paint. */
+html[data-dream-skin="active"][style*="--ds-composer-alpha:"] [data-ds-part="composer"] {
+  --ds-user-surface-alpha: var(--ds-composer-alpha);
+}
+/* The home body still paints its own native surface while the skin paints the root. */
+html[data-dream-skin="active"]:is([style*="--ds-composer-alpha:"], [data-dream-composer-clear])
+  [data-ds-part="composer"] > [data-composer-body] {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
 }
 html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"]
   [data-ds-part="composer"] [class*="_ComposerLayoutBody_"],

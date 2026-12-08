@@ -43,14 +43,18 @@ struct Theme {
     source_id: Option<String>,
     name: String,
     builtin: bool,
-    transparency: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    overlay_transparency: Option<f64>,
+    background_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlay_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composer_opacity: Option<f64>,
     #[serde(default)]
     accent: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     color_overrides: BTreeMap<String, String>,
-    default_transparency: u8,
+    #[serde(default = "default_background_opacity")]
+    default_background_opacity: u8,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -74,7 +78,7 @@ fn local_id(id: &str) -> bool {
     id.len() == 36 && Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
 
-fn valid_transparency(value: Option<f64>) -> bool {
+fn valid_opacity(value: Option<f64>) -> bool {
     value.is_none_or(|value| (0.0..=100.0).contains(&value))
 }
 
@@ -135,11 +139,14 @@ fn color_function(value: &str) -> Option<(&str, Option<&str>)> {
     .then_some((body, alpha))
 }
 
-fn default_transparency(theme: &Value) -> u8 {
+fn default_background_opacity() -> u8 {
+    70
+}
+
+fn theme_background_opacity(theme: &Value) -> u8 {
     let Some(panel) = theme["colors"]["panel"].as_str() else {
-        return 30;
+        return default_background_opacity();
     };
-    // Dream Skin shows the inverse of the author's explicit background alpha.
     let panel = panel.trim().to_ascii_lowercase();
     let alpha = match hex_color(&panel) {
         Some(digits) if digits.len() == 4 => u8::from_str_radix(&digits[3..], 16)
@@ -150,7 +157,7 @@ fn default_transparency(theme: &Value) -> u8 {
             .map(|value| f64::from(value) / 255.0),
         _ => color_function(&panel).and_then(|(_, alpha)| alpha.and_then(css_alpha)),
     };
-    alpha.map_or(30, |value| ((1.0 - value) * 100.0).round() as u8)
+    alpha.map_or_else(default_background_opacity, |value| (value * 100.0).round() as u8)
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>, String> {
@@ -220,11 +227,12 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 source_id: None,
                 name: theme["name"].as_str().ok_or("内置皮肤名称无效。")?.into(),
                 builtin: true,
-                transparency: None,
-                overlay_transparency: None,
+                background_opacity: None,
+                overlay_opacity: None,
+                composer_opacity: None,
                 accent: None,
                 color_overrides: BTreeMap::new(),
-                default_transparency: default_transparency(&theme),
+                default_background_opacity: theme_background_opacity(&theme),
             }],
             imported_id: None,
         });
@@ -234,9 +242,10 @@ fn load_library(directory: &Path) -> Result<Library, String> {
         if (theme.id == BUILTIN_ID) != theme.builtin
             || (!theme.builtin && !local_id(&theme.id))
             || !ids.insert(theme.id.as_str())
-            || !valid_transparency(theme.transparency)
-            || !valid_transparency(theme.overlay_transparency)
-            || theme.default_transparency > 100
+            || !valid_opacity(theme.background_opacity)
+            || !valid_opacity(theme.overlay_opacity)
+            || !valid_opacity(theme.composer_opacity)
+            || theme.default_background_opacity > 100
         {
             return Err("皮肤库记录无效。".into());
         }
@@ -554,11 +563,12 @@ pub(super) async fn dream_skin_action(
                     .ok_or("皮肤主题名称无效。")?
                     .into(),
                 builtin: false,
-                transparency: None,
-                overlay_transparency: None,
+                background_opacity: None,
+                overlay_opacity: None,
+                composer_opacity: None,
                 accent: None,
                 color_overrides: BTreeMap::new(),
-                default_transparency: default_transparency(&asset.theme),
+                default_background_opacity: theme_background_opacity(&asset.theme),
             });
             // Publish the immutable asset before committing any reference to it.
             save_json(&path, &asset, MAX_ASSET_BYTES)?;
@@ -584,18 +594,20 @@ pub(super) async fn dream_skin_action(
                     library.selected_id = id;
                     library.enabled = true;
                 }
-                "transparency" | "overlay-transparency" => {
-                    if !valid_transparency(value) {
-                        return Err("透明度须在 0% 至 100% 之间。".into());
+                "background-opacity" | "overlay-opacity" | "composer-opacity" => {
+                    if !valid_opacity(value) {
+                        return Err("不透明度须在 0% 至 100% 之间。".into());
                     }
                     let theme = &mut library.themes[index];
-                    let transparency = if action == "transparency" {
-                        &mut theme.transparency
+                    let opacity = if action == "background-opacity" {
+                        &mut theme.background_opacity
+                    } else if action == "overlay-opacity" {
+                        &mut theme.overlay_opacity
                     } else {
-                        &mut theme.overlay_transparency
+                        &mut theme.composer_opacity
                     };
-                    refresh = library.enabled && library.selected_id == id && *transparency != value;
-                    *transparency = value;
+                    refresh = library.enabled && library.selected_id == id && *opacity != value;
+                    *opacity = value;
                 }
                 "accent" => {
                     let accent = normalize_custom_color(accent)?;
