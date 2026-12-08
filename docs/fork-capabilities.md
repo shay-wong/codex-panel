@@ -109,7 +109,7 @@ In the Codex Panel desktop sidebar, open **皮肤** (Skins) → **本地皮肤**
 
 The **背景底色不透明度** (Background tint opacity), **浮层不透明度** (Overlay opacity), and **输入框不透明度** (Composer opacity) sliders apply as you drag and save for each theme. At 0% the fill is transparent, and at 100% it is opaque. Lowering the background tint opacity reveals more of the wallpaper. Progress messages and completed replies share the same translucent card background and padding. The bottom terminal tab strip and output area both follow the background tint opacity. Resetting the composer restores its theme appearance and lets the background tint setting control it. Menus, tooltips, dialogs, previews, and selection controls share the overlay setting. It defaults to 85%, and lowering it also reduces background blur. The accent, background, panel, text, border, and other color controls appear together. The swatches for the active skin show the colors reported by the connected Codex window. A thin neutral outline makes colors close to the background easier to distinguish. **强调色** (Accent) sets the color for the selected conversation highlight and the send and stop buttons. Use **恢复默认** (Reset) beside a color to restore its default. A picture skin’s accent defaults to Codex’s primary color. The alternate accent colors sidebar hover, the secondary color styles message links, and the highlight color styles selected text. Changes are saved per skin and apply immediately to the active skin. A theme package’s Safe CSS can take precedence where it specifies a fixed color. **恢复默认配色** (Restore default palette) clears all custom colors on the selected skin. Pause or switch an active imported theme before deleting it.
 
-Use **首页标题** (Home title) to edit the small label above the Codex home heading. The title is saved per skin. **恢复默认** (Restore default) returns to the theme name. The default subtitle follows the interface language. A theme package can supply its own subtitle.
+Use **首页标题** (Home title) to edit the small label above the Codex home heading. The title is saved per skin. **恢复默认** (Restore default) returns to the theme name. The default subtitle follows the interface language. A theme package can supply its own subtitle. The project name keeps its dotted underline. A single recommendation card fits its content, and recommendation rows use the skin’s translucent background.
 
 **Gallery** and **Studio** open the original Dream Skin pages and require internet access. Choose a compatible theme in Gallery and confirm its download to add it to the local library and apply it. Studio exports a theme ZIP that you can import into the local library.
 
@@ -117,7 +117,7 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 
 **背景底色不透明度**、**浮层不透明度**和**输入框不透明度**按皮肤保存，拖动时实时生效。0% 全透，100% 为实色。背景底色数值越低，壁纸越明显。工作进度和最终回复共用半透明卡片背景和内边距。底部终端的标签栏和输出区都随背景底色不透明度调整。输入框恢复默认后使用主题原有外观，随背景底色调整。菜单、提示、弹窗、预览和选区工具栏等浮层共用一个设置，默认 85%，调低时背景模糊也随之减弱。强调色、背景、面板、文字、边框等颜色直接列在一起。正在应用的皮肤会显示已连接 Codex 回报的实际配色。色块有一圈中性色细描边，方便辨认和背景相近的颜色。强调色用于侧栏选中会话和发送、停止按钮。次强调色用于侧栏悬停，辅助色用于消息链接，高亮色用于选中文字。点色块旁的 **恢复默认** 可恢复单项颜色。图片皮肤的默认强调色跟随 Codex。正在使用的皮肤会立即更新。主题包的 Safe CSS 直接指定某个部件的颜色时，该部件优先使用 CSS 指定的颜色。点 **恢复默认配色** 可一次清除当前所选皮肤的所有自定义颜色。删除正在应用的导入主题前，先暂停皮肤或切换主题。
 
-在 **首页标题** 中可修改 Codex 首页欢迎语上方的小标题。标题按皮肤保存，点 **恢复默认** 后显示主题名称。默认副文案随界面语言显示，主题包可以提供自己的副文案。
+在 **首页标题** 中可修改 Codex 首页欢迎语上方的小标题。标题按皮肤保存，点 **恢复默认** 后显示主题名称。默认副文案随界面语言显示，主题包可以提供自己的副文案。项目名保留点状下划线，单张推荐卡按内容紧凑展示，推荐列表使用皮肤的半透明底色。
 
 **Gallery** 和 **Studio** 打开 Dream Skin 官方页面，需要联网。在图库选择兼容主题并确认下载后，Panel 会把它加入本地主题库并应用。Studio 导出的主题 ZIP 可导回本地主题库。
 

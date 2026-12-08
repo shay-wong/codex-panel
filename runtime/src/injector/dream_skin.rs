@@ -14,7 +14,7 @@ const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
 const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
 pub(super) const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
 const VERSION: &str = "1.5.21";
-const STYLE_REVISION: u8 = 9;
+const STYLE_REVISION: u8 = 10;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
