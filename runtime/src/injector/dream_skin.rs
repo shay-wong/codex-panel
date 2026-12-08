@@ -14,7 +14,7 @@ const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
 const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
 pub(super) const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
 const VERSION: &str = "1.5.21";
-const STYLE_REVISION: u8 = 3;
+const STYLE_REVISION: u8 = 5;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -106,6 +106,9 @@ pub(super) async fn sync(
     let transparency = entry["transparency"]
         .as_f64()
         .filter(|value| (0.0..=100.0).contains(value));
+    let overlay_transparency = entry["overlayTransparency"]
+        .as_f64()
+        .filter(|value| (0.0..=100.0).contains(value));
     let mut colors: Map<String, Value> = entry["colorOverrides"]
         .as_object()
         .into_iter()
@@ -117,7 +120,10 @@ pub(super) async fn sync(
         colors.insert("accent".into(), entry["accent"].clone());
     }
     let theme_revision = format!("{VERSION}:{STYLE_REVISION}:{id}:");
-    let revision = format!("{theme_revision}{}", json!([transparency, &colors]));
+    let revision = format!(
+        "{theme_revision}{}",
+        json!([transparency, overlay_transparency, &colors])
+    );
     if installed == Some(revision.as_str()) {
         return Ok(());
     }
@@ -125,8 +131,9 @@ pub(super) async fn sync(
         let updated = cdp
             .evaluate(
                 &format!(
-                    "{STATE}?.setPreferences?.({}, {}, {})",
+                    "{STATE}?.setPreferences?.({}, {}, {}, {})",
                     json!(transparency),
+                    json!(overlay_transparency),
                     Value::Object(colors.clone()),
                     json!(revision)
                 ),
@@ -169,6 +176,7 @@ pub(super) async fn sync(
             theme_fields.get(*key).and_then(Value::as_object).is_none_or(|colors| colors.is_empty())
         });
     theme_fields.insert("userTransparency".into(), json!(transparency));
+    theme_fields.insert("userOverlayTransparency".into(), json!(overlay_transparency));
     theme_fields.insert("userColors".into(), Value::Object(colors));
     theme_fields.insert("followNativeAccent".into(), json!(follow_native_accent));
     theme_fields.insert("artKey".into(), json!(id));

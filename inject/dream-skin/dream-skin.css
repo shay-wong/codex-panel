@@ -16,6 +16,8 @@
   --ds-bg-rgb: 17 19 24;
   --ds-panel-rgb: 25 28 34;
   --ds-panel-2-rgb: 32 36 43;
+  --ds-overlay-alpha: .85;
+  --ds-overlay-background: rgb(var(--ds-panel-2-rgb) / var(--ds-overlay-alpha));
   --ds-text-rgb: 237 240 241;
   --ds-muted-rgb: 163 170 174;
   --ds-accent-rgb: 130 152 163;
@@ -116,7 +118,7 @@ html[data-dream-skin="active"][data-dream-shell="light"] {
    popover keeps the opposite palette (#233). Remap the dropdown token family to
    skin variables so those surfaces inherit the theme in both shells. */
 html[data-dream-skin="active"] {
-  --color-token-dropdown-background: var(--ds-panel);
+  --color-token-dropdown-background: var(--ds-overlay-background);
 }
 
 html[data-dream-skin="active"] [class~="bg-token-dropdown-background"] {
@@ -1600,11 +1602,6 @@ html[data-dream-skin="active"]:is([data-dream-shell="light"][data-theme="dark"],
   --color-surface-tertiary: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, 1));
   --color-surface-elevated: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, 1));
   --color-surface-elevated-secondary: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, 1));
-  --color-token-dropdown-background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, 1));
-}
-html[data-dream-skin="active"]:is([data-dream-shell="light"][data-theme="dark"], [data-dream-shell="dark"][data-theme="light"])
-  :is([role="menu"], [data-ds-part="dialog"]) {
-  background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, 1)) !important;
 }
 html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] {
   --ds-immersive-composer-solid: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
@@ -1613,12 +1610,9 @@ html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] {
   --color-surface-tertiary: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
   --color-surface-elevated: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
   --color-surface-elevated-secondary: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, var(--ds-upload-panel-alpha)));
-  --color-token-dropdown-background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha));
 }
 html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"]
-  [class~="group/settings"] [class~="rounded-2xl"][class~="border"],
-html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] [data-ds-part="dialog"],
-html[data-dream-skin="active"][style*="--ds-upload-panel-alpha:"] [role="menu"] {
+  [class~="group/settings"] [class~="rounded-2xl"][class~="border"] {
   background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha)) !important;
 }
 
@@ -1723,12 +1717,91 @@ html[data-dream-skin="active"][data-dream-upload-alpha="true"]
   --color-text-secondary: var(--ds-text);
   --color-text-tertiary: var(--ds-text);
 }
-/* These three native popup families can overlap conversation text. Blur the
-   backdrop of the painted popup, retaining the uploaded background alpha. */
-html[data-dream-skin="active"][data-dream-upload-alpha="true"]
-  :is([role="menu"], [data-ds-part="dialog"], [data-composer-overlay-floating-ui="true"] > :has(> [data-mention-list-scroll-area])) {
+/* Paint the floating card itself. Blur on a positioning host can move its anchored child. */
+html[data-dream-skin="active"] :is(
+  [data-native-menu-surface][data-anchor-positioning],
+  [data-ds-part="dialog"]:not(
+    .command-menu-dialog,
+    .bg-transparent,
+    [data-radix-popper-content-wrapper] > *,
+    :has([data-testid="image-preview-dismiss-area"], [data-floating-chat-surface])
+  ),
+  [data-radix-popper-content-wrapper] > :is(.bg-surface, .bg-token-dropdown-background, [class*="bg-surface-elevated"], .Popover-jqUhzh),
+  [data-composer-overlay-floating-ui] > [class*="bg-surface-elevated"]:has(> [data-mention-list-scroll-area]),
+  [data-anchor-positioning][class*="bg-surface-elevated"],
+  .command-menu-dialog :is([cmdk-root], [data-cmdk-root]),
+  [role="tooltip"].bg-surface-elevated-secondary,
+  [role="presentation"].pointer-events-auto.overflow-hidden.bg-surface-elevated-secondary,
+  [data-selection-annotation-entry] > [aria-hidden="true"].bg-surface-elevated-secondary,
+  [data-browser-comment-editor-surface] > .bg-surface-elevated-secondary,
+  [data-browser-comment-editor-surface].bg-token-dropdown-background,
+  [role="dialog"] .bg-surface-elevated-secondary:has(> [data-testid="image-preview-dismiss-area"]):not(:has(table)),
+  [role="dialog"] [data-testid="image-preview-dismiss-area"] > :has(table),
+  section.fixed[role="dialog"] > div:has(> [data-floating-chat-surface]) > .pointer-events-none.absolute.bg-surface-elevated-secondary,
+  [data-markdown-table="true"] > [data-block-actions="true"] > .bg-surface,
+  #codex-panel-phrases-commands
+) {
+  --ds-user-surface-alpha: var(--ds-overlay-alpha);
+  background: var(--ds-overlay-background) !important;
   backdrop-filter: blur(24px) !important;
 }
+
+/* A discussion can use a native important utility. Its content inherits the card's fill. */
+html[data-dream-skin="active"] [data-browser-comment-editor-surface] > .bg-surface-elevated-secondary {
+  --color-surface-elevated: var(--ds-overlay-background);
+}
+html[data-dream-skin="active"] [data-browser-comment-editor-surface] > .bg-surface-elevated-secondary > .bg-inherit {
+  background-color: transparent;
+}
+
+/* Keep sticky headings legible without another coat of the wallpaper tint. */
+html[data-dream-skin="active"] [data-composer-overlay-floating-ui] > [class*="bg-surface-elevated"] {
+  --suggestion-menu-header-background: transparent;
+}
+html[data-dream-skin="active"] [data-composer-overlay-floating-ui] [data-mention-list-scroll-area] .sticky,
+html[data-dream-skin="active"] :is([data-native-menu-surface], [data-radix-popper-content-wrapper] > [role="menu"])
+  .sticky.bg-surface-elevated-secondary[class~="before:bg-surface-elevated-secondary"] {
+  --color-surface-elevated-secondary: transparent;
+  backdrop-filter: blur(12px);
+}
+
+/* Their nested floating controls use viewport coordinates. */
+html[data-dream-skin="active"] :is(
+  [data-summary-panel-variant].bg-surface-elevated-secondary,
+  #codex-panel-quick-phrases,
+  .codex-panel-phrases-dialog
+) {
+  background-color: var(--ds-overlay-background) !important;
+}
+
+html[data-dream-skin="active"] :is(
+  [data-radix-popper-content-wrapper] > [class*="Tooltip-"],
+  [data-anchor-positioning][class*="tooltip-"]
+) {
+  --tooltip-background-color: var(--ds-overlay-background);
+  --tooltip-text-color: var(--ds-text);
+  --tooltip-border-color: var(--ds-line);
+  backdrop-filter: blur(24px) !important;
+}
+
+/* Codex toast wrappers and alerts both paint the same rectangle. */
+html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .surface-RlE7iG {
+  background: transparent;
+}
+html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .alert-root {
+  background-color: rgb(from var(--ds-toast-color, var(--ds-panel-2)) r g b / var(--ds-overlay-alpha));
+  backdrop-filter: blur(24px);
+}
+html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .alert-root:is(.bg-success-surface, .bg-warning-surface, .bg-danger-surface) {
+  --ds-toast-color: color-mix(in srgb, var(--ds-toast-tint) 75%, rgb(var(--ds-panel-2-rgb)));
+}
+html[data-dream-skin="active"] .codex-toast-area .bg-success-surface { --ds-toast-tint: var(--color-background-success-surface); }
+html[data-dream-skin="active"] .codex-toast-area .bg-warning-surface { --ds-toast-tint: var(--color-background-warning-surface); }
+html[data-dream-skin="active"] .codex-toast-area .bg-danger-surface { --ds-toast-tint: var(--color-background-danger-surface); }
+html[data-dream-skin="active"] .codex-toast-area .bg-neutral-solid { --ds-toast-color: var(--color-background-neutral-solid); }
+html[data-dream-skin="active"] .codex-toast-area .bg-success-solid { --ds-toast-color: var(--color-background-success-solid); }
+html[data-dream-skin="active"] .codex-toast-area .bg-danger-solid { --ds-toast-color: var(--color-background-danger-solid); }
+
 html[data-dream-skin="active"] [data-markdown-copy="code-block"] > [data-markdown-copy="exclude"] {
   background: transparent !important;
   color: var(--ds-text) !important;
@@ -1738,10 +1811,7 @@ html[data-dream-skin="active"] [data-markdown-copy="code-block"] {
   background: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, 1)) !important;
   border-color: rgb(var(--ds-text-rgb) / .24) !important;
 }
-/* All Markdown surfaces use the uploaded palette, independently of native
-   appearance. Missing explicit alpha means an opaque surface. */
-html[data-dream-skin="active"] [data-markdown-table="true"] [data-block-actions="true"] {
-  background: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, 1)) !important;
+html[data-dream-skin="active"] [data-markdown-table="true"] > [data-block-actions="true"] > .bg-surface {
   color: var(--ds-text);
   --color-text-tertiary: var(--ds-text);
   box-shadow: inset 0 0 0 1px rgb(var(--ds-text-rgb) / .24);
@@ -1788,7 +1858,6 @@ html[data-dream-skin="active"] [role="dialog"][aria-modal="true"]:has([data-test
   backdrop-filter: none !important;
 }
 html[data-dream-skin="active"] [role="dialog"] [data-testid="image-preview-dismiss-area"] > :has(table) {
-  background: rgb(var(--ds-panel-2-rgb) / var(--ds-upload-panel-alt-alpha, 1)) !important;
   color: var(--ds-text);
   border: 1px solid rgb(var(--ds-text-rgb) / .36);
 }

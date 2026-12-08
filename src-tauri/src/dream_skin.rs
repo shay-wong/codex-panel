@@ -44,6 +44,8 @@ struct Theme {
     name: String,
     builtin: bool,
     transparency: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlay_transparency: Option<f64>,
     #[serde(default)]
     accent: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -219,6 +221,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 name: theme["name"].as_str().ok_or("内置皮肤名称无效。")?.into(),
                 builtin: true,
                 transparency: None,
+                overlay_transparency: None,
                 accent: None,
                 color_overrides: BTreeMap::new(),
                 default_transparency: default_transparency(&theme),
@@ -232,6 +235,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
             || (!theme.builtin && !local_id(&theme.id))
             || !ids.insert(theme.id.as_str())
             || !valid_transparency(theme.transparency)
+            || !valid_transparency(theme.overlay_transparency)
             || theme.default_transparency > 100
         {
             return Err("皮肤库记录无效。".into());
@@ -551,6 +555,7 @@ pub(super) async fn dream_skin_action(
                     .into(),
                 builtin: false,
                 transparency: None,
+                overlay_transparency: None,
                 accent: None,
                 color_overrides: BTreeMap::new(),
                 default_transparency: default_transparency(&asset.theme),
@@ -579,14 +584,18 @@ pub(super) async fn dream_skin_action(
                     library.selected_id = id;
                     library.enabled = true;
                 }
-                "transparency" => {
+                "transparency" | "overlay-transparency" => {
                     if !valid_transparency(value) {
                         return Err("透明度须在 0% 至 100% 之间。".into());
                     }
-                    refresh = library.enabled
-                        && library.selected_id == id
-                        && library.themes[index].transparency != value;
-                    library.themes[index].transparency = value;
+                    let theme = &mut library.themes[index];
+                    let transparency = if action == "transparency" {
+                        &mut theme.transparency
+                    } else {
+                        &mut theme.overlay_transparency
+                    };
+                    refresh = library.enabled && library.selected_id == id && *transparency != value;
+                    *transparency = value;
                 }
                 "accent" => {
                     let accent = normalize_custom_color(accent)?;

@@ -17,11 +17,12 @@ const colorFields = [
 ] as const;
 type ColorField = typeof colorFields[number][0];
 type AdditionalColorField = Exclude<ColorField, "accent">;
-type PreferenceField = ColorField | "transparency";
+type TransparencyField = "transparency" | "overlay-transparency";
+type PreferenceField = ColorField | TransparencyField;
 type PreferenceChange = { id: string } & (
   | { action: "color"; colorKey: AdditionalColorField; color: string | null }
   | { action: "accent"; accent: string | null }
-  | { action: "transparency"; value: number | null }
+  | { action: TransparencyField; value: number | null }
 );
 type Theme = {
   id: string;
@@ -29,6 +30,7 @@ type Theme = {
   builtin: boolean;
   transparency: number | null;
   defaultTransparency: number;
+  overlayTransparency?: number | null;
   accent: string | null;
   colorOverrides?: Partial<Record<AdditionalColorField, string>>;
 };
@@ -121,7 +123,9 @@ function DreamSkinSite({ page }: { page: Site }) {
   </div>;
 }
 
-function Transparency({ transparency, defaultTransparency, busy, onChange }: {
+function Transparency({ id, label, transparency, defaultTransparency, busy, onChange }: {
+  id: string;
+  label: string;
   transparency: number | null;
   defaultTransparency: number;
   busy: boolean;
@@ -131,13 +135,13 @@ function Transparency({ transparency, defaultTransparency, busy, onChange }: {
 
   return <Box>
     <Flex align="center" justify="between" gap="2" wrap="wrap">
-      <Text as="label" htmlFor="dreamSkinTransparency" size="2">背景透明度</Text>
+      <Text as="label" htmlFor={id} size="2">{label}</Text>
       <Text size="2" color="gray">{value}%</Text>
     </Flex>
-    <input id="dreamSkinTransparency" className="dream-skin-transparency" type="range"
+    <input id={id} className="dream-skin-transparency" type="range"
       min={0} max={100} value={value} aria-valuetext={value + "%"} disabled={busy}
       onChange={event => onChange(event.currentTarget.valueAsNumber)} />
-    <Button size="1" variant="ghost" disabled={busy || transparency === null}
+    <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || transparency === null}
       onClick={() => onChange(null)}>恢复默认</Button>
   </Box>;
 }
@@ -169,6 +173,7 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
   const active = Boolean(enabled && theme?.id === selected?.id);
   const busy = Boolean(operation) || preferenceDrafts.size > 0;
   const transparencyDraft = preferenceDrafts.get("transparency");
+  const overlayTransparencyDraft = preferenceDrafts.get("overlay-transparency");
 
   useEffect(() => {
     let cancelled = false;
@@ -338,18 +343,29 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
             ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
           </div>
           <Transparency
+            id="dreamSkinTransparency"
+            label="背景透明度"
             transparency={transparencyDraft?.action === "transparency" && transparencyDraft.id === theme.id
               ? transparencyDraft.value : theme.transparency}
             defaultTransparency={theme.defaultTransparency}
             busy={Boolean(operation)}
             onChange={value => void changePreference({ action: "transparency", id: theme.id, value })}
           />
+          <Transparency
+            id="dreamSkinOverlayTransparency"
+            label="浮层透明度"
+            transparency={overlayTransparencyDraft?.action === "overlay-transparency" && overlayTransparencyDraft.id === theme.id
+              ? overlayTransparencyDraft.value : theme.overlayTransparency ?? null}
+            defaultTransparency={15}
+            busy={Boolean(operation)}
+            onChange={value => changePreference({ action: "overlay-transparency", id: theme.id, value })}
+          />
           <Box>
             <div className="dream-skin-colors">
               {colorFields.map(([colorKey, label]) => {
                 const draft = preferenceDrafts.get(colorKey);
                 const saved = colorKey === "accent" ? theme.accent : theme.colorOverrides?.[colorKey];
-                const color = draft?.id === theme.id && draft.action !== "transparency"
+                const color = draft?.id === theme.id && (draft.action === "accent" || draft.action === "color")
                   ? (draft.action === "accent" ? draft.accent : draft.color)
                   : saved;
                 const inputId = colorKey === "accent" ? "dreamSkinAccent" : `dreamSkinColor-${colorKey}`;

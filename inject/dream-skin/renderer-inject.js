@@ -40,6 +40,7 @@
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
   const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
   let userTransparency = THEME.userTransparency;
+  let userOverlayTransparency = THEME.userOverlayTransparency;
   let userColors = THEME.userColors ?? {};
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
@@ -73,7 +74,7 @@
   const ANALYSIS_CACHE_KEY = "__CODEX_DREAM_SKIN_ANALYSIS_CACHE__";
   const THEME_VARIABLES = [
     "--ds-upload-panel-alpha", "--ds-upload-bg-alpha", "--ds-upload-panel-alt-alpha",
-    "--ds-user-surface-alpha",
+    "--ds-user-surface-alpha", "--ds-overlay-alpha",
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
     "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
@@ -403,6 +404,9 @@
     const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
     if (userAlpha !== null) setStyleProperty(root, "--ds-user-surface-alpha", String(userAlpha));
     else root.style.removeProperty("--ds-user-surface-alpha");
+    if (typeof userOverlayTransparency === "number" && userOverlayTransparency >= 0 && userOverlayTransparency <= 100) {
+      setStyleProperty(root, "--ds-overlay-alpha", String((100 - userOverlayTransparency) / 100));
+    } else root.style.removeProperty("--ds-overlay-alpha");
     const uploadAlphas = {
       "--ds-upload-panel-alpha": panelAlpha,
       "--ds-upload-bg-alpha": backgroundAlpha,
@@ -892,7 +896,12 @@
     addPart(desired, "composer-toolbar", [
       ...selectorNodes("composer-toolbar"), ...fallbackComposerToolbarNodes(composerNodes),
     ]);
-    addPart(desired, "dialog", selectorNodes("overlay-dialog"));
+    // A backdrop filter on the popover host breaks its child's anchor position.
+    const dialogs = selectorNodes("overlay-dialog").map((dialog) =>
+      dialog.hasAttribute("popover")
+        ? dialog.querySelector(':scope > [data-anchor-positioning="native"][data-placement]') ?? dialog
+        : dialog);
+    addPart(desired, "dialog", dialogs);
     const homeHero = selectorNodes("game-source")[0] ??
       selectorNodes("home-icon")[0]?.parentElement;
     addPart(desired, "home-hero", homeHero ? [homeHero] : []);
@@ -1126,9 +1135,10 @@
   window[STATE_KEY] = {
     ensure,
     cleanup,
-    setPreferences(transparency, colors, revision) {
+    setPreferences(transparency, overlayTransparency, colors, revision) {
       if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
       userTransparency = transparency;
+      userOverlayTransparency = overlayTransparency;
       userColors = colors;
       applyTheme(document.documentElement, resolvedShell());
       this.revision = revision;
