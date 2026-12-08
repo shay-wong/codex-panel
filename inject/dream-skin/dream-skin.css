@@ -271,15 +271,14 @@ html[data-dream-skin="active"] aside.app-shell-left-panel svg:not([style^="color
   color: rgb(var(--ds-muted-rgb) / .96) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel button:hover,
-html[data-dream-skin="active"] aside.app-shell-left-panel a:hover {
+html[data-dream-skin="active"] aside.app-shell-left-panel :is(button, a):hover {
   background: rgb(var(--ds-accent-rgb) / .09) !important;
   color: var(--ds-text) !important;
   transform: none !important;
 }
 
-html[data-dream-skin="active"][data-dream-custom-colors~="accentAlt"]
-  aside.app-shell-left-panel :is(button, a):hover {
+html[data-dream-skin="active"][data-dream-custom-colors~="accentAlt"] aside.app-shell-left-panel
+  :is(button, a):hover {
   background: rgb(var(--ds-accent-alt-rgb) / .09) !important;
 }
 
@@ -303,12 +302,20 @@ html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="åˆ
   color: var(--ds-secondary);
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel [class~="bg-token-list-hover-background"],
-html[data-dream-skin="active"] aside.app-shell-left-panel [aria-current="page"] {
+html[data-dream-skin="active"] aside.app-shell-left-panel :is(
+  [data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-selected="true"],
+  :is(.bg-token-list-hover-background, [aria-current="page"]):not([data-app-action-sidebar-thread-row] *)
+) {
   background: rgb(var(--ds-accent-rgb) / .12) !important;
   border: 1px solid rgb(var(--ds-accent-rgb) / .22) !important;
   box-shadow: 0 4px 16px rgb(var(--ds-bg-rgb) / .12) !important;
   color: var(--ds-text) !important;
+}
+
+html[data-dream-skin="active"] aside.app-shell-left-panel
+  [data-app-action-sidebar-thread-selected="true"] [data-thread-title-trigger]
+  :is([data-interactive-row-link], [data-interactive-row-button]) {
+  background: transparent !important;
 }
 
 html[data-dream-skin="active"] aside.app-shell-left-panel [aria-current="page"] svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
