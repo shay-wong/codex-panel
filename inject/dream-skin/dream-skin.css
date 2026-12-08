@@ -1306,6 +1306,8 @@ html[data-dream-skin="active"] .thread-scroll-container
   [data-response-annotation-conversation][data-response-annotation-target],
 html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][data-ds-part="message"] {
   box-sizing: border-box;
+  min-width: 0;
+  padding: 14px 16px !important;
   border: 1px solid rgb(var(--ds-muted-rgb) / .18) !important;
   border-radius: 18px !important;
   background:
@@ -1320,7 +1322,6 @@ html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][
 html[data-dream-skin="active"] .thread-scroll-container
   [data-response-annotation-conversation][data-response-annotation-target] {
   margin-block: 4px 10px !important;
-  padding: 14px 16px !important;
   color: var(--ds-text) !important;
 }
 
@@ -1328,7 +1329,8 @@ html[data-dream-skin="active"] .thread-scroll-container
   [data-local-conversation-final-assistant]
   [data-response-annotation-conversation][data-response-annotation-target] {
   margin: 0 !important;
-  border-color: transparent !important;
+  padding: 0 !important;
+  border: 0 !important;
   background: transparent !important;
   box-shadow: none !important;
   backdrop-filter: none !important;
@@ -1349,6 +1351,23 @@ html[data-dream-skin="active"] .thread-scroll-container
     0 8px 22px rgb(var(--ds-bg-rgb) / .16),
     inset 0 1px rgb(var(--ds-text-rgb) / .12) !important;
   backdrop-filter: blur(18px) saturate(120%) brightness(102%) !important;
+}
+
+html[data-dream-skin="active"] .thread-scroll-container
+  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids] {
+  margin-block-start: calc(var(--spacing) * 3);
+}
+
+html[data-dream-skin="active"] .thread-scroll-container
+  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
+  > [data-spacing="activity"] {
+  padding-block-start: 0;
+}
+
+html[data-dream-skin="active"] .thread-scroll-container
+  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
+  > [data-spacing="activity"]::before {
+  inset-block-start: 0;
 }
 
 html[data-dream-skin="active"] .thread-scroll-container
@@ -1505,12 +1524,6 @@ html[data-dream-skin="active"] :is(.composer-surface-chrome, [class*="_ComposerL
 
 html[data-dream-skin="active"] article,
 html[data-dream-skin="active"] [data-ds-part="message"] { border-radius: 16px; }
-
-/* Current assistant replies use a div instead of the older article surface. */
-html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][data-ds-part="message"] {
-  min-width: 0;
-  padding: 16px;
-}
 
 @media (max-width: 1120px) {
   html[data-dream-skin="active"]
