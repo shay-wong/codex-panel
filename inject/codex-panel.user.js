@@ -346,7 +346,7 @@
       [data-codex-panel-queued-messages][data-composer-rail-item="present"] { grid-template-rows: 1fr !important; }
       [data-composer-footer-responsive]:has(> .codex-panel-usage-toolbar), [data-composer-rows]:has(> .codex-panel-usage-toolbar) { position: relative; }
       .codex-panel-usage-toolbar { grid-column: 1 / -1; justify-self: center; width: max-content; max-width: 100%; white-space: nowrap; }
-      .codex-panel-usage-toolbar[data-inline] { position: absolute; grid-column: auto; left: var(--usage-controls-center-x); top: var(--usage-controls-center-y); transform: translate(-50%, -50%); }
+      .codex-panel-usage-toolbar[data-inline] { position: absolute; grid-column: auto; left: var(--usage-controls-center-x); bottom: var(--usage-controls-bottom-offset); transform: translate(-50%, 50%); }
       .codex-panel-usage-separator { margin-inline: 12px; }
       @container composer-footer (max-width: 250px) { .codex-panel-usage-toolbar [data-usage-cache] > .codex-panel-usage-prefix { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); } }
       .codex-panel-usage-line > [data-usage-speed], .codex-panel-usage-line > [data-usage-cache] { display: inline-flex; align-items: center; }
@@ -4157,9 +4157,10 @@
 
   const usageLines = new Map();
   const usageLineObserver = typeof ResizeObserver === "function" ? new ResizeObserver(entries => {
-    for (const { target: line } of entries) {
-      if (line.parentElement && line.classList.contains("codex-panel-usage-toolbar")) {
-        positionUsageInToolbar(line.parentElement, line);
+    const resized = new Set(entries.map(({ target }) => target));
+    for (const { line, footer } of usageLines.values()) {
+      if (footer && (resized.has(line) || resized.has(footer))) {
+        positionUsageInToolbar(footer, line);
       }
     }
   }) : null;
@@ -4708,8 +4709,14 @@
       else left = Math.max(left, bounds.right);
     }
     line.style.setProperty("--usage-controls-center-x", `${(left + right) / 2 - footerBounds.left}px`);
-    line.style.setProperty("--usage-controls-center-y", `${centerY - footerBounds.top}px`);
+    line.style.setProperty("--usage-controls-bottom-offset", `${footerBounds.bottom - centerY}px`);
     line.toggleAttribute("data-inline", right - left >= lineBounds.width + 12);
+  }
+
+  function removeUsageLine({ line, footer }) {
+    usageLineObserver?.unobserve(line);
+    if (footer) usageLineObserver?.unobserve(footer);
+    line.remove();
   }
 
   async function pollThreadUsage() {
@@ -4722,22 +4729,24 @@
       visible.add(card);
       let state = usageLines.get(card);
       if (!state || state.threadId !== threadId) {
-        if (state) {
-          usageLineObserver?.unobserve(state.line);
-          state.line.remove();
-        }
+        if (state) removeUsageLine(state);
         const line = document.createElement("div");
         line.setAttribute(OWNED_ATTRIBUTE, "true");
         line.className = "codex-panel-usage-line";
         line.style.cssText = "font-size:12px;line-height:24px;text-align:center;color:var(--color-token-text-secondary,#888);font-variant-numeric:tabular-nums;";
         line.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:6px"><path d="M3 18a9 9 0 1 1 18 0"/><path data-usage-needle d="M12 15V8" transform="rotate(-90 12 15)"/><circle cx="12" cy="15" r="1"/></svg><span data-usage-speed></span><span class="codex-panel-usage-separator" aria-hidden="true">·</span><svg aria-hidden="true" width="14" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin-right:4px"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 4 14 4 14 0V5M5 12c0 4 14 4 14 0"/></svg><span data-usage-cache></span>';
-        state = { threadId, line, usage: null, pendingTokens: 0, revision: 0 };
+        state = { threadId, line, footer: null, usage: null, pendingTokens: 0, revision: 0 };
         usageLines.set(card, state);
         usageLineObserver?.observe(line);
         renderUsageLine(line, null);
       }
-      const footer = !threadUsageAboveComposer && card.querySelector("[data-composer-trailing-controls]")
-        ?.closest("[data-composer-footer-responsive], [data-composer-rows]");
+      const footer = threadUsageAboveComposer ? null : card.querySelector("[data-composer-trailing-controls]")
+        ?.closest("[data-composer-footer-responsive], [data-composer-rows]") ?? null;
+      if (state.footer !== footer) {
+        if (state.footer) usageLineObserver?.unobserve(state.footer);
+        if (footer) usageLineObserver?.observe(footer);
+        state.footer = footer;
+      }
       state.line.classList.toggle("codex-panel-usage-toolbar", Boolean(footer));
       if (footer) {
         // 原生控件重绘可能追加在统计后面；统计须保持最后一项，避免网格把控件挤到下一行。
@@ -4750,8 +4759,7 @@
     }
     for (const [card, state] of usageLines) {
       if (!visible.has(card)) {
-        usageLineObserver?.unobserve(state.line);
-        state.line.remove();
+        removeUsageLine(state);
         usageLines.delete(card);
       }
     }

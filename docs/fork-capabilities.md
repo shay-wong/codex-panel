@@ -620,7 +620,7 @@ Issue details → Relations → Add blocker / Add blocked issue searches active 
 
 ## Native composer usage
 
-The toolbar row sits at equal distances from the controls on either side, including the context window indicator. If the gap is too narrow, usage moves to a centered row beneath the controls. The layout adjusts as the displayed numbers change width. The native controls keep their row when Codex redraws the toolbar. 工具栏用量与左右控件保持等距，右侧包含上下文窗口圆环。两侧空档放不下统计时，用量在控件下方居中另起一行。数字显示宽度变化时自动重新排布。原生工具栏重绘后，按钮仍留在原有行内。
+The toolbar row sits at equal distances from the controls on either side, including the context window indicator. If the gap is too narrow, usage moves to a centered row beneath the controls. The layout adjusts as the composer adds or removes lines and as the displayed numbers change width. The native controls keep their row when Codex redraws the toolbar. 工具栏用量与左右控件保持等距，右侧包含上下文窗口圆环。两侧空档放不下统计时，用量在控件下方居中另起一行。输入框换行、删行或用量数字宽度变化时自动重新排布。原生工具栏重绘后，按钮仍留在原有行内。
 
 A failed or empty usage read retains the current turn, counts and pending text estimate, so subsequent native deltas continue updating. A heartbeat timeout immediately marks the old connection closed and releases pending CDP requests, allowing the existing reconnect loop to recover without waiting for a WebSocket close acknowledgement. This reconnects Panel; it does not restart Codex. 统计回读失败或为空时保留本轮身份、计数与待校准估算，后续原生增量继续生效。心跳超时立即关闭旧连接状态并结束挂起请求，让已有重连流程恢复，不等待 WebSocket 关闭回执，也不重启 Codex。
 
