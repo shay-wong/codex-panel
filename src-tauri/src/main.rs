@@ -152,6 +152,7 @@ struct LauncherSnapshot {
     open_signal_pid: Option<u32>,
     open_request_pending: bool,
     embedded_visible: bool,
+    dream_skin_palette: Option<serde_json::Value>,
     ultrafast_restart_required: bool,
     ultrafast_unavailable_reason: Option<&'static str>,
     thread_tabs_phase: String,
@@ -185,6 +186,8 @@ struct RendererStatus {
     #[serde(default)]
     applying_native_adapters: bool,
     page_visible: bool,
+    #[serde(default)]
+    dream_skin_palette: Option<serde_json::Value>,
     #[serde(default)]
     ultrafast_restart_required: Option<bool>,
     #[serde(default)]
@@ -637,6 +640,7 @@ impl LauncherState {
                 open_signal_pid: None,
                 open_request_pending: false,
                 embedded_visible: false,
+                dream_skin_palette: None,
                 ultrafast_restart_required: false,
                 ultrafast_unavailable_reason: ultrafast_unavailable_reason(cfg!(target_os = "windows"), None),
                 thread_tabs_phase: "waiting".into(),
@@ -1990,6 +1994,7 @@ fn apply_native_adapters_status(
 
 fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: RendererStatus, include_updates: bool) {
     snapshot.embedded_visible = status.ready && status.page_visible;
+    snapshot.dream_skin_palette = if status.ready { status.dream_skin_palette } else { None };
     // 同一受管 CDP 连接应用适配时会短暂重载；连接失效后不再带此标记。
     if !status.ready && status.applying_native_adapters {
         return;
@@ -2036,6 +2041,7 @@ fn apply_waiting_for_codex(snapshot: &mut LauncherSnapshot) {
     snapshot.phase = "waiting".into();
     snapshot.message = "Panel 服务已启动，正在等待 Codex 连接。".into();
     snapshot.embedded_visible = false;
+    snapshot.dream_skin_palette = None;
     snapshot.codex_update_ready = false;
     snapshot.codex_update_available = false;
     snapshot.codex_update_downloading = false;
@@ -2051,6 +2057,7 @@ fn apply_codex_restart_required(snapshot: &mut LauncherSnapshot) {
     snapshot.message = "Codex 已经更新，请点击下方按钮重新启动".into();
     snapshot.open_signal_pid = None;
     snapshot.embedded_visible = false;
+    snapshot.dream_skin_palette = None;
     snapshot.codex_update_ready = false;
     snapshot.codex_update_available = false;
     snapshot.codex_update_downloading = false;
@@ -2095,7 +2102,7 @@ fn monitor_renderer_readiness(
             if restart_required {
                 snapshot.phase != "restart_required"
             } else if !status.ready && status.applying_native_adapters {
-                snapshot.embedded_visible
+                snapshot.embedded_visible || snapshot.dream_skin_palette.is_some()
             } else if snapshot.phase == "restart_required" {
                 true
             } else if status.ready {
@@ -2104,6 +2111,7 @@ fn monitor_renderer_readiness(
                     || status.ultrafast_restart_required.is_some_and(|required| required != snapshot.ultrafast_restart_required)
                     || (status.thread_tabs_ready && snapshot.thread_tabs_phase != "ready")
                     || snapshot.embedded_visible != status.page_visible
+                    || snapshot.dream_skin_palette != status.dream_skin_palette
                     || snapshot.codex_update_ready != status.codex_update_ready
                     || snapshot.codex_update_available != status.codex_update_available
                     || snapshot.codex_update_downloading != status.codex_update_downloading
@@ -2236,6 +2244,10 @@ fn send_injector_control_request(
             codex_update_downloading: result.and_then(|value| value.get("codexUpdateDownloading")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             codex_update_phase: result.and_then(|value| value.get("codexUpdatePhase")).and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
             codex_update_ready: result.and_then(|value| value.get("codexUpdateReady")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+            dream_skin_palette: result
+                .and_then(|value| value.get("dreamSkinPalette"))
+                .filter(|value| value.is_object())
+                .cloned(),
             page_visible: result
                 .and_then(|value| value.get("status"))
                 .and_then(|value| value.get("pageVisible"))
@@ -5073,6 +5085,7 @@ mod tests {
             open_signal_pid: None,
             open_request_pending: true,
             embedded_visible: false,
+            dream_skin_palette: None,
             ultrafast_restart_required: false,
             ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),
@@ -5098,7 +5111,7 @@ mod tests {
         assert_eq!(snapshot.open_signal_pid, Some(42));
         assert!(!snapshot.embedded_visible);
         let heartbeat = serde_json::from_str::<super::LauncherEvent>(
-            r#"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true,"ultrafastRestartRequired":true}}"#,
+            r##"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true,"ultrafastRestartRequired":true,"dreamSkinPalette":{"id":"test-skin","colors":{"secondary":"#123456"},"overrides":{}}}}"##,
         ).unwrap();
         let super::LauncherEvent::ManagedStatus { status } = heartbeat else {
             panic!("expected connection status");
@@ -5110,12 +5123,14 @@ mod tests {
             assert!(snapshot.embedded_visible);
             assert_eq!(snapshot.thread_tabs_phase, "ready");
             assert_eq!(snapshot.thread_tabs_message, "标签页和分栏菜单已加载");
+            assert_eq!(snapshot.dream_skin_palette.as_ref().unwrap()["colors"]["secondary"], "#123456");
         }
         assert_eq!(snapshot.phase, "running");
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["ultrafastRestartRequired"], true);
         let injected = RendererStatus { ready: true, page_visible: true, ..RendererStatus::default() };
         apply_renderer_status(&mut snapshot, 42, injected, false);
         assert!(snapshot.ultrafast_restart_required);
+        assert!(snapshot.dream_skin_palette.is_none());
         let connection_message = snapshot.message.clone();
         let progress = serde_json::from_str::<super::LauncherEvent>(
             r#"{"launcherEvent":"nativeAdaptersStatus","phase":"adapting","message":"正在适配 Codex 模块 42 · 2/10","features":[{"feature":"quota","phase":"loading","message":"模块 42 · 2/10"},{"feature":"tabs","phase":"loading","message":"模块 75 · 3/10"}],"progress":12.5}"#,
@@ -5171,6 +5186,7 @@ mod tests {
                 thread_tabs_ready: true,
                 applying_native_adapters: false,
                 page_visible: true,
+                dream_skin_palette: None,
                 ultrafast_restart_required: Some(false),
                 codex_update_native_ready: false,
                 codex_update_native_downloading: false,
@@ -5211,6 +5227,7 @@ mod tests {
             open_signal_pid: Some(42),
             open_request_pending: false,
             embedded_visible: true,
+            dream_skin_palette: None,
             ultrafast_restart_required: true,
             ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),

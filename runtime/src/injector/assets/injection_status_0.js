@@ -19,5 +19,10 @@
       frameReady: window.__codexPanelInjection__?.ready === true,
       heartbeatAt: window.__codexPanelInjection__?.heartbeatAt || null,
       startupToken: window.__codexPanelInjection__?.startupToken || null,
+      dreamSkinPalette: (() => {
+        const value = document.documentElement?.getAttribute("data-panel-dream-palette");
+        if (!value || value.length > 1024) return null;
+        try { return JSON.parse(value); } catch { return null; }
+      })(),
       frameUrl: document.getElementById("codex-panel-frame")?.src || null
     })

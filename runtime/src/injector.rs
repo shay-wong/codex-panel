@@ -1205,7 +1205,15 @@ async fn managed_status(
         }
         if let Ok(status) = bridge::status(&target.connection).await {
             if bridge::ready(&status, hash, startup) {
-                return Ok(json!({"ready":true,"pageVisible":status["pageVisible"]==true,"threadTabsReady":status["threadTabsReady"]==true,"status":status,"targetId":id,"applyingNativeAdapters":applying}));
+                return Ok(json!({
+                    "ready": true,
+                    "pageVisible": status["pageVisible"] == true,
+                    "threadTabsReady": status["threadTabsReady"] == true,
+                    "dreamSkinPalette": status["dreamSkinPalette"],
+                    "status": status,
+                    "targetId": id,
+                    "applyingNativeAdapters": applying
+                }));
             }
         }
     }

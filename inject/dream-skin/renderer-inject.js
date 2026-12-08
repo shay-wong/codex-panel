@@ -74,7 +74,7 @@
   const ANALYSIS_CACHE_KEY = "__CODEX_DREAM_SKIN_ANALYSIS_CACHE__";
   const THEME_VARIABLES = [
     "--ds-upload-panel-alpha", "--ds-upload-bg-alpha", "--ds-upload-panel-alt-alpha",
-    "--ds-user-surface-alpha", "--ds-overlay-alpha",
+    "--ds-user-surface-alpha", "--ds-overlay-alpha", "--ds-overlay-filter-off",
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
     "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
@@ -189,15 +189,18 @@
         alpha: Number.parseInt(alphaHex, 16) / 255,
       };
     }
-    const m = String(value).trim().match(
-      /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i,
+    const source = String(value).trim();
+    const m = source.match(
+      /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+)(%)?)?\s*\)$/i,
+    ) ?? source.match(
+      /^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+)(%)?)?\s*\)$/i,
     );
     if (!m) return null;
     return {
       r: Number(m[1]),
       g: Number(m[2]),
       b: Number(m[3]),
-      alpha: m[4] === undefined ? 1 : Math.min(1, Math.max(0, Number(m[4]))),
+      alpha: m[4] === undefined ? 1 : clamp(Number(m[4]) / (m[5] ? 100 : 1), 0, 1),
     };
   };
 
@@ -407,6 +410,8 @@
     if (typeof userOverlayTransparency === "number" && userOverlayTransparency >= 0 && userOverlayTransparency <= 100) {
       setStyleProperty(root, "--ds-overlay-alpha", String((100 - userOverlayTransparency) / 100));
     } else root.style.removeProperty("--ds-overlay-alpha");
+    if (userOverlayTransparency === 100) setStyleProperty(root, "--ds-overlay-filter-off", "none");
+    else root.style.removeProperty("--ds-overlay-filter-off");
     const uploadAlphas = {
       "--ds-upload-panel-alpha": panelAlpha,
       "--ds-upload-bg-alpha": backgroundAlpha,
@@ -432,21 +437,31 @@
     const accent = preferredAccent ?? pick("accent");
     const accentAlt = userColors.accentAlt ?? preferredAccent
       ?? (explicit.has("accentAlt") ? pick("accentAlt") : (explicit.has("accent") ? accent : adaptive.accentAlt));
-    const variables = {
-      "--ds-bg": pick("background"),
-      "--ds-panel": pick("panel"),
-      "--ds-panel-2": pick("panelAlt"),
-      "--ds-green": accent,
-      "--ds-lime": accentAlt,
-      "--ds-cyan": pick("secondary"),
-      "--ds-purple": pick("highlight"),
-      "--ds-text": pick("text"),
-      "--ds-muted": pick("muted"),
-      "--ds-line": pick("line"),
-    };
-
-    for (const [name, value] of Object.entries(variables)) {
-      if (typeof value === "string" && value) setStyleProperty(root, name, value);
+    const fields = [
+      ["background", "--ds-bg", pick("background")],
+      ["panel", "--ds-panel", pick("panel")],
+      ["panelAlt", "--ds-panel-2", pick("panelAlt")],
+      ["accent", "--ds-green", accent],
+      ["accentAlt", "--ds-lime", accentAlt],
+      ["secondary", "--ds-cyan", pick("secondary")],
+      ["highlight", "--ds-purple", pick("highlight")],
+      ["text", "--ds-text", pick("text")],
+      ["muted", "--ds-muted", pick("muted")],
+      ["line", "--ds-line", pick("line")],
+    ];
+    const variables = {};
+    const resolvedColors = {};
+    for (const [field, name, value] of fields) {
+      if (typeof value !== "string" || !value) continue;
+      setStyleProperty(root, name, value);
+      variables[name] = value;
+      const rgb = parseRgb(value);
+      if (rgb) resolvedColors[field] = rgbToHex(rgb);
+    }
+    if (typeof THEME.artKey === "string") {
+      setAttribute(root, "data-dream-palette", JSON.stringify({
+        id: THEME.artKey, colors: resolvedColors, overrides: userColors,
+      }));
     }
     if (preferredAccent || explicit.has("accent")) {
       const accentInk = readableAccentInk(

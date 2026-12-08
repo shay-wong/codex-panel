@@ -16,6 +16,11 @@ const colorFields = [
   ["highlight", "高亮色"],
 ] as const;
 type ColorField = typeof colorFields[number][0];
+export type DreamSkinPalette = {
+  id: string;
+  colors: Partial<Record<ColorField, string>>;
+  overrides: Partial<Record<ColorField, string>>;
+};
 type AdditionalColorField = Exclude<ColorField, "accent">;
 type TransparencyField = "transparency" | "overlay-transparency";
 type PreferenceField = ColorField | TransparencyField;
@@ -146,8 +151,9 @@ function Transparency({ id, label, transparency, defaultTransparency, busy, onCh
   </Box>;
 }
 
-export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: {
+export function DreamSkin({ connected, palette, communityLink, onDismissCommunityLink }: {
   connected: boolean;
+  palette?: DreamSkinPalette | null;
   communityLink: string | null;
   onDismissCommunityLink: (versionId: string) => void;
 }) {
@@ -171,6 +177,7 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
   const theme = library?.themes.find(theme => theme.id === themeId) ?? selected;
   const enabled = library?.enabled ?? false;
   const active = Boolean(enabled && theme?.id === selected?.id);
+  const appliedPalette = active && connected && palette?.id === theme?.id ? palette : null;
   const busy = Boolean(operation) || preferenceDrafts.size > 0;
   const transparencyDraft = preferenceDrafts.get("transparency");
   const overlayTransparencyDraft = preferenceDrafts.get("overlay-transparency");
@@ -365,9 +372,13 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
               {colorFields.map(([colorKey, label]) => {
                 const draft = preferenceDrafts.get(colorKey);
                 const saved = colorKey === "accent" ? theme.accent : theme.colorOverrides?.[colorKey];
-                const color = draft?.id === theme.id && (draft.action === "accent" || draft.action === "color")
+                const customColor = draft?.id === theme.id && (draft.action === "accent" || draft.action === "color")
                   ? (draft.action === "accent" ? draft.accent : draft.color)
                   : saved;
+                // A reset can finish before Launcher receives the next renderer status.
+                const reportedColor = appliedPalette?.overrides?.[colorKey] ? undefined : appliedPalette?.colors?.[colorKey];
+                const defaultColor = typeof reportedColor === "string" && /^#[\da-f]{6}$/i.test(reportedColor) ? reportedColor : undefined;
+                const color = customColor ?? defaultColor;
                 const inputId = colorKey === "accent" ? "dreamSkinAccent" : `dreamSkinColor-${colorKey}`;
                 const colorChange = (value: string | null): PreferenceChange => colorKey === "accent"
                   ? { action: "accent", id: theme.id, accent: value }
@@ -375,13 +386,14 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
                 return <div className="dream-skin-color-field" key={colorKey}>
                   <Text as="label" htmlFor={inputId} size="2">{label}</Text>
                   <input id={inputId} type="color" className="dream-skin-accent" value={color ?? "#808080"} disabled={Boolean(operation)}
+                    data-color-unavailable={color ? undefined : true}
                     aria-label={colorKey === "accent" ? "自定义强调色" : undefined}
-                    aria-describedby={color ? undefined : `${inputId}-default`}
+                    aria-describedby={customColor ? undefined : `${inputId}-default`}
                     onChange={event => changePreference(colorChange(event.currentTarget.value))} />
-                  {color
+                  {customColor
                     ? <Button size="1" variant="ghost" disabled={busy} aria-label={`恢复${label}默认色`}
                       onClick={() => void run("正在恢复默认色…", () => action(colorChange(null)))}>恢复默认</Button>
-                    : <Text id={`${inputId}-default`} size="1" color="gray">默认</Text>}
+                    : <Text id={`${inputId}-default`} size="1" color="gray">{defaultColor ? "默认" : "未读取"}</Text>}
                 </div>;
               })}
             </div>

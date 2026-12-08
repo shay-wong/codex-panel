@@ -18,6 +18,7 @@
   --ds-panel-2-rgb: 32 36 43;
   --ds-overlay-alpha: .85;
   --ds-overlay-background: rgb(var(--ds-panel-2-rgb) / var(--ds-overlay-alpha));
+  --ds-overlay-blur: var(--ds-overlay-filter-off, blur(calc(24px * var(--ds-overlay-alpha))));
   --ds-text-rgb: 237 240 241;
   --ds-muted-rgb: 163 170 174;
   --ds-accent-rgb: 130 152 163;
@@ -299,9 +300,14 @@ html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="�
   text-shadow: none !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="切换模式"]::after {
-  content: " ·";
-  color: var(--ds-secondary);
+html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="切换模式"] span:has(> svg[data-no-autosize])::after {
+  content: "";
+  flex: none;
+  inline-size: 4px;
+  block-size: 4px;
+  margin-inline-start: 4px;
+  border-radius: 50%;
+  background-color: var(--ds-secondary);
 }
 
 html[data-dream-skin="active"] aside.app-shell-left-panel :is(
@@ -1743,7 +1749,7 @@ html[data-dream-skin="active"] :is(
 ) {
   --ds-user-surface-alpha: var(--ds-overlay-alpha);
   background: var(--ds-overlay-background) !important;
-  backdrop-filter: blur(24px) !important;
+  backdrop-filter: var(--ds-overlay-blur) !important;
 }
 
 /* A discussion can use a native important utility. Its content inherits the card's fill. */
@@ -1762,7 +1768,7 @@ html[data-dream-skin="active"] [data-composer-overlay-floating-ui] [data-mention
 html[data-dream-skin="active"] :is([data-native-menu-surface], [data-radix-popper-content-wrapper] > [role="menu"])
   .sticky.bg-surface-elevated-secondary[class~="before:bg-surface-elevated-secondary"] {
   --color-surface-elevated-secondary: transparent;
-  backdrop-filter: blur(12px);
+  backdrop-filter: var(--ds-overlay-filter-off, blur(calc(12px * var(--ds-overlay-alpha))));
 }
 
 /* Their nested floating controls use viewport coordinates. */
@@ -1781,7 +1787,7 @@ html[data-dream-skin="active"] :is(
   --tooltip-background-color: var(--ds-overlay-background);
   --tooltip-text-color: var(--ds-text);
   --tooltip-border-color: var(--ds-line);
-  backdrop-filter: blur(24px) !important;
+  backdrop-filter: var(--ds-overlay-blur) !important;
 }
 
 /* Codex toast wrappers and alerts both paint the same rectangle. */
@@ -1790,7 +1796,7 @@ html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .surface-Rl
 }
 html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .alert-root {
   background-color: rgb(from var(--ds-toast-color, var(--ds-panel-2)) r g b / var(--ds-overlay-alpha));
-  backdrop-filter: blur(24px);
+  backdrop-filter: var(--ds-overlay-blur);
 }
 html[data-dream-skin="active"] .codex-toast-area [data-sonner-toast] .alert-root:is(.bg-success-surface, .bg-warning-surface, .bg-danger-surface) {
   --ds-toast-color: color-mix(in srgb, var(--ds-toast-tint) 75%, rgb(var(--ds-panel-2-rgb)));

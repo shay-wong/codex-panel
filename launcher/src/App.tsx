@@ -6,7 +6,7 @@ import { ModelContextSettings } from "./ModelContextSettings";
 import { PetAnimationSettings } from "./PetAnimationSettings";
 import { NativeAdapterGraph } from "./NativeAdapterGraph";
 import { GitHubLogin } from "./GitHubLogin";
-import { DreamSkin } from "./DreamSkin";
+import { DreamSkin, type DreamSkinPalette } from "./DreamSkin";
 
 export type LauncherSnapshot = {
   phase: string;
@@ -15,6 +15,7 @@ export type LauncherSnapshot = {
   message: string;
   childPid: number | null;
   embeddedVisible: boolean;
+  dreamSkinPalette?: DreamSkinPalette | null;
   ultrafastRestartRequired?: boolean;
   ultrafastUnavailableReason?: string | null;
   threadTabsPhase: string;
@@ -651,7 +652,7 @@ export function App() {
             <PetAnimationSettings disabled={!state || savingPreference} connected={ready} refreshKey={petRefreshKey} soundsEnabled={preferences?.petSounds ?? true} onSoundsChange={enabled => void savePreference("petSounds", enabled)} />
           </Tabs.Content>
           <Tabs.Content value="skins" id="skinsView">
-            <DreamSkin connected={ready} communityLink={skinCommunityLink} onDismissCommunityLink={versionId => setSkinCommunityLink(current => current === versionId ? null : current)} />
+            <DreamSkin connected={ready} palette={snapshot.dreamSkinPalette} communityLink={skinCommunityLink} onDismissCommunityLink={versionId => setSkinCommunityLink(current => current === versionId ? null : current)} />
           </Tabs.Content>
           <Tabs.Content value="about" id="aboutView">
             <Flex align="center" gap="4" mb="5">
