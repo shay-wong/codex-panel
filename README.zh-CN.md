@@ -1,6 +1,6 @@
 # Codex Panel
 
-打开 Codex Panel 桌面侧栏的 **皮肤**，可以导入背景图或主题 ZIP、调整透明度，也可以在原版 Gallery 直接应用兼容的社区主题。同一个标签内还可以使用原版 Studio。 [Dream Skin 使用说明](docs/fork-capabilities.md#dream-skin)
+打开 Codex Panel 桌面侧栏的 **皮肤**，可以导入背景图或主题 ZIP、调整透明度和配色，也可以在原版 Gallery 直接应用兼容的社区主题。同一个标签内还可以使用原版 Studio。 [Dream Skin 使用说明](docs/fork-capabilities.md#dream-skin)
 
 在 **偏好设置 → 模型与高级 → 配置上下文 → 刷新模型目录** 中每次直接获取当前服务商的完整模型目录，保留已保存的上下文、压缩阈值与子代理设置。候选仅包含当前 Codex 官方目录与服务商都支持的 GPT 模型，缺失元数据采用官方同名模型的默认值。勾选要保留的模型后保存，Codex 只启用这些模型；后续刷新保留选择，新发现的模型默认不勾选。官方 OpenAI 复用以文件保存的当前 Codex 订阅或 API key 登录；自定义服务商使用自己的配置凭据。候选列表立即更新；刷新后明确显示无变化、候选更新待选择或生效目录更新需重启。刷新和保存保留已启用的 Ultrafast 档位，单纯 JSON 字段或模型排列顺序变化不算更新。模型表头滚动时保持可见；Panel 列表和 Codex 主模型菜单都按数字版本从大到小排列，不改变已保存的服务商源数据。模型选择、目录响应格式与支持的认证方式详见[按模型配置上下文](docs/fork-capabilities.md#per-model-context-windows)。
 

@@ -2,7 +2,7 @@ use super::cdp::Connection;
 use crate::ApiError;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::{io::ErrorKind, path::Path};
 use tokio::{fs::File, io::AsyncReadExt};
 
@@ -14,7 +14,7 @@ const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
 const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
 pub(super) const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
 const VERSION: &str = "1.5.21";
-const STYLE_REVISION: u8 = 2;
+const STYLE_REVISION: u8 = 3;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -40,6 +40,13 @@ async fn read_json(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ApiError>
 
 fn skin_error(message: &str) -> ApiError {
     ApiError::new(400, "DREAM_SKIN", message)
+}
+
+fn is_custom_color(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|color| color.strip_prefix('#'))
+        .is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 // The standalone renderer and Panel's isolated world still share a document.
@@ -99,13 +106,18 @@ pub(super) async fn sync(
     let transparency = entry["transparency"]
         .as_f64()
         .filter(|value| (0.0..=100.0).contains(value));
-    let accent = entry["accent"].as_str().filter(|value| {
-        value.strip_prefix('#').is_some_and(|digits| {
-            digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-    });
+    let mut colors: Map<String, Value> = entry["colorOverrides"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, color)| is_custom_color(color))
+        .map(|(name, color)| (name.clone(), color.clone()))
+        .collect();
+    if is_custom_color(&entry["accent"]) {
+        colors.insert("accent".into(), entry["accent"].clone());
+    }
     let theme_revision = format!("{VERSION}:{STYLE_REVISION}:{id}:");
-    let revision = format!("{theme_revision}{}", json!([transparency, accent]));
+    let revision = format!("{theme_revision}{}", json!([transparency, &colors]));
     if installed == Some(revision.as_str()) {
         return Ok(());
     }
@@ -115,7 +127,7 @@ pub(super) async fn sync(
                 &format!(
                     "{STATE}?.setPreferences?.({}, {}, {})",
                     json!(transparency),
-                    json!(accent),
+                    Value::Object(colors.clone()),
                     json!(revision)
                 ),
                 Some(context),
@@ -157,7 +169,7 @@ pub(super) async fn sync(
             theme_fields.get(*key).and_then(Value::as_object).is_none_or(|colors| colors.is_empty())
         });
     theme_fields.insert("userTransparency".into(), json!(transparency));
-    theme_fields.insert("userAccent".into(), json!(accent));
+    theme_fields.insert("userColors".into(), Value::Object(colors));
     theme_fields.insert("followNativeAccent".into(), json!(follow_native_accent));
     theme_fields.insert("artKey".into(), json!(id));
 

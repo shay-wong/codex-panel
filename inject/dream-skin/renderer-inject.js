@@ -20,7 +20,7 @@
     "data-dream-skin", SHELL_ATTR, "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
-    "data-dream-art-ready",
+    "data-dream-art-ready", "data-dream-custom-colors",
   ];
   const initialRoute = new URLSearchParams(String(location.search || ""))
     .get("initialRoute") || "";
@@ -40,7 +40,7 @@
   const PAYLOAD_REVISION = __DREAM_SKIN_PAYLOAD_REVISION_JSON__;
   const THEME = themeConfig && typeof themeConfig === "object" ? themeConfig : {};
   let userTransparency = THEME.userTransparency;
-  let userAccent = THEME.userAccent ?? null;
+  let userColors = THEME.userColors ?? {};
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
   // authored RGB/alpha (including percentages); local preferences replace alpha
@@ -88,7 +88,7 @@
     "--ds-theme-color-panel-alt", "--ds-theme-color-accent",
     "--ds-theme-color-accent-alt", "--ds-theme-color-secondary",
     "--ds-theme-color-highlight", "--ds-theme-color-text",
-    "--ds-theme-color-muted", "--ds-theme-color-line",
+    "--ds-theme-color-muted", "--ds-theme-color-line", "--ds-highlight-ink",
     "--ds-theme-font-family", "--ds-theme-font-scale",
     "--ds-theme-surface-radius", "--ds-theme-surface-opacity",
     "--ds-theme-surface-blur", "--ds-theme-surface-border-alpha",
@@ -422,11 +422,11 @@
     const structural = new Set(["background", "panel", "panelAlt", "text", "muted"]);
     const pick = (name) => {
       const allowExplicit = explicit.has(name) && !(legacyLight && structural.has(name));
-      return allowExplicit && typeof colors[name] === "string" ? colors[name] : adaptive[name];
+      return userColors[name] ?? (allowExplicit && typeof colors[name] === "string" ? colors[name] : adaptive[name]);
     };
-    const preferredAccent = userAccent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
+    const preferredAccent = userColors.accent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
     const accent = preferredAccent ?? pick("accent");
-    const accentAlt = preferredAccent
+    const accentAlt = userColors.accentAlt ?? preferredAccent
       ?? (explicit.has("accentAlt") ? pick("accentAlt") : (explicit.has("accent") ? accent : adaptive.accentAlt));
     const variables = {
       "--ds-bg": pick("background"),
@@ -438,7 +438,7 @@
       "--ds-purple": pick("highlight"),
       "--ds-text": pick("text"),
       "--ds-muted": pick("muted"),
-      "--ds-line": explicit.has("line") && typeof colors.line === "string" ? colors.line : adaptive.line,
+      "--ds-line": pick("line"),
     };
 
     for (const [name, value] of Object.entries(variables)) {
@@ -453,6 +453,14 @@
       if (accentInk) setStyleProperty(root, "--ds-on-accent", accentInk);
     } else {
       root.style.removeProperty("--ds-on-accent");
+    }
+    const customColors = Object.keys(userColors).join(" ");
+    if (customColors) setAttribute(root, "data-dream-custom-colors", customColors);
+    else root.removeAttribute("data-dream-custom-colors");
+    if (userColors.highlight) {
+      setStyleProperty(root, "--ds-highlight-ink", readableAccentInk(userColors.highlight, variables["--ds-panel"], panelAlpha));
+    } else {
+      root.style.removeProperty("--ds-highlight-ink");
     }
     const publicColors = {
       "--ds-theme-color-background": `rgb(${rgbString(variables["--ds-bg"])} / ${backgroundAlpha})`,
@@ -1112,16 +1120,16 @@
     ? window.navigation : null;
   const navigationHandler = navigationApi ? () => {
     metrics.navigationEvents += 1;
-    scheduleEnsure({ root: THEME.followNativeAccent && userAccent === null, scope: true, parts: true }, 180);
+    scheduleEnsure({ root: THEME.followNativeAccent && !userColors.accent, scope: true, parts: true }, 180);
   } : null;
 
   window[STATE_KEY] = {
     ensure,
     cleanup,
-    setPreferences(transparency, accent, revision) {
+    setPreferences(transparency, colors, revision) {
       if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
       userTransparency = transparency;
-      userAccent = accent;
+      userColors = colors;
       applyTheme(document.documentElement, resolvedShell());
       this.revision = revision;
       return true;

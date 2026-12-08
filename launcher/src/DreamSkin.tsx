@@ -3,7 +3,35 @@ import { AlertDialog, Badge, Box, Button, Flex, Heading, Select, Tabs, Text } fr
 import { readDreamSkinImport, readDreamSkinPackage } from "./dreamSkinImport";
 
 type Site = "gallery" | "studio";
-type Theme = { id: string; name: string; builtin: boolean; transparency: number | null; defaultTransparency: number; accent: string | null };
+const colorFields = [
+  ["accent", "强调色"],
+  ["background", "背景底色"],
+  ["panel", "面板底色"],
+  ["panelAlt", "次级面板"],
+  ["text", "主文字"],
+  ["muted", "次级文字"],
+  ["line", "边框"],
+  ["accentAlt", "次强调色"],
+  ["secondary", "辅助色"],
+  ["highlight", "高亮色"],
+] as const;
+type ColorField = typeof colorFields[number][0];
+type AdditionalColorField = Exclude<ColorField, "accent">;
+type PreferenceField = ColorField | "transparency";
+type PreferenceChange = { id: string } & (
+  | { action: "color"; colorKey: AdditionalColorField; color: string | null }
+  | { action: "accent"; accent: string | null }
+  | { action: "transparency"; value: number | null }
+);
+type Theme = {
+  id: string;
+  name: string;
+  builtin: boolean;
+  transparency: number | null;
+  defaultTransparency: number;
+  accent: string | null;
+  colorOverrides?: Partial<Record<AdditionalColorField, string>>;
+};
 type Library = { themes: Theme[]; selectedId: string; enabled: boolean; importedId?: string };
 type CommunityTheme = {
   id: string;
@@ -18,11 +46,19 @@ type CommunityTheme = {
 };
 
 let siteCommands = Promise.resolve();
+// Leaving the tab unmounts it. Later reads and writes must wait for its saves.
+let libraryCommands: Promise<unknown> = Promise.resolve();
 
 function queueSiteCommand(run: () => Promise<void>) {
   const operation = siteCommands.then(run);
   siteCommands = operation.catch(() => {});
   return operation;
+}
+
+function queueLibraryCommand<T>(run: () => Promise<T>) {
+  const command = libraryCommands.then(run);
+  libraryCommands = command.catch(() => {});
+  return command;
 }
 
 function DreamSkinSite({ page }: { page: Site }) {
@@ -113,7 +149,7 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
 }) {
   const [tab, setTab] = useState("local");
   const [library, setLibrary] = useState<Library | null>(null);
-  const [transparencyDraft, setTransparencyDraft] = useState<{ id: string; value: number | null } | null>(null);
+  const [preferenceDrafts, setPreferenceDrafts] = useState(() => new Map<PreferenceField, PreferenceChange>());
   const [themeId, setThemeId] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; url?: string; error?: string } | null>(null);
   const [operation, setOperation] = useState("");
@@ -124,18 +160,19 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
   const imagePicker = useRef<HTMLInputElement>(null);
   const packagePicker = useRef<HTMLInputElement>(null);
   const localTab = useRef<HTMLButtonElement>(null);
-  const pendingTransparency = useRef<typeof transparencyDraft>(null);
-  const savingTransparency = useRef(false);
+  const pendingPreferences = useRef(new Map<PreferenceField, PreferenceChange>());
+  const savingPreferences = useRef(false);
 
   const selected = library?.themes.find(theme => theme.id === library.selectedId);
   const theme = library?.themes.find(theme => theme.id === themeId) ?? selected;
   const enabled = library?.enabled ?? false;
   const active = Boolean(enabled && theme?.id === selected?.id);
-  const busy = Boolean(operation || transparencyDraft);
+  const busy = Boolean(operation) || preferenceDrafts.size > 0;
+  const transparencyDraft = preferenceDrafts.get("transparency");
 
   useEffect(() => {
     let cancelled = false;
-    window.__TAURI__.core.invoke<Library>("dream_skin_state")
+    queueLibraryCommand(() => window.__TAURI__.core.invoke<Library>("dream_skin_state"))
       .then(state => { if (!cancelled) setLibrary(state); })
       .catch(cause => { if (!cancelled) setError(String(cause)); });
     return () => { cancelled = true; };
@@ -169,7 +206,7 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
     setOperation(label);
     setError("");
     try {
-      const next = await execute();
+      const next = await queueLibraryCommand(execute);
       setLibrary(next);
       return next;
     } catch (cause) {
@@ -193,30 +230,37 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
     });
   }
 
-  async function changeTransparency(id: string, value: number | null) {
-    const draft = { id, value };
-    setTransparencyDraft(draft);
-    pendingTransparency.current = draft;
-    if (savingTransparency.current) return;
+  function changePreference(change: PreferenceChange) {
+    const field = change.action === "color" ? change.colorKey : change.action;
+    setPreferenceDrafts(current => new Map(current).set(field, change));
+    const pending = pendingPreferences.current;
+    pending.set(field, change);
+    if (savingPreferences.current) return;
 
-    savingTransparency.current = true;
-    // Coalesce input while the previous value is being saved.
-    while (pendingTransparency.current) {
-      const change = pendingTransparency.current;
-      pendingTransparency.current = null;
-      try {
-        const [next] = await Promise.all([
-          action({ action: "transparency", ...change }),
-          new Promise(resolve => window.setTimeout(resolve, 80)),
-        ]);
-        setLibrary(next);
-        setError("");
-      } catch (cause) {
-        setError(String(cause));
+    savingPreferences.current = true;
+    void queueLibraryCommand(async () => {
+      // Coalesce repeated edits to the same field while the previous write is in flight.
+      for (const [key, queued] of pending) {
+        pending.delete(key);
+        try {
+          const [next] = await Promise.all([
+            action(queued),
+            new Promise(resolve => window.setTimeout(resolve, 80)),
+          ]);
+          setLibrary(next);
+          setError("");
+        } catch (cause) {
+          setError(String(cause));
+        }
+        setPreferenceDrafts(current => {
+          if (current.get(key) !== queued) return current;
+          const remaining = new Map(current);
+          remaining.delete(key);
+          return remaining;
+        });
       }
-    }
-    savingTransparency.current = false;
-    setTransparencyDraft(null);
+      savingPreferences.current = false;
+    });
   }
 
   const link = community?.versionId === communityLink ? community : null;
@@ -294,22 +338,40 @@ export function DreamSkin({ connected, communityLink, onDismissCommunityLink }: 
             ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
           </div>
           <Transparency
-            transparency={transparencyDraft?.id === theme.id ? transparencyDraft.value : theme.transparency}
+            transparency={transparencyDraft?.action === "transparency" && transparencyDraft.id === theme.id
+              ? transparencyDraft.value : theme.transparency}
             defaultTransparency={theme.defaultTransparency}
             busy={Boolean(operation)}
-            onChange={value => void changeTransparency(theme.id, value)}
+            onChange={value => void changePreference({ action: "transparency", id: theme.id, value })}
           />
-          <Flex align="center" gap="2" wrap="wrap">
-            <Text as="label" htmlFor="dreamSkinAccent" size="2">强调色</Text>
-            <input id="dreamSkinAccent" type="color" className="dream-skin-accent"
-              aria-label="自定义强调色" value={theme.accent ?? "#808080"} disabled={busy}
-              onChange={event => {
-                const accent = event.currentTarget.value;
-                void run("正在调整强调色…", () => action({ action: "accent", id: theme.id, accent }));
-              }} />
-            <Button size="1" variant="ghost" disabled={busy || !theme.accent}
-              onClick={() => void run("正在恢复默认色…", () => action({ action: "accent", id: theme.id, accent: null }))}>恢复默认色</Button>
-          </Flex>
+          <Box>
+            <div className="dream-skin-colors">
+              {colorFields.map(([colorKey, label]) => {
+                const draft = preferenceDrafts.get(colorKey);
+                const saved = colorKey === "accent" ? theme.accent : theme.colorOverrides?.[colorKey];
+                const color = draft?.id === theme.id && draft.action !== "transparency"
+                  ? (draft.action === "accent" ? draft.accent : draft.color)
+                  : saved;
+                const inputId = colorKey === "accent" ? "dreamSkinAccent" : `dreamSkinColor-${colorKey}`;
+                const colorChange = (value: string | null): PreferenceChange => colorKey === "accent"
+                  ? { action: "accent", id: theme.id, accent: value }
+                  : { action: "color", id: theme.id, colorKey, color: value };
+                return <div className="dream-skin-color-field" key={colorKey}>
+                  <Text as="label" htmlFor={inputId} size="2">{label}</Text>
+                  <input id={inputId} type="color" className="dream-skin-accent" value={color ?? "#808080"} disabled={Boolean(operation)}
+                    aria-label={colorKey === "accent" ? "自定义强调色" : undefined}
+                    aria-describedby={color ? undefined : `${inputId}-default`}
+                    onChange={event => changePreference(colorChange(event.currentTarget.value))} />
+                  {color
+                    ? <Button size="1" variant="ghost" disabled={busy} aria-label={`恢复${label}默认色`}
+                      onClick={() => void run("正在恢复默认色…", () => action(colorChange(null)))}>恢复默认</Button>
+                    : <Text id={`${inputId}-default`} size="1" color="gray">默认</Text>}
+                </div>;
+              })}
+            </div>
+            <Button size="1" variant="soft" mt="2" disabled={busy || !(theme.accent || Object.keys(theme.colorOverrides ?? {}).length)}
+              onClick={() => void run("正在恢复默认配色…", () => action({ action: "reset-colors", id: theme.id }))}>恢复默认配色</Button>
+          </Box>
           {!theme.builtin && <Box>
             <AlertDialog.Root open={deleteTheme !== null} onOpenChange={open => { if (!open && !busy) setDeleteTheme(null); }}>
               <AlertDialog.Trigger>

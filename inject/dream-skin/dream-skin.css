@@ -212,6 +212,17 @@ html[data-dream-skin="active"] body {
   color: var(--ds-text) !important;
 }
 
+html[data-dream-skin="active"][data-dream-custom-colors~="highlight"]
+  :is([data-ds-part="main"], [data-ds-part="composer"]) ::selection {
+  background-color: var(--ds-highlight) !important;
+  color: var(--ds-highlight-ink) !important;
+}
+
+html[data-dream-skin="active"][data-dream-custom-colors~="secondary"]
+  :is([data-markdown-text-style], [class*="_markdown"]) a[href] {
+  color: var(--ds-secondary) !important;
+}
+
 html[data-dream-skin="active"] body::before {
   content: none;
 }
@@ -265,6 +276,11 @@ html[data-dream-skin="active"] aside.app-shell-left-panel a:hover {
   background: rgb(var(--ds-accent-rgb) / .09) !important;
   color: var(--ds-text) !important;
   transform: none !important;
+}
+
+html[data-dream-skin="active"][data-dream-custom-colors~="accentAlt"]
+  aside.app-shell-left-panel :is(button, a):hover {
+  background: rgb(var(--ds-accent-alt-rgb) / .09) !important;
 }
 
 html[data-dream-skin="active"] aside.app-shell-left-panel button:hover svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]),

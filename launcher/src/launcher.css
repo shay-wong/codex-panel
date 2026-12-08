@@ -155,6 +155,9 @@ button, input { font: inherit; }
 .dream-skin-preview img { width: 100%; height: 100%; object-fit: cover; }
 .dream-skin-transparency { display: block; width: 100%; accent-color: var(--accent-9); }
 .dream-skin-accent { inline-size: 32px; block-size: 24px; padding: 2px; border: 1px solid var(--gray-7); border-radius: var(--radius-2); background: var(--gray-3); }
+.dream-skin-colors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: var(--space-2) var(--space-4); }
+.dream-skin-color-field { display: grid; grid-template-columns: minmax(0, 1fr) 32px 54px; align-items: center; gap: var(--space-2); min-width: 0; }
+.dream-skin-color-field > button { justify-self: start; }
 .launcher button.is-failed { box-shadow: inset 0 0 0 1px var(--red-8); }
 @media (max-width: 680px) {
   .launcher-layout { grid-template-columns: 148px minmax(0, 1fr); }

@@ -3,7 +3,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::Path,
@@ -20,6 +20,18 @@ const MAX_IMAGE_BASE64: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_THEME_BYTES: usize = 1024 * 1024;
 const MAX_CSS_BYTES: usize = 256 * 1024;
 const MAX_ASSET_BYTES: usize = MAX_IMAGE_BASE64 + MAX_THEME_BYTES + 6 * MAX_CSS_BYTES + 1024;
+const COLOR_KEYS: [&str; 10] = [
+    "background",
+    "panel",
+    "panelAlt",
+    "accent",
+    "accentAlt",
+    "secondary",
+    "highlight",
+    "text",
+    "muted",
+    "line",
+];
 const MAX_LIBRARY_BYTES: usize = 256 * 1024;
 static LIBRARY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -34,6 +46,8 @@ struct Theme {
     transparency: Option<f64>,
     #[serde(default)]
     accent: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    color_overrides: BTreeMap<String, String>,
     default_transparency: u8,
 }
 
@@ -72,6 +86,18 @@ fn hex_color(value: &str) -> Option<&str> {
     value.strip_prefix('#').filter(|digits| {
         matches!(digits.len(), 3 | 4 | 6 | 8) && digits.as_bytes().iter().all(u8::is_ascii_hexdigit)
     })
+}
+
+fn normalize_custom_color(color: Option<String>) -> Result<Option<String>, String> {
+    color
+        .map(|value| {
+            if hex_color(&value).is_some_and(|digits| digits.len() == 6) {
+                Ok(value.to_ascii_lowercase())
+            } else {
+                Err("自定义颜色须为六位十六进制颜色。".into())
+            }
+        })
+        .transpose()
 }
 
 fn css_alpha(value: &str) -> Option<f64> {
@@ -194,6 +220,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 builtin: true,
                 transparency: None,
                 accent: None,
+                color_overrides: BTreeMap::new(),
                 default_transparency: default_transparency(&theme),
             }],
             imported_id: None,
@@ -389,18 +416,7 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
         theme["art"] = Value::Object(art);
     }
     let mut colors = Map::new();
-    for key in [
-        "background",
-        "panel",
-        "panelAlt",
-        "accent",
-        "accentAlt",
-        "secondary",
-        "highlight",
-        "text",
-        "muted",
-        "line",
-    ] {
+    for key in COLOR_KEYS {
         if let Some(color) = theme_text(source["colors"].get(key), 64) {
             let color = color.to_ascii_lowercase();
             if hex_color(&color).is_some() || color_function(&color).is_some() {
@@ -500,6 +516,8 @@ pub(super) async fn dream_skin_action(
     image: Option<String>,
     css: Option<String>,
     accent: Option<String>,
+    color_key: Option<String>,
+    color: Option<String>,
 ) -> Result<Library, String> {
     let (library, refresh) = with_library(&state, move |directory| {
         let mut library = load_library(directory)?;
@@ -534,6 +552,7 @@ pub(super) async fn dream_skin_action(
                 builtin: false,
                 transparency: None,
                 accent: None,
+                color_overrides: BTreeMap::new(),
                 default_transparency: default_transparency(&asset.theme),
             });
             // Publish the immutable asset before committing any reference to it.
@@ -570,19 +589,34 @@ pub(super) async fn dream_skin_action(
                     library.themes[index].transparency = value;
                 }
                 "accent" => {
-                    let accent = accent
-                        .map(|value| {
-                            if hex_color(&value).is_some_and(|digits| digits.len() == 6) {
-                                Ok(value.to_ascii_lowercase())
-                            } else {
-                                Err("自定义主色须为六位十六进制颜色。")
-                            }
-                        })
-                        .transpose()?;
+                    let accent = normalize_custom_color(accent)?;
                     refresh = library.enabled
                         && library.selected_id == id
                         && library.themes[index].accent != accent;
                     library.themes[index].accent = accent;
+                }
+                "color" => {
+                    let key = color_key
+                        .filter(|key| key != "accent" && COLOR_KEYS.contains(&key.as_str()))
+                        .ok_or("不支持此皮肤颜色。")?;
+                    let color = normalize_custom_color(color)?;
+                    let overrides = &mut library.themes[index].color_overrides;
+                    refresh = library.enabled
+                        && library.selected_id == id
+                        && overrides.get(&key) != color.as_ref();
+                    if let Some(value) = color {
+                        overrides.insert(key, value);
+                    } else {
+                        overrides.remove(&key);
+                    }
+                }
+                "reset-colors" => {
+                    let theme = &mut library.themes[index];
+                    refresh = library.enabled
+                        && library.selected_id == id
+                        && (theme.accent.is_some() || !theme.color_overrides.is_empty());
+                    theme.accent = None;
+                    theme.color_overrides.clear();
                 }
                 "remove" => {
                     if library.themes[index].builtin
