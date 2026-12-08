@@ -42,6 +42,8 @@ struct Theme {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_id: Option<String>,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home_title: Option<String>,
     builtin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background_opacity: Option<f64>,
@@ -82,8 +84,8 @@ fn valid_opacity(value: Option<f64>) -> bool {
     value.is_none_or(|value| (0.0..=100.0).contains(&value))
 }
 
-fn theme_text(value: Option<&Value>, limit: usize) -> Option<&str> {
-    value.and_then(Value::as_str).map(str::trim).filter(|text| {
+fn theme_text(value: Option<&str>, limit: usize) -> Option<&str> {
+    value.map(str::trim).filter(|text| {
         !text.is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
     })
 }
@@ -226,6 +228,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 id: BUILTIN_ID.into(),
                 source_id: None,
                 name: theme["name"].as_str().ok_or("内置皮肤名称无效。")?.into(),
+                home_title: None,
                 builtin: true,
                 background_opacity: None,
                 overlay_opacity: None,
@@ -365,7 +368,7 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
                 })
         })
         .ok_or("皮肤主题标识无效。")?;
-    let name = theme_text(source.get("name"), 80).ok_or("皮肤主题名称无效。")?;
+    let name = theme_text(source["name"].as_str(), 80).ok_or("皮肤主题名称无效。")?;
     let (width, height) = dimensions;
     let ratio = f64::from(width) / f64::from(height);
     let aspect = if ratio >= 2.25 {
@@ -392,7 +395,7 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
         "statusText",
         "quote",
     ] {
-        if let Some(value) = theme_text(source.get(key), 120) {
+        if let Some(value) = theme_text(source[key].as_str(), 120) {
             theme[key] = json!(value);
         }
     }
@@ -430,7 +433,7 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
     }
     let mut colors = Map::new();
     for key in COLOR_KEYS {
-        if let Some(color) = theme_text(source["colors"].get(key), 64) {
+        if let Some(color) = theme_text(source["colors"][key].as_str(), 64) {
             let color = color.to_ascii_lowercase();
             if hex_color(&color).is_some() || color_function(&color).is_some() {
                 colors.insert(key.into(), json!(color));
@@ -531,6 +534,7 @@ pub(super) async fn dream_skin_action(
     accent: Option<String>,
     color_key: Option<String>,
     color: Option<String>,
+    home_title: Option<String>,
 ) -> Result<Library, String> {
     let (library, refresh) = with_library(&state, move |directory| {
         let mut library = load_library(directory)?;
@@ -562,6 +566,7 @@ pub(super) async fn dream_skin_action(
                     .as_str()
                     .ok_or("皮肤主题名称无效。")?
                     .into(),
+                home_title: None,
                 builtin: false,
                 background_opacity: None,
                 overlay_opacity: None,
@@ -593,6 +598,17 @@ pub(super) async fn dream_skin_action(
                 "apply" => {
                     library.selected_id = id;
                     library.enabled = true;
+                }
+                "home-title" => {
+                    let title = match home_title.as_deref().map(str::trim) {
+                        None | Some("") => None,
+                        title => Some(theme_text(title, 80)
+                            .ok_or("首页标题须为 80 个字以内的单行文本。")?
+                            .to_owned()),
+                    };
+                    let theme = &mut library.themes[index];
+                    refresh = library.enabled && library.selected_id == id && theme.home_title != title;
+                    theme.home_title = title;
                 }
                 "background-opacity" | "overlay-opacity" | "composer-opacity" => {
                     if !valid_opacity(value) {

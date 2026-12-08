@@ -42,6 +42,7 @@
   let userBackgroundOpacity = THEME.userBackgroundOpacity;
   let userOverlayOpacity = THEME.userOverlayOpacity;
   let userComposerOpacity = THEME.userComposerOpacity;
+  let userHomeTitle = THEME.userHomeTitle;
   let userColors = THEME.userColors ?? {};
   // Only adapt declarations in the already validated community layer. Keep
   // foregrounds, borders and element opacity intact. Relative colors preserve
@@ -529,7 +530,7 @@
       const rgb = rgbString(value);
       if (rgb) setStyleProperty(root, name, rgb);
     }
-    setStyleProperty(root, "--dream-skin-name", cssString(THEME.name || "Codex Dream Skin"));
+    setStyleProperty(root, "--dream-skin-name", cssString(userHomeTitle ?? (THEME.name || "Codex Dream Skin")));
     setStyleProperty(root, "--dream-skin-tagline", cssString(THEME.tagline || "Make something wonderful."));
     setStyleProperty(root, "--dream-skin-quote", cssString(THEME.quote || "MAKE SOMETHING WONDERFUL"));
     setStyleProperty(root, "--dream-skin-brand-subtitle", cssString(
@@ -1155,12 +1156,13 @@
   window[STATE_KEY] = {
     ensure,
     cleanup,
-    setPreferences(backgroundOpacity, overlayOpacity, composerOpacity, colors, revision) {
+    setPreferences(backgroundOpacity, overlayOpacity, composerOpacity, colors, homeTitle, revision) {
       if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
       userBackgroundOpacity = backgroundOpacity;
       userOverlayOpacity = overlayOpacity;
       userComposerOpacity = composerOpacity;
       userColors = colors;
+      userHomeTitle = homeTitle;
       applyTheme(document.documentElement, resolvedShell());
       this.revision = revision;
       return true;

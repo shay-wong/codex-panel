@@ -834,6 +834,7 @@ html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) [dat
   margin-bottom: 9px;
   color: var(--ds-accent);
   font: 800 12px/1.3 "Microsoft YaHei UI", sans-serif;
+  overflow-wrap: anywhere;
   letter-spacing: .10em;
   text-shadow: 0 0 14px rgb(var(--ds-accent-rgb) / .26);
 }

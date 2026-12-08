@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { AlertDialog, Badge, Box, Button, Flex, Heading, Select, Tabs, Text } from "@radix-ui/themes";
+import { AlertDialog, Badge, Box, Button, Flex, Heading, Select, Tabs, Text, TextField } from "@radix-ui/themes";
 import { readDreamSkinImport, readDreamSkinPackage } from "./dreamSkinImport";
 
 type Site = "gallery" | "studio";
@@ -32,6 +32,7 @@ type PreferenceChange = { id: string } & (
 type Theme = {
   id: string;
   name: string;
+  homeTitle?: string | null;
   builtin: boolean;
   backgroundOpacity?: number | null;
   defaultBackgroundOpacity: number;
@@ -150,6 +151,35 @@ function Opacity({ id, label, opacity, defaultOpacity, busy, onChange }: {
     <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || opacity === null}
       onClick={() => onChange(null)}>恢复默认</Button>
   </Box>;
+}
+
+function HomeTitle({ name, saved, busy, onSave }: {
+  name: string;
+  saved: string | null;
+  busy: boolean;
+  onSave: (title: string | null) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? saved ?? "";
+  const title = value.trim() || null;
+
+  async function save(next: string | null) {
+    if (await onSave(next)) setDraft(null);
+  }
+
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (!busy && title !== saved) void save(title);
+  }}>
+    <Text as="label" htmlFor="dreamSkinHomeTitle" size="2">首页标题</Text>
+    <Flex gap="2" mt="1" align="center" wrap="wrap">
+      <TextField.Root id="dreamSkinHomeTitle" size="2" value={value} placeholder={name}
+        style={{ width: "min(100%, 240px)" }} disabled={busy} onChange={event => setDraft(event.target.value)} />
+      <Button type="submit" size="2" variant="soft" disabled={busy || title === saved}>保存</Button>
+      <Button type="button" size="2" variant="ghost" aria-label="恢复首页标题默认值" disabled={busy || saved === null}
+        onClick={() => void save(null)}>恢复默认</Button>
+    </Flex>
+  </form>;
 }
 
 export function DreamSkin({ connected, palette, communityLink, onDismissCommunityLink }: {
@@ -353,6 +383,10 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
                 <Text size="2" color="red" role="alert">无法预览皮肤。{preview.error}</Text>
             ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
           </div>
+          <HomeTitle key={theme.id} name={theme.name} saved={theme.homeTitle ?? null} busy={busy}
+            onSave={async homeTitle => Boolean(await run("正在保存首页标题…", () => action({
+              action: "home-title", id: theme.id, homeTitle,
+            })))} />
           <Opacity
             id="dreamSkinBackgroundOpacity"
             label="背景底色不透明度"

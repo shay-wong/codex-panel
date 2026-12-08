@@ -14,7 +14,7 @@ const STYLE: &str = include_str!("../../../inject/dream-skin/dream-skin.css");
 const VALIDATOR: &str = include_str!("../../../inject/dream-skin/safe-css-validator.mjs");
 pub(super) const STATE: &str = "window.__CODEX_PANEL_DREAM_SKIN_STATE__";
 const VERSION: &str = "1.5.21";
-const STYLE_REVISION: u8 = 8;
+const STYLE_REVISION: u8 = 9;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -112,6 +112,7 @@ pub(super) async fn sync(
     let composer_opacity = entry["composerOpacity"]
         .as_f64()
         .filter(|value| (0.0..=100.0).contains(value));
+    let home_title = entry["homeTitle"].as_str();
     let mut colors: Map<String, Value> = entry["colorOverrides"]
         .as_object()
         .into_iter()
@@ -125,7 +126,7 @@ pub(super) async fn sync(
     let theme_revision = format!("{VERSION}:{STYLE_REVISION}:{id}:");
     let revision = format!(
         "{theme_revision}{}",
-        json!([background_opacity, overlay_opacity, composer_opacity, &colors])
+        json!([background_opacity, overlay_opacity, composer_opacity, &colors, home_title])
     );
     if installed == Some(revision.as_str()) {
         return Ok(());
@@ -134,11 +135,12 @@ pub(super) async fn sync(
         let updated = cdp
             .evaluate(
                 &format!(
-                    "{STATE}?.setPreferences?.({}, {}, {}, {}, {})",
+                    "{STATE}?.setPreferences?.({}, {}, {}, {}, {}, {})",
                     json!(background_opacity),
                     json!(overlay_opacity),
                     json!(composer_opacity),
                     Value::Object(colors.clone()),
+                    json!(home_title),
                     json!(revision)
                 ),
                 Some(context),
@@ -182,6 +184,7 @@ pub(super) async fn sync(
     theme_fields.insert("userBackgroundOpacity".into(), json!(background_opacity));
     theme_fields.insert("userOverlayOpacity".into(), json!(overlay_opacity));
     theme_fields.insert("userComposerOpacity".into(), json!(composer_opacity));
+    theme_fields.insert("userHomeTitle".into(), json!(home_title));
     theme_fields.insert("userColors".into(), Value::Object(colors));
     theme_fields.insert("followNativeAccent".into(), json!(follow_native_accent));
     theme_fields.insert("artKey".into(), json!(id));
