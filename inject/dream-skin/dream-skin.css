@@ -551,6 +551,16 @@ html[data-dream-skin="active"] main:is(.main-surface, [data-app-shell-main-surfa
   backdrop-filter: blur(10px) saturate(106%) !important;
 }
 
+/* Paint the dock once so the terminal body matches its tab strip. */
+html[data-dream-skin="active"] [data-codex-panel-bottom-terminal] {
+  --app-shell-panel-background: transparent;
+  background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .70)) !important;
+}
+
+html[data-dream-skin="active"] [data-codex-panel-bottom-terminal] [data-codex-terminal] {
+  background-color: transparent !important;
+}
+
 html[data-dream-skin="active"] main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not(:has([role="main"])) article {
   border: 1px solid rgb(var(--ds-muted-rgb) / .12);
   background: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .44));
@@ -1303,23 +1313,27 @@ html[data-dream-skin="active"] [data-markdown-text-style]
   overflow-y: hidden !important;
 }
 
-/* Streaming reasoning is not yet inside the final assistant message. Give it
-   one readable surface, then remove the nested decoration after finalization. */
+/* Paint progress messages and completed replies with the same card style. */
 html[data-dream-skin="active"] .thread-scroll-container
-  [data-response-annotation-conversation][data-response-annotation-target] {
+  [data-response-annotation-conversation][data-response-annotation-target],
+html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][data-ds-part="message"] {
   box-sizing: border-box;
-  margin-block: 4px 10px !important;
-  padding: 14px 16px !important;
   border: 1px solid rgb(var(--ds-muted-rgb) / .18) !important;
   border-radius: 18px !important;
   background:
     linear-gradient(135deg, rgb(var(--ds-text-rgb) / .08), transparent 42%),
     rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .46)) !important;
-  color: var(--ds-text) !important;
   box-shadow:
     0 10px 28px rgb(var(--ds-bg-rgb) / .18),
     inset 0 1px rgb(var(--ds-text-rgb) / .14) !important;
   backdrop-filter: blur(20px) saturate(125%) brightness(104%) !important;
+}
+
+html[data-dream-skin="active"] .thread-scroll-container
+  [data-response-annotation-conversation][data-response-annotation-target] {
+  margin-block: 4px 10px !important;
+  padding: 14px 16px !important;
+  color: var(--ds-text) !important;
 }
 
 html[data-dream-skin="active"] .thread-scroll-container
@@ -1506,10 +1520,8 @@ html[data-dream-skin="active"] [data-ds-part="message"] { border-radius: 16px; }
 
 /* Current assistant replies use a div instead of the older article surface. */
 html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][data-ds-part="message"] {
-  box-sizing: border-box;
   min-width: 0;
   padding: 16px;
-  border: 1px solid rgb(var(--ds-text-rgb) / .36);
 }
 
 @media (max-width: 1120px) {
