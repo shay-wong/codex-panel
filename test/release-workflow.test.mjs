@@ -198,6 +198,64 @@ export -f gh
   assert.equal(check(retryScript, { initialRun: completedRun, currentRun: { ...completedRun, run_attempt: 2 } }), "");
 });
 
+test("a physical Mac run can return 404 immediately after dispatch and still supply release assets", {
+  skip: spawnSync("jq", ["--version"]).status !== 0 && "The physical Mac wait script uses jq",
+}, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "panel-physical-mac-"));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const source = await readFile(new URL("../scripts/wait-for-macos-runner.sh", import.meta.url), "utf8");
+  const sha = "a".repeat(40);
+  const runId = "48311340052";
+  const output = path.join(directory, "github-output");
+  const mockCommands = String.raw`
+git() {
+  case "$*" in
+    'rev-parse HEAD') printf '%s\n' "$MOCK_SHA" ;;
+    "merge-base --is-ancestor $MOCK_SHA origin/main") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+sleep() { return 0; }
+gh() {
+  local actions="repos/$GITHUB_REPOSITORY/actions"
+  local run="$actions/runs/$MOCK_RUN_ID"
+  local requests="$RUNNER_TEMP/requests"
+  case "$*" in
+    "api --method POST $actions/workflows/release-macos.yml/dispatches "*)
+      printf 'dispatch\n' >> "$requests"
+      printf '%s\n' "$MOCK_RUN_ID" ;;
+    "api $run")
+      if [[ ! -f "$RUNNER_TEMP/run-visible" ]]; then
+        touch "$RUNNER_TEMP/run-visible"
+        printf 'lookup: 404\n' >> "$requests"
+        printf 'gh: Not Found (HTTP 404)\n' >&2
+        return 1
+      fi
+      printf 'lookup: success\n' >> "$requests"
+      printf '%s\n' "$MOCK_RUN" ;;
+    "api --method GET $run/artifacts -f name=macos-release-$MOCK_SHA --jq "*)
+      printf 'artifacts\n' >> "$requests"
+      jq -r "$8" <<< '{"artifacts":[{"expired":false,"size_in_bytes":123}]}' ;;
+    *)
+      printf 'unexpected request: %s\n' "$*" >> "$requests"
+      return 1 ;;
+  esac
+}
+`;
+  const result = run(mockCommands + source, directory, {
+    GITHUB_OUTPUT: output,
+    GITHUB_REF_NAME: tag,
+    GITHUB_RUN_NUMBER: "63",
+    GITHUB_SERVER_URL: "https://github.com",
+    MOCK_SHA: sha,
+    MOCK_RUN_ID: runId,
+    MOCK_RUN: JSON.stringify({ head_sha: sha, status: "completed", conclusion: "success" }),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(path.join(directory, "requests"), "utf8"), "dispatch\nlookup: 404\nlookup: success\nartifacts\n");
+  assert.equal(await readFile(output, "utf8"), `run_id=${runId}\n`);
+});
+
 test("macOS packaging restores the build checkpoint without installing or compiling the app again", () => {
   const buildUpload = buildMacos.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   const packageDownload = packageMacos.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));

@@ -19,7 +19,15 @@ queued_job=build-macos
 queue_deadline=$((SECONDS + 120))
 deadline=$((SECONDS + 125 * 60))
 while (( SECONDS < deadline )); do
-  run=$(gh api "$run_api")
+  if ! run=$(gh api "$run_api" 2>&1); then
+    # Dispatch can return a run ID before the run is visible to the API.
+    if [[ "$run" == *"HTTP 404"* && "$queued_job" == build-macos ]] && (( SECONDS < queue_deadline )); then
+      sleep 15
+      continue
+    fi
+    printf '%s\n' "$run" >&2
+    exit 1
+  fi
   if [[ "$(jq -r .head_sha <<< "$run")" != "$release_sha" ]]; then
     printf '::warning::Physical Mac run %s resolved to a different commit\n' "$run_id"
     exit 1
