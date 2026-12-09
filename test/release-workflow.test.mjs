@@ -9,9 +9,12 @@ import test from "node:test";
 import yaml from "js-yaml";
 
 const workflow = yaml.load(await readFile(new URL("../.github/workflows/release-macos.yml", import.meta.url), "utf8"));
+const tryMacos = workflow.jobs["try-macos-runner"];
 const buildMacos = workflow.jobs["build-macos"];
 const packageMacos = workflow.jobs["package-macos"];
+const buildWindows = workflow.jobs["build-windows"];
 const release = workflow.jobs.release;
+const repository = "shay-wong/codex-panel";
 const publish = release.steps.find(step => step.name === "Publish release").run;
 const publishPrefix = publish.slice(0, publish.indexOf("gh release create "));
 const tag = "v0.5.1-fork";
@@ -23,12 +26,16 @@ function expressionValue(source, context) {
   return vm.runInNewContext(source.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), context);
 }
 
-function releaseRuns(macos, windows, canceled = false) {
+function releaseRuns(macos, windows, { canceled = false, macosRunId = "", event = "push" } = {}) {
   return expressionValue(release.if, {
     always: () => true,
     cancelled: () => canceled,
-    github: { repository: "shay-wong/codex-panel" },
-    needs: { "package-macos": { result: macos }, "build-windows": { result: windows } },
+    github: { repository, event_name: event },
+    needs: {
+      "try-macos-runner": { outputs: { run_id: macosRunId } },
+      "package-macos": { result: macos },
+      "build-windows": { result: windows },
+    },
   });
 }
 
@@ -59,21 +66,54 @@ function run(script, directory, extras = {}) {
 }
 
 test("macOS packaging follows the build and publication requires both packaged platforms", () => {
-  assert.equal(buildMacos.needs, undefined);
-  assert.equal(workflow.jobs["build-windows"].needs, undefined);
+  assert.equal(buildMacos.needs, "try-macos-runner");
+  assert.equal(buildWindows.needs, undefined);
   assert.equal(packageMacos.needs, "build-macos");
-  assert.deepEqual(release.needs, ["package-macos", "build-windows"]);
+  assert.deepEqual(release.needs, ["try-macos-runner", "package-macos", "build-windows"]);
+  assert.deepEqual(Object.keys(workflow.on), ["push", "workflow_dispatch"]);
+  const tryPhysicalMac = (event, enabled, attempt = "1") => expressionValue(tryMacos.if, {
+    github: { repository, event_name: event, run_attempt: attempt },
+    vars: { CODEX_PANEL_SELF_HOSTED_MACOS: enabled },
+  });
+  assert.equal(tryPhysicalMac("push", "true"), true);
+  assert.equal(tryPhysicalMac("push", ""), false);
+  assert.equal(tryPhysicalMac("push", "true", "2"), false);
+  assert.equal(tryPhysicalMac("workflow_dispatch", "true"), false);
+  assert.equal(tryPhysicalMac("pull_request", "true"), false);
+  const runMacosBuild = (runId, ref = `refs/tags/${tag}`) => expressionValue(buildMacos.if, {
+    cancelled: () => false,
+    startsWith: (value, prefix) => value.startsWith(prefix),
+    endsWith: (value, suffix) => value.endsWith(suffix),
+    github: { repository, ref },
+    needs: { "try-macos-runner": { outputs: { run_id: runId } } },
+  });
+  assert.equal(runMacosBuild(""), true);
+  assert.equal(runMacosBuild("789"), false);
+  assert.equal(runMacosBuild("", "refs/heads/main"), false);
+  assert.equal(expressionValue(buildWindows.if, { github: { repository, event_name: "workflow_dispatch" } }), false);
   for (const macos of ["success", "failure", "cancelled", "skipped"]) {
     for (const windowsResult of ["success", "failure", "cancelled", "skipped"]) {
       assert.equal(releaseRuns(macos, windowsResult), macos === "success" && windowsResult === "success");
     }
   }
-  assert.equal(releaseRuns("success", "success", true), false);
+  assert.equal(releaseRuns("success", "success", { canceled: true }), false);
+  assert.equal(releaseRuns("skipped", "success", { macosRunId: "789" }), true);
+  assert.equal(releaseRuns("skipped", "failure", { macosRunId: "789" }), false);
+  assert.equal(releaseRuns("success", "success", { event: "workflow_dispatch" }), false);
   for (const job of [buildMacos, packageMacos]) {
     for (const attempt of ["1", "2", "3"]) {
-      assert.equal(expressionValue(job["runs-on"], { github: { run_attempt: attempt } }), attempt === "1" ? "macos-15" : "macos-15-intel");
+      const runner = (event) => expressionValue(job["runs-on"], { github: { event_name: event, run_attempt: attempt } });
+      assert.equal(runner("push"), attempt === "1" ? "macos-15" : "macos-15-intel");
+      assert.equal(runner("workflow_dispatch"), "codex-panel-release");
     }
   }
+  const buildNumber = (originalNumber) => expressionValue(buildMacos.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, {
+    inputs: { release_build_number: originalNumber },
+    github: { run_number: 44 },
+  });
+  assert.equal(buildNumber(), 44);
+  assert.equal(buildNumber("43"), "43");
+  assert.equal(buildWindows.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, "${{ github.run_number }}");
 });
 
 test("runner fallback is dispatched only for ARM allocation failure and retries the original job", {
@@ -84,25 +124,23 @@ test("runner fallback is dispatched only for ARM allocation failure and retries 
   const retry = fallback.jobs["retry-macos"];
   const dispatchScript = dispatch.steps.find(step => step.run).run;
   const retryScript = retry.steps.find(step => step.run).run;
-  const repository = "shay-wong/codex-panel";
   assert.deepEqual(Object.keys(fallback.on), ["workflow_dispatch"]);
   assert.equal(fallback.on.workflow_dispatch.inputs.run_id.required, true);
-  assert.deepEqual(dispatch.needs, ["build-macos", "package-macos", "build-windows"]);
-  const shouldCheck = (pack, attempt = "1") => expressionValue(dispatch.if, {
+  assert.deepEqual(dispatch.needs, ["try-macos-runner", "build-macos", "package-macos", "build-windows"]);
+  const shouldCheck = (pack, { attempt = "1", macosRunId = "", event = "push" } = {}) => expressionValue(dispatch.if, {
     always: () => true,
-    github: { repository, run_attempt: attempt },
-    needs: { "package-macos": { result: pack } },
+    github: { repository, run_attempt: attempt, event_name: event },
+    needs: { "package-macos": { result: pack }, "try-macos-runner": { outputs: { run_id: macosRunId } } },
   });
   assert.equal(shouldCheck("success"), false);
   assert.equal(shouldCheck("skipped"), true);
   assert.equal(shouldCheck("cancelled"), true);
   assert.equal(shouldCheck("failure"), true);
-  assert.equal(shouldCheck("skipped", "2"), false);
+  assert.equal(shouldCheck("skipped", { attempt: "2" }), false);
+  assert.equal(shouldCheck("skipped", { macosRunId: "789" }), false);
+  assert.equal(shouldCheck("failure", { event: "workflow_dispatch" }), false);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: "refs/heads/main" } }), true);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: `refs/tags/${tag}` } }), false);
-  for (const build of [buildMacos, workflow.jobs["build-windows"]]) {
-    assert.equal(build.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, "${{ github.run_number }}");
-  }
 
   const releaseRun = {
     id: 123, status: "in_progress", conclusion: null, event: "push", run_attempt: 1, run_number: 44,
@@ -243,10 +281,23 @@ test("publication rejects a tag outside main", async () => {
 });
 
 test("publication downloads both platform artifacts directly and selects exactly six assets", async () => {
-  const download = release.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(download.with, {
-    pattern: "*-release-${{ github.sha }}", "merge-multiple": true, path: "${{ runner.temp }}/release-assets",
+  const [windowsDownload, macosDownload, ...extraDownloads] = release.steps
+    .filter(step => step.uses?.startsWith("actions/download-artifact@"))
+    .map(step => step.with);
+  assert.equal(extraDownloads.length, 0);
+  assert.deepEqual(windowsDownload, {
+    name: "windows-release-${{ github.sha }}", path: "${{ runner.temp }}/release-assets",
   });
+  assert.equal(macosDownload.name, "macos-release-${{ github.sha }}");
+  assert.equal(macosDownload.path, windowsDownload.path);
+  for (const runId of ["", "789"]) {
+    const context = {
+      github: { run_id: "123", token: "fixture-token" },
+      needs: { "try-macos-runner": { outputs: { run_id: runId } } },
+    };
+    assert.equal(expressionValue(macosDownload["run-id"], context), runId || "123");
+    assert.equal(expressionValue(macosDownload["github-token"], context), runId ? "fixture-token" : "");
+  }
   assert.doesNotMatch(release.steps.map(step => step.run ?? "").join("\n"), /\bnpm ci\b/);
   assert.ok(publishPrefix.length > 0);
   const expected = ["latest.json", dmg, archive, `${archive}.sig`, windows, `${windows}.sig`];

@@ -4,12 +4,18 @@ on:
   push:
     tags:
       - "v*-fork"
+  workflow_dispatch:
+    inputs:
+      release_build_number:
+        description: Build number from the tag-triggered release workflow
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
@@ -69,19 +75,50 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_PACKAGE_CHAT_ID: ${{ secrets.TELEGRAM_PACKAGE_CHAT_ID }}
 
+  try-macos-runner:
+    if: >-
+      github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
+      github.run_attempt == '1' && vars.CODEX_PANEL_SELF_HOSTED_MACOS == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 127
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.wait.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Wait for physical Mac release assets
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/wait-for-macos-runner.sh
+
   build-macos:
-    if: github.repository == 'shay-wong/codex-panel'
-    runs-on: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+    needs: try-macos-runner
+    if: >-
+      !cancelled() && github.repository == 'shay-wong/codex-panel' &&
+      startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-fork') &&
+      !needs['try-macos-runner'].outputs.run_id
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'codex-panel-release' || github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 90
+    permissions:
+      contents: read
     env:
       RELEASE_TAG: ${{ github.ref_name }}
-      CODEX_PANEL_RELEASE_BUILD_NUMBER: "${{ github.run_number }}"
+      CODEX_PANEL_RELEASE_BUILD_NUMBER: "${{ inputs.release_build_number || github.run_number }}"
       CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify release source
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
@@ -92,15 +129,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test -n "$CODEX_PANEL_UPDATER_PUBLIC_KEY"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
           CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
       - name: Check release metadata and updater signatures
         run: node --test test/prepare-fork-release.test.mjs test/release-metadata.test.mjs test/updater-signature.test.mjs
       - uses: dtolnay/rust-toolchain@2eae45db285e407f22119950686d47e1101e071b # 1.88.0
+        id: rust
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: rustup toolchain uninstall stable
+      - name: Select the release Rust toolchain
+        env:
+          RELEASE_RUST_TOOLCHAIN: ${{ steps.rust.outputs.name }}
+        run: printf 'RUSTUP_TOOLCHAIN=%s\n' "$RELEASE_RUST_TOOLCHAIN" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: |
@@ -129,8 +169,11 @@ jobs:
 
   package-macos:
     needs: build-macos
-    runs-on: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+    if: ${{ !cancelled() && needs['build-macos'].result == 'success' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'codex-panel-release' || github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
@@ -185,11 +228,11 @@ jobs:
           if-no-files-found: error
 
   dispatch-macos-fallback:
-    needs: [build-macos, package-macos, build-windows]
+    needs: [try-macos-runner, build-macos, package-macos, build-windows]
     # ARM 未获分配时上游作业会被取消，仍需查询 GitHub 的分配结果。
     if: >-
-      always() && github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
-      needs['package-macos'].result != 'success'
+      always() && github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
+      github.run_attempt == '1' && !needs['try-macos-runner'].outputs.run_id && needs['package-macos'].result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -206,10 +249,16 @@ jobs:
         run: bash scripts/retry-macos-release.sh dispatch "$GITHUB_RUN_ID"
 
   release:
-    needs: [package-macos, build-windows]
-    if: ${{ always() && !cancelled() && needs['package-macos'].result == 'success' && needs['build-windows'].result == 'success' && github.repository == 'shay-wong/codex-panel' }}
+    needs: [try-macos-runner, package-macos, build-windows]
+    if: >-
+      always() && !cancelled() && github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
+      (needs['try-macos-runner'].outputs.run_id || needs['package-macos'].result == 'success') &&
+      needs['build-windows'].result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
     env:
       RELEASE_TAG: ${{ github.ref_name }}
       CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
@@ -228,8 +277,13 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: '*-release-${{ github.sha }}'
-          merge-multiple: true
+          name: windows-release-${{ github.sha }}
+          path: ${{ runner.temp }}/release-assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: macos-release-${{ github.sha }}
+          github-token: ${{ needs['try-macos-runner'].outputs.run_id && github.token || '' }}
+          run-id: ${{ needs['try-macos-runner'].outputs.run_id || github.run_id }}
           path: ${{ runner.temp }}/release-assets
       - name: Merge platform updates
         run: |
@@ -338,7 +392,7 @@ jobs:
             | jq -e '.ok == true' >/dev/null
 
   build-windows:
-    if: github.repository == 'shay-wong/codex-panel'
+    if: github.repository == 'shay-wong/codex-panel' && github.event_name == 'push'
     runs-on: windows-2025
     timeout-minutes: 90
     permissions:
