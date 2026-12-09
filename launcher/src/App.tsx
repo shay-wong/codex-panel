@@ -50,7 +50,10 @@ export type LauncherState = {
   codexRestartReminder?: string | null;
 };
 export type TauriBridge = {
-  core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
+  core: {
+    invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+    convertFileSrc(path: string, protocol?: string): string;
+  };
   event: { listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void> };
 };
 declare global { interface Window { __TAURI__: TauriBridge } }

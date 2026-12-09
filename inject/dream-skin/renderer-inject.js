@@ -1,5 +1,9 @@
 // Canonical cross-platform renderer. Run tools/sync-runtime-assets.mjs after editing.
-((cssText, artDataUrl, themeConfig) => {
+((cssText, artSource, themeConfig, videoSource) => {
+  const { analyzeArtImage, rgbToHsl } = (() => {
+__DREAM_SKIN_ART_ANALYSIS_SOURCE__
+    return { analyzeArtImage, rgbToHsl };
+  })();
   const SELECTOR_CONTRACT = {"schema":"codex-dream-skin-selectors/1","selectors":[{"key":"shell-main","selector":"main:is(.main-surface, [data-app-shell-main-surface], [class*=\"_MainContentSurface_\"])","tier":"L1","scope":"all","required":true},{"key":"left-panel","selector":"aside.app-shell-left-panel","tier":"L1","scope":"all","required":true},{"key":"header-tint","selector":"header:is(.app-header-tint, [data-app-shell-header-edge-scroll], [class*=\"_Header_\"])","tier":"L1","scope":"all","required":true},{"key":"main-content-top-fade","selector":":is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*=\"_MainContentTopFade_\"])","tier":"L2","scope":"all","required":false},{"key":"home-icon","selector":"[data-testid=\"home-icon\"]","tier":"L1","scope":"home","required":true},{"key":"home-route","selector":"[role=\"main\"]:has([data-testid=\"home-icon\"])","tier":"L1","scope":"home","required":true},{"key":"home-route-css","selector":"[role=\"main\"]","tier":"L1","scope":"home","required":true},{"key":"home-banners","selector":".home-banners","tier":"L2","scope":"home","required":false},{"key":"composer-chrome","selector":":is(.composer-surface-chrome, [class*=\"_ComposerLayoutRoot_\"], [data-composer-surface-variant][data-composer-radius-variant])","tier":"L2","scope":"home+thread","required":false},{"key":"composer-toolbar","selector":":is(.composer-surface-chrome [class*=\"_footer_\"], [class*=\"_ComposerLayoutRoot_\"] [class*=\"_ComposerLayoutFooter_\"], [data-composer-surface-variant][data-composer-radius-variant] :is([data-composer-footer-responsive], [class*=\"_ComposerLayoutFooter_\"], [class*=\"_footer_\"]))","tier":"L2","scope":"home+thread","required":false},{"key":"home-utility","selector":":is([class*=\"_homeUtilityBar_\"], [class*=\"_ComposerHomeUtilityBar_\"])","tier":"L2","scope":"home","required":false},{"key":"game-source","selector":"[data-feature=\"game-source\"]","tier":"L2","scope":"home","required":false},{"key":"home-suggestions","selector":".group\\/home-suggestions","tier":"L2","scope":"home","required":false},{"key":"project-selector","selector":".group\\/project-selector","tier":"L2","scope":"home config","required":false},{"key":"markdown","selector":"[class*=\"_markdown\"]","tier":"L2","scope":"thread","required":false},{"key":"thread-surface","selector":".thread-scroll-container","tier":"L2","scope":"thread","required":false},{"key":"message","selector":":is([data-message-author-role], [data-local-conversation-user-anchor], [data-local-conversation-final-assistant])","tier":"L2","scope":"thread","required":false},{"key":"settings-panel","selector":"[data-settings-panel-slug=\"general-settings\"]","tier":"L2","scope":"settings","required":false},{"key":"appearance-radio","selector":"input[name=\"appearance-theme\"]","tier":"L2","scope":"settings","required":false},{"key":"overlay-menu","selector":"[role=\"menu\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-dialog","selector":"[role=\"dialog\"]","tier":"L2","scope":"overlay","required":false},{"key":"overlay-popper","selector":"[data-radix-popper-content-wrapper]","tier":"L2","scope":"overlay","required":false}],"stableTestids":["app-shell-header-context-menu-surface","home-icon","theme-preview"]};
   const STATE_KEY = "__CODEX_DREAM_SKIN_STATE__";
   const DISABLED_KEY = "__CODEX_DREAM_SKIN_DISABLED__";
@@ -20,7 +24,7 @@
     "data-dream-skin", SHELL_ATTR, "data-dream-upload-alpha",
     "data-dream-art-wide", "data-dream-art-safe", "data-dream-task-mode",
     "data-dream-art-safe-area", "data-dream-art-task-mode", "data-dream-art-aspect",
-    "data-dream-art-ready", "data-dream-custom-colors", "data-dream-composer-clear",
+    "data-dream-art-ready", "data-dream-custom-colors",
   ];
   const initialRoute = new URLSearchParams(String(location.search || ""))
     .get("initialRoute") || "";
@@ -42,6 +46,8 @@
   let userBackgroundOpacity = THEME.userBackgroundOpacity;
   let userOverlayOpacity = THEME.userOverlayOpacity;
   let userComposerOpacity = THEME.userComposerOpacity;
+  let userComposerDefault = THEME.userComposerDefault;
+  let userSurfacePreferences = THEME.userSurfacePreferences ?? {};
   let userHomeTitle = THEME.userHomeTitle;
   let userColors = THEME.userColors ?? {};
   // Only adapt declarations in the already validated community layer. Keep
@@ -76,7 +82,10 @@
   const ANALYSIS_CACHE_KEY = "__CODEX_DREAM_SKIN_ANALYSIS_CACHE__";
   const THEME_VARIABLES = [
     "--ds-upload-panel-alpha", "--ds-upload-bg-alpha", "--ds-upload-panel-alt-alpha",
-    "--ds-user-surface-alpha", "--ds-overlay-alpha", "--ds-overlay-filter-off", "--ds-composer-alpha",
+    "--ds-user-surface-alpha", "--ds-overlay-alpha", "--ds-composer-alpha", "--ds-message-alpha",
+    "--ds-message-blur", "--ds-overlay-blur", "--ds-composer-blur",
+    "--ds-composer-default-alpha", "--ds-composer-background-alpha",
+    "--ds-composer-color-background", "--ds-composer-color-panel-alt",
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
     "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
@@ -108,7 +117,7 @@
   const analysisCache = existingAnalysisCache && typeof existingAnalysisCache.get === "function" &&
     typeof existingAnalysisCache.set === "function" ? existingAnalysisCache : new Map();
   window[ANALYSIS_CACHE_KEY] = analysisCache;
-  let artAnalysis = typeof THEME.artKey === "string" ? analysisCache.get(THEME.artKey) ?? null : null;
+  let artAnalysis = THEME.artAnalysis ?? analysisCache.get(THEME.artKey) ?? null;
   let analysisTimer = null;
   let rootObserver = null;
   let partObserver = null;
@@ -146,14 +155,38 @@
   const existingStyleRegistry = window[STYLE_REGISTRY_KEY];
   const styleRegistry = existingStyleRegistry instanceof Set ? existingStyleRegistry : new Set();
   window[STYLE_REGISTRY_KEY] = styleRegistry;
-  const artUrl = (() => {
-    const comma = artDataUrl.indexOf(",");
-    const mime = /^data:([^;,]+)/.exec(artDataUrl)?.[1] || "image/png";
-    const binary = atob(artDataUrl.slice(comma + 1));
+  const assetUrl = (source) => {
+    if (!source?.startsWith("data:")) return source;
+    const dataUrl = source;
+    const comma = dataUrl.indexOf(",");
+    const mime = dataUrl.slice(5, comma).split(";", 1)[0];
+    const encoded = dataUrl.slice(comma + 1);
+    if (typeof Uint8Array.fromBase64 === "function") {
+      return URL.createObjectURL(new Blob([Uint8Array.fromBase64(encoded)], { type: mime }));
+    }
+    const binary = atob(encoded);
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
     return URL.createObjectURL(new Blob([bytes], { type: mime }));
-  })();
+  };
+  const artUrl = assetUrl(artSource);
+  const videoUrl = assetUrl(videoSource);
+  const wallpaper = videoUrl ? document.createElement("video") : null;
+  const reducedMotion = wallpaper ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  function syncWallpaperPlayback() {
+    if (reducedMotion.matches) wallpaper.pause();
+    else void wallpaper.play().catch(() => {});
+  }
+  if (wallpaper) {
+    wallpaper.setAttribute("data-dream-wallpaper", "");
+    wallpaper.setAttribute("aria-hidden", "true");
+    wallpaper.poster = artUrl;
+    wallpaper.muted = true;
+    wallpaper.loop = true;
+    wallpaper.playsInline = true;
+    wallpaper.preload = "none";
+    wallpaper.src = videoUrl;
+  }
 
   const cssString = (value) => JSON.stringify(String(value ?? ""));
 
@@ -290,21 +323,6 @@
     return whiteContrast >= blackContrast ? "rgb(255 255 255)" : "rgb(0 0 0)";
   };
 
-  const rgbToHsl = ({ r, g, b }) => {
-    const values = [r, g, b].map((value) => value / 255);
-    const max = Math.max(...values);
-    const min = Math.min(...values);
-    const lightness = (max + min) / 2;
-    if (max === min) return { h: 0, s: 0, l: lightness };
-    const delta = max - min;
-    const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
-    let hue;
-    if (max === values[0]) hue = (values[1] - values[2]) / delta + (values[1] < values[2] ? 6 : 0);
-    else if (max === values[1]) hue = (values[2] - values[0]) / delta + 2;
-    else hue = (values[0] - values[1]) / delta + 4;
-    return { h: hue * 60, s: saturation, l: lightness };
-  };
-
   const hslToRgb = ({ h, s, l }) => {
     const hue = ((h % 360) + 360) % 360 / 360;
     if (s === 0) {
@@ -405,19 +423,34 @@
     const userAlpha = opacityAlpha(userBackgroundOpacity);
     const overlayAlpha = opacityAlpha(userOverlayOpacity);
     const composerAlpha = opacityAlpha(userComposerOpacity);
-    const panelAlpha = userAlpha ?? explicitAlpha("panel") ?? 0.70;
-    const backgroundAlpha = userAlpha ?? explicitAlpha("background") ?? panelAlpha;
-    const panelAltAlpha = userAlpha ?? explicitAlpha("panelAlt") ?? panelAlpha;
+    const themePanelAlpha = explicitAlpha("panel") ?? 0.70;
+    const themeBackgroundAlpha = explicitAlpha("background") ?? themePanelAlpha;
+    const themePanelAltAlpha = explicitAlpha("panelAlt") ?? themePanelAlpha;
+    const panelAlpha = userAlpha ?? themePanelAlpha;
+    const backgroundAlpha = userAlpha ?? themeBackgroundAlpha;
+    const panelAltAlpha = userAlpha ?? themePanelAltAlpha;
+    const composerBackgroundAlpha = userComposerDefault ? opacityAlpha(userComposerDefault.backgroundOpacity) : userAlpha;
+    const defaultComposerAlpha = composerBackgroundAlpha ?? themePanelAlpha;
     if (userAlpha !== null) setStyleProperty(root, "--ds-user-surface-alpha", String(userAlpha));
     else root.style.removeProperty("--ds-user-surface-alpha");
     if (overlayAlpha !== null) setStyleProperty(root, "--ds-overlay-alpha", String(overlayAlpha));
     else root.style.removeProperty("--ds-overlay-alpha");
-    if (overlayAlpha === 0) setStyleProperty(root, "--ds-overlay-filter-off", "none");
-    else root.style.removeProperty("--ds-overlay-filter-off");
+    const messageAlpha = opacityAlpha(userSurfacePreferences.messageOpacity);
+    if (messageAlpha !== null) setStyleProperty(root, "--ds-message-alpha", String(messageAlpha));
+    else root.style.removeProperty("--ds-message-alpha");
+    for (const [property, radius] of [
+      ["--ds-message-blur", userSurfacePreferences.messageBlur],
+      ["--ds-overlay-blur", userSurfacePreferences.overlayBlur],
+      ["--ds-composer-blur", userSurfacePreferences.composerBlur],
+    ]) {
+      if (typeof radius === "number") setStyleProperty(root, property, radius === 0 ? "none" : `blur(${radius}px)`);
+      else root.style.removeProperty(property);
+    }
     if (composerAlpha !== null) setStyleProperty(root, "--ds-composer-alpha", String(composerAlpha));
     else root.style.removeProperty("--ds-composer-alpha");
-    if ((composerAlpha ?? panelAlpha) === 0) setAttribute(root, "data-dream-composer-clear", "true");
-    else root.removeAttribute("data-dream-composer-clear");
+    setStyleProperty(root, "--ds-composer-default-alpha", String(defaultComposerAlpha));
+    if (composerBackgroundAlpha !== null) setStyleProperty(root, "--ds-composer-background-alpha", String(composerBackgroundAlpha));
+    else root.style.removeProperty("--ds-composer-background-alpha");
     const uploadAlphas = {
       "--ds-upload-panel-alpha": panelAlpha,
       "--ds-upload-bg-alpha": backgroundAlpha,
@@ -491,6 +524,8 @@
       "--ds-theme-color-background": `rgb(${rgbString(variables["--ds-bg"])} / ${backgroundAlpha})`,
       "--ds-theme-color-panel": `rgb(${rgbString(variables["--ds-panel"])} / ${panelAlpha})`,
       "--ds-theme-color-panel-alt": `rgb(${rgbString(variables["--ds-panel-2"])} / ${panelAltAlpha})`,
+      "--ds-composer-color-background": `rgb(${rgbString(variables["--ds-bg"])} / ${composerBackgroundAlpha ?? themeBackgroundAlpha})`,
+      "--ds-composer-color-panel-alt": `rgb(${rgbString(variables["--ds-panel-2"])} / ${composerBackgroundAlpha ?? themePanelAltAlpha})`,
       "--ds-theme-color-accent": variables["--ds-green"],
       "--ds-theme-color-accent-alt": variables["--ds-lime"],
       "--ds-theme-color-secondary": variables["--ds-cyan"],
@@ -551,7 +586,7 @@
     const focusY = typeof ART.focusY === "number" ? ART.focusY : profile?.focusY ?? 0.5;
     const taskMode = ART.taskMode && ART.taskMode !== "auto"
       ? ART.taskMode : profile?.taskMode || "ambient";
-    const wide = profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
+    const wide = Boolean(wallpaper) || profile?.wide || profile?.aspect === "wide" || profile?.aspect === "ultrawide";
     const aspect = profile?.aspect || "unknown";
     const focusXValue = `${(clamp(focusX, 0, 1) * 100).toFixed(2)}%`;
     const focusYValue = `${(clamp(focusY, 0, 1) * 100).toFixed(2)}%`;
@@ -595,122 +630,7 @@
     image.onerror = () => finish(null);
     image.onload = () => {
       try {
-        const ratio = image.naturalWidth / image.naturalHeight;
-        if (!Number.isFinite(ratio) || ratio <= 0) throw new Error("Invalid image dimensions");
-        const maxDimension = 96;
-        const width = Math.max(16, Math.round(ratio >= 1 ? maxDimension : maxDimension * ratio));
-        const height = Math.max(16, Math.round(ratio >= 1 ? maxDimension / ratio : maxDimension));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext?.("2d", { willReadFrequently: true });
-        if (!context) throw new Error("Canvas is unavailable");
-        context.drawImage(image, 0, 0, width, height);
-        const data = context.getImageData(0, 0, width, height).data;
-        const samples = new Array(width * height);
-        const bins = Array.from({ length: 24 }, () => ({ weight: 0, r: 0, g: 0, b: 0 }));
-        let lightTotal = 0;
-        let count = 0;
-
-        for (let y = 0; y < height; y += 1) {
-          for (let x = 0; x < width; x += 1) {
-            const offset = (y * width + x) * 4;
-            if (data[offset + 3] < 32) continue;
-            const rgb = { r: data[offset], g: data[offset + 1], b: data[offset + 2] };
-            const light = (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) / 255;
-            const hsl = rgbToHsl(rgb);
-            samples[y * width + x] = { light, saturation: hsl.s };
-            lightTotal += light;
-            count += 1;
-            if (hsl.s >= 0.16 && hsl.l >= 0.16 && hsl.l <= 0.86) {
-              const bin = bins[Math.min(23, Math.floor(hsl.h / 15))];
-              const weight = hsl.s * (1 - Math.abs(hsl.l - 0.52) * 0.85);
-              bin.weight += weight;
-              bin.r += rgb.r * weight;
-              bin.g += rgb.g * weight;
-              bin.b += rgb.b * weight;
-            }
-          }
-        }
-        if (!count) throw new Error("Image has no visible pixels");
-        const brightness = lightTotal / count;
-        const information = (start, end) => {
-          let total = 0;
-          let totalSquared = 0;
-          let edges = 0;
-          let edgeCount = 0;
-          let pixels = 0;
-          for (let y = 0; y < height; y += 1) {
-            for (let x = start; x < end; x += 1) {
-              const sample = samples[y * width + x];
-              if (!sample) continue;
-              total += sample.light;
-              totalSquared += sample.light * sample.light;
-              pixels += 1;
-              const previous = x > start ? samples[y * width + x - 1] : null;
-              const above = y > 0 ? samples[(y - 1) * width + x] : null;
-              if (previous) { edges += Math.abs(sample.light - previous.light); edgeCount += 1; }
-              if (above) { edges += Math.abs(sample.light - above.light); edgeCount += 1; }
-            }
-          }
-          const mean = pixels ? total / pixels : 0;
-          const variance = pixels ? Math.max(0, totalSquared / pixels - mean * mean) : 1;
-          return Math.sqrt(variance) * 0.58 + (edgeCount ? edges / edgeCount : 1) * 0.42;
-        };
-        const zoneWidth = Math.max(1, Math.floor(width * 0.38));
-        const leftInformation = information(0, zoneWidth);
-        const rightInformation = information(width - zoneWidth, width);
-        let safeArea = "center";
-        if (leftInformation < rightInformation * 0.86) safeArea = "left";
-        else if (rightInformation < leftInformation * 0.86) safeArea = "right";
-
-        let saliencyTotal = 0;
-        let saliencyX = 0;
-        let saliencyY = 0;
-        for (let y = 0; y < height; y += 1) {
-          for (let x = 0; x < width; x += 1) {
-            const sample = samples[y * width + x];
-            if (!sample) continue;
-            const previous = x > 0 ? samples[y * width + x - 1] : null;
-            const above = y > 0 ? samples[(y - 1) * width + x] : null;
-            const edge = (previous ? Math.abs(sample.light - previous.light) : 0) +
-              (above ? Math.abs(sample.light - above.light) : 0);
-            const weight = 0.01 + Math.abs(sample.light - brightness) * 0.48 +
-              sample.saturation * 0.34 + edge * 0.28;
-            saliencyTotal += weight;
-            saliencyX += (x + 0.5) / width * weight;
-            saliencyY += (y + 0.5) / height * weight;
-          }
-        }
-        let focusX = saliencyTotal ? saliencyX / saliencyTotal : 0.5;
-        let focusY = saliencyTotal ? saliencyY / saliencyTotal : 0.5;
-        if (safeArea === "left") focusX = Math.max(0.64, focusX);
-        if (safeArea === "right") focusX = Math.min(0.36, focusX);
-        focusX = clamp(focusX, 0.12, 0.88);
-        focusY = clamp(focusY, 0.18, 0.82);
-
-        const accentBin = bins.reduce((best, candidate) => candidate.weight > best.weight ? candidate : best, bins[0]);
-        const accentRgb = accentBin.weight > 0 ? {
-          r: accentBin.r / accentBin.weight,
-          g: accentBin.g / accentBin.weight,
-          b: accentBin.b / accentBin.weight,
-        } : null;
-        const aspect = ratio >= 2.25 ? "ultrawide" : ratio >= 1.45 ? "wide"
-          : ratio >= 1.08 ? "landscape" : ratio >= 0.9 ? "square" : "portrait";
-        finish({
-          width: image.naturalWidth,
-          height: image.naturalHeight,
-          ratio,
-          wide: ratio >= 1.75,
-          aspect,
-          brightness,
-          shell: brightness >= 0.58 ? "light" : "dark",
-          safeArea,
-          focusX,
-          focusY,
-          taskMode: ratio >= 2.25 ? "banner" : "ambient",
-          accentRgb,
-        });
+        finish(analyzeArtImage(image));
       } catch {
         finish(null);
       }
@@ -1096,7 +1016,15 @@
     styleNode?.remove();
     if (document.getElementById(STYLE_ID) === styleNode) document.getElementById(STYLE_ID)?.remove();
     if (styleRegistry.size === 0) delete window[STYLE_REGISTRY_KEY];
-    if (state?.artUrl) URL.revokeObjectURL(state.artUrl);
+    if (wallpaper) {
+      reducedMotion.removeEventListener("change", syncWallpaperPlayback);
+      wallpaper.pause();
+      wallpaper.removeAttribute("src");
+      wallpaper.load();
+      wallpaper.remove();
+      if (videoUrl.startsWith("blob:")) URL.revokeObjectURL(videoUrl);
+    }
+    if (artUrl.startsWith("blob:")) URL.revokeObjectURL(artUrl);
     delete window[STATE_KEY];
     return true;
   };
@@ -1155,11 +1083,13 @@
   window[STATE_KEY] = {
     ensure,
     cleanup,
-    setPreferences(backgroundOpacity, overlayOpacity, composerOpacity, colors, homeTitle, revision) {
+    setPreferences(backgroundOpacity, overlayOpacity, composerOpacity, colors, homeTitle, revision, composerDefault, surfacePreferences = {}) {
       if (window[STATE_KEY]?.installToken !== installToken || !document.documentElement) return false;
       userBackgroundOpacity = backgroundOpacity;
       userOverlayOpacity = overlayOpacity;
       userComposerOpacity = composerOpacity;
+      userComposerDefault = composerDefault;
+      userSurfacePreferences = surfacePreferences;
       userColors = colors;
       userHomeTitle = homeTitle;
       applyTheme(document.documentElement, resolvedShell());
@@ -1216,6 +1146,11 @@
   };
   observeAttributes(document.documentElement);
   const observeBody = () => {
+    if (wallpaper) {
+      document.body.prepend(wallpaper);
+      reducedMotion.addEventListener("change", syncWallpaperPlayback);
+      syncWallpaperPlayback();
+    }
     observeAttributes(document.body);
     observePartTree(document.body);
   };
@@ -1240,7 +1175,7 @@
   if (navigationHandler && navigationApi) {
     navigationApi.addEventListener("navigate", navigationHandler);
   }
-  const analysisPromise = artAnalysis ? Promise.resolve(null) : analyzeArt();
+  const analysisPromise = artAnalysis || !artSource.startsWith("data:") ? Promise.resolve(null) : analyzeArt();
   window[STATE_KEY].analysisTimer = analysisTimer;
   analysisPromise.then((analysis) => {
     const state = window[STATE_KEY];
@@ -1263,4 +1198,4 @@
     styleMode,
     analysis: artAnalysis,
   };
-})(__DREAM_SKIN_CSS_JSON__, __DREAM_SKIN_ART_JSON__, __DREAM_SKIN_THEME_JSON__)
+})(__DREAM_SKIN_CSS_JSON__, __DREAM_SKIN_ART_JSON__, __DREAM_SKIN_THEME_JSON__, __DREAM_SKIN_VIDEO_JSON__)

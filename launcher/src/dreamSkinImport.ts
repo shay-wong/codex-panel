@@ -1,9 +1,12 @@
 import { Inflate } from "fflate";
+import { analyzeArtImage } from "../../inject/dream-skin/art-analysis.mjs";
 import { readImageMetadata } from "../../inject/dream-skin/image-metadata.mjs";
 import { decodeAndValidateSafeCss } from "../../inject/dream-skin/safe-css-validator.mjs";
 
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_POSTER_EDGE = 960;
+const VIDEO_FRAME_TIMEOUT_MS = 10_000;
 const MAX_CSS_BYTES = 256 * 1024;
 const MAX_THEME_BYTES = 1024 * 1024;
 const MAX_EXPANDED_BYTES = 64 * 1024 * 1024;
@@ -34,7 +37,17 @@ const COLOR_FIELDS = [
 
 type Background = keyof typeof BACKGROUND_MEDIA;
 type Files = Map<string, Uint8Array<ArrayBuffer>>;
-type DreamSkinImport = { theme: Record<string, unknown>; image: string; css: string };
+export type PreparedDreamSkinImport = {
+  id: string;
+  name: string;
+  kind: "image" | "video" | "package";
+  url: string;
+};
+type DreamSkinImport = {
+  theme: Record<string, unknown>;
+  image?: Blob;
+  css: string;
+};
 type ZipEntry = { name: string; size: number; compressed: Uint8Array; stored: boolean; crc: number };
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
@@ -253,12 +266,20 @@ function themeName(fileName: string): string {
   return !name || CONTROL.test(name) ? "Dream Skin" : [...name].slice(0, 80).join("");
 }
 
-function base64(bytes: Uint8Array): string {
-  const chunks = [];
-  for (let offset = 0; offset < bytes.length; offset += 32_768) {
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32_768)));
+export async function analyzeDreamSkinArt(source: Blob | string) {
+  const image = new Image();
+  const isBlob = typeof source !== "string";
+  const url = isBlob ? URL.createObjectURL(source) : source;
+  image.crossOrigin = "anonymous";
+  try {
+    image.src = url;
+    await image.decode();
+    return analyzeArtImage(image);
+  } catch {
+    return null;
+  } finally {
+    if (isBlob) URL.revokeObjectURL(url);
   }
-  return btoa(chunks.join(""));
 }
 
 function mediaType(name: string): string | undefined {
@@ -317,7 +338,7 @@ async function checkManifest(files: Files, theme: Record<string, unknown>, backg
   }
 }
 
-export async function readDreamSkinPackage(bytes: Uint8Array): Promise<DreamSkinImport> {
+async function readDreamSkinPackage(bytes: Uint8Array): Promise<DreamSkinImport> {
   const files = zipFiles(bytes);
   const source = jsonObject(files.get("theme.json"), "theme.json");
   if (source.schemaVersion !== 1 || typeof source.image !== "string") {
@@ -330,18 +351,59 @@ export async function readDreamSkinPackage(bytes: Uint8Array): Promise<DreamSkin
   if (files.has("manifest.json")) await checkManifest(files, source, background);
 
   const theme = { ...normalizeTheme(source, themeName(source.image)), ...imageTheme(image, background) };
-  return { theme, image: base64(image), css: decodeAndValidateSafeCss(css).source };
+  return { theme, image: new Blob([image], { type: BACKGROUND_MEDIA[background] }), css: decodeAndValidateSafeCss(css).source };
 }
 
-export async function readDreamSkinImport(file: File): Promise<DreamSkinImport> {
-  if (/\.zip$/i.test(file.name)) {
-    if (file.size > MAX_ARCHIVE_BYTES) throw new Error("皮肤 ZIP 最大支持 32 MiB。");
-    return readDreamSkinPackage(new Uint8Array(await file.arrayBuffer()));
+export async function readDreamSkinImport(source: PreparedDreamSkinImport, url: string): Promise<DreamSkinImport> {
+  if (source.kind === "package") {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("无法读取皮肤 ZIP。");
+    return readDreamSkinPackage(new Uint8Array(await response.arrayBuffer()));
   }
-  const background = backgroundName(file.name);
-  if (!background) throw new Error("请选择 JPG、PNG、WebP 背景图或皮肤 ZIP。");
-  if (file.size > MAX_IMAGE_BYTES) throw new Error("背景图最大支持 10 MiB。");
-  const image = new Uint8Array(await file.arrayBuffer());
-  const theme = { schemaVersion: 1, id: localId(), name: themeName(file.name), ...imageTheme(image, background) };
-  return { theme, image: base64(image), css: "" };
+  const background = source.kind === "video" ? "background.jpg" : backgroundName(source.name);
+  if (!background) throw new Error("请选择 JPG、PNG 或 WebP 背景图。");
+  const theme = { schemaVersion: 1, id: localId(), name: themeName(source.name), image: background };
+  const image = source.kind === "video" ? await videoPoster(url) : undefined;
+  return { theme, image, css: "" };
+}
+
+async function videoPoster(url: string): Promise<Blob> {
+  const video = document.createElement("video");
+  video.crossOrigin = "anonymous";
+  video.preload = "auto";
+  video.muted = true;
+  video.playsInline = true;
+  let timeout = 0;
+  let frameCallback: number | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // WebKit can fire loadeddata before the frame is available to the canvas.
+      if (typeof video.requestVideoFrameCallback === "function") {
+        frameCallback = video.requestVideoFrameCallback(() => resolve());
+      } else {
+        video.onloadeddata = () => { video.currentTime = 0; };
+        video.onseeked = () => resolve();
+      }
+      video.onerror = video.onabort = () => reject(new Error("无法解码视频，请选择受支持的 MP4 或 WebM 文件。"));
+      timeout = window.setTimeout(() => reject(new Error("读取视频首帧超时。")), VIDEO_FRAME_TIMEOUT_MS);
+      video.src = url;
+    });
+    const { videoWidth, videoHeight } = video;
+    const scale = Math.min(1, MAX_POSTER_EDGE / Math.max(videoWidth, videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(videoHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context || !videoWidth || !videoHeight) throw new Error("无法读取视频首帧。");
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.88));
+    if (!jpeg) throw new Error("无法生成视频预览图。");
+    return jpeg;
+  } finally {
+    window.clearTimeout(timeout);
+    if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback);
+    video.onloadeddata = video.onseeked = video.onerror = video.onabort = null;
+    video.removeAttribute("src");
+    video.load();
+  }
 }

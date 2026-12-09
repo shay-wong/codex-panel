@@ -1,9 +1,12 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Theme } from "@radix-ui/themes";
+import { preventFileDropNavigation } from "../../shared/prevent-file-drop-navigation";
 import "@radix-ui/themes/styles.css";
 import App from "./App";
 import "./launcher.css";
+
+preventFileDropNavigation();
 
 function Launcher() {
   const [followSystem, setFollowSystem] = useState(() => window.localStorage.getItem("codex-panel.follow-system-appearance") !== "false");

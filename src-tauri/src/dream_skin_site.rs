@@ -94,7 +94,7 @@ impl SiteBounds {
 }
 
 #[cfg(target_os = "macos")]
-fn safe_area_insets(source: &Webview) -> Result<(f64, f64, f64, f64), String> {
+pub(super) fn safe_area_insets(source: &Webview) -> Result<(f64, f64, f64, f64), String> {
     let (sender, receiver) = std::sync::mpsc::channel();
     source
         .with_webview(move |webview| {

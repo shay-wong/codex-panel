@@ -1982,7 +1982,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                         if !request.response.is_closed() {
                             tokio::spawn(async move {
                                 let ready = !acknowledgments.is_empty()
-                                    && tokio::time::timeout(Duration::from_millis(1500), async {
+                                    && tokio::time::timeout(Duration::from_millis(2500), async {
                                         for acknowledgment in acknowledgments {
                                             let Some(acknowledgment) = acknowledgment else { return false; };
                                             if !matches!(acknowledgment.await, Ok(true)) {

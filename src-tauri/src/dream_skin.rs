@@ -1,3 +1,7 @@
+pub(super) mod drop;
+pub(super) mod import;
+mod source;
+
 use crate::LauncherState;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -5,21 +9,22 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
-    path::Path,
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::State;
+use tauri::{http, Manager, State, UriSchemeContext, UriSchemeResponder, Wry};
 use uuid::Uuid;
 
 const BUILTIN_ID: &str = "preset-gothic-void-crusade";
 const BUILTIN_THEME: &str = include_str!("../../inject/dream-skin/theme.json");
 const BUILTIN_IMAGE: &[u8] = include_bytes!("../../inject/dream-skin/background.jpg");
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
-const MAX_IMAGE_BASE64: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_THEME_BYTES: usize = 1024 * 1024;
 const MAX_CSS_BYTES: usize = 256 * 1024;
-const MAX_ASSET_BYTES: usize = MAX_IMAGE_BASE64 + MAX_THEME_BYTES + 6 * MAX_CSS_BYTES + 1024;
+const MAX_ASSET_METADATA_BYTES: usize = MAX_THEME_BYTES + 6 * MAX_CSS_BYTES + 1024;
+const MAX_LEGACY_ASSET_BYTES: usize =
+    (30usize * 1024 * 1024).div_ceil(3) * 4 + MAX_ASSET_METADATA_BYTES + 4;
 const COLOR_KEYS: [&str; 10] = [
     "background",
     "panel",
@@ -33,7 +38,7 @@ const COLOR_KEYS: [&str; 10] = [
     "line",
 ];
 const MAX_LIBRARY_BYTES: usize = 256 * 1024;
-static LIBRARY_LOCK: Mutex<()> = Mutex::new(());
+static LIBRARY_LOCK: Mutex<Option<import::StagedImport>> = Mutex::new(None);
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +56,16 @@ struct Theme {
     overlay_opacity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     composer_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composer_default: Option<ComposerDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_blur: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlay_blur: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composer_blur: Option<f64>,
     #[serde(default)]
     accent: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -59,10 +74,16 @@ struct Theme {
     default_background_opacity: u8,
 }
 
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComposerDefault {
+    background_opacity: Option<f64>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Library {
-    selected_id: String,
+    selected_id: Option<String>,
     enabled: bool,
     themes: Vec<Theme>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -72,8 +93,33 @@ pub(super) struct Library {
 #[derive(Deserialize, PartialEq, Serialize)]
 struct Asset {
     theme: Value,
+    css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video: Option<VideoFormat>,
+}
+
+#[derive(Deserialize)]
+struct LegacyAsset {
+    theme: Value,
     image: String,
     css: String,
+    video: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum VideoFormat {
+    Mp4,
+    Webm,
+}
+
+impl VideoFormat {
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Mp4 => "wallpaper.mp4",
+            Self::Webm => "wallpaper.webm",
+        }
+    }
 }
 
 fn local_id(id: &str) -> bool {
@@ -82,6 +128,10 @@ fn local_id(id: &str) -> bool {
 
 fn valid_opacity(value: Option<f64>) -> bool {
     value.is_none_or(|value| (0.0..=100.0).contains(&value))
+}
+
+fn valid_blur(value: Option<f64>) -> bool {
+    value.is_none_or(|value| (0.0..=24.0).contains(&value))
 }
 
 fn theme_text(value: Option<&str>, limit: usize) -> Option<&str> {
@@ -159,7 +209,9 @@ fn theme_background_opacity(theme: &Value) -> u8 {
             .map(|value| f64::from(value) / 255.0),
         _ => color_function(&panel).and_then(|(_, alpha)| alpha.and_then(css_alpha)),
     };
-    alpha.map_or_else(default_background_opacity, |value| (value * 100.0).round() as u8)
+    alpha.map_or_else(default_background_opacity, |value| {
+        (value * 100.0).round() as u8
+    })
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>, String> {
@@ -179,6 +231,39 @@ fn read_json<T: DeserializeOwned>(path: &Path, limit: usize) -> Result<Option<T>
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| format!("皮肤文件无法读取：{error}"))
+}
+
+fn read_legacy_asset(directory: &Path, id: &str) -> Result<Option<LegacyAsset>, String> {
+    let path = directory.join(format!("{id}.json"));
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_LEGACY_ASSET_BYTES as u64 => {}
+        Ok(_) => return Err("皮肤文件无效或超过允许的大小。".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    serde_json::from_reader(BufReader::new(file.take(MAX_LEGACY_ASSET_BYTES as u64)))
+        .map(Some)
+        .map_err(|error| format!("皮肤文件无法读取：{error}"))
+}
+
+fn asset_directory(directory: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let path = directory.join(id);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => Ok(Some(path)),
+        Ok(_) => Err("皮肤目录无效。".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn open_media(path: &Path, maximum: u64) -> Result<(File, u64), String> {
+    let meta = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > maximum {
+        return Err("皮肤文件无效或超过允许的大小。".into());
+    }
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    Ok((file, meta.len()))
 }
 
 fn save_json(path: &Path, value: &impl Serialize, limit: usize) -> Result<(), String> {
@@ -208,8 +293,13 @@ fn save_json(path: &Path, value: &impl Serialize, limit: usize) -> Result<(), St
     Ok(())
 }
 
-fn remove_asset(path: &Path) {
-    if let Err(error) = fs::remove_file(path) {
+fn remove_asset(path: &Path, directory: bool) {
+    let result = if directory {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    if let Err(error) = result {
         if error.kind() != io::ErrorKind::NotFound {
             eprintln!("Dream Skin asset cleanup failed: {error}");
         }
@@ -222,7 +312,7 @@ fn load_library(directory: &Path) -> Result<Library, String> {
         let theme: Value =
             serde_json::from_str(BUILTIN_THEME).map_err(|error| error.to_string())?;
         return Ok(Library {
-            selected_id: BUILTIN_ID.into(),
+            selected_id: Some(BUILTIN_ID.into()),
             enabled: false,
             themes: vec![Theme {
                 id: BUILTIN_ID.into(),
@@ -233,6 +323,11 @@ fn load_library(directory: &Path) -> Result<Library, String> {
                 background_opacity: None,
                 overlay_opacity: None,
                 composer_opacity: None,
+                composer_default: None,
+                message_opacity: None,
+                message_blur: None,
+                overlay_blur: None,
+                composer_blur: None,
                 accent: None,
                 color_overrides: BTreeMap::new(),
                 default_background_opacity: theme_background_opacity(&theme),
@@ -248,13 +343,23 @@ fn load_library(directory: &Path) -> Result<Library, String> {
             || !valid_opacity(theme.background_opacity)
             || !valid_opacity(theme.overlay_opacity)
             || !valid_opacity(theme.composer_opacity)
+            || !valid_opacity(theme.message_opacity)
+            || !valid_blur(theme.message_blur)
+            || !valid_blur(theme.overlay_blur)
+            || !valid_blur(theme.composer_blur)
+            || theme
+                .composer_default
+                .as_ref()
+                .is_some_and(|default| !valid_opacity(default.background_opacity))
             || theme.default_background_opacity > 100
         {
             return Err("皮肤库记录无效。".into());
         }
     }
-    if !ids.contains(BUILTIN_ID) || !ids.contains(library.selected_id.as_str()) {
-        return Err("皮肤库缺少当前选择或内置皮肤。".into());
+    match library.selected_id.as_deref() {
+        Some(id) if ids.contains(id) => {}
+        None if ids.is_empty() && !library.enabled => {}
+        _ => return Err("皮肤库的当前选择无效。".into()),
     }
     Ok(library)
 }
@@ -284,75 +389,250 @@ impl ImageKind {
         }
     }
 
-    fn dimensions(self, bytes: &[u8]) -> Option<(u32, u32)> {
+    fn filename(self) -> &'static str {
         match self {
-            Self::Jpeg => jpeg_dimensions(bytes),
-            Self::Png => {
-                let header = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")?;
-                let width = u32::from_be_bytes(header.get(..4)?.try_into().ok()?);
-                let height = u32::from_be_bytes(header.get(4..8)?.try_into().ok()?);
-                Some((width, height))
-            }
-            Self::Webp => webp_dimensions(bytes),
+            Self::Jpeg => "background.jpg",
+            Self::Png => "background.png",
+            Self::Webp => "background.webp",
         }
     }
-}
 
-fn jpeg_dimensions(mut bytes: &[u8]) -> Option<(u32, u32)> {
-    bytes = bytes.strip_prefix(b"\xff\xd8")?;
-    loop {
-        bytes = bytes.strip_prefix(b"\xff")?;
-        while let Some(rest) = bytes.strip_prefix(b"\xff") {
-            bytes = rest;
-        }
-        let (&marker, rest) = bytes.split_first()?;
-        match marker {
-            0xd9 | 0xda => return None,
-            0x01 | 0xd0..=0xd8 => bytes = rest,
-            _ => {
-                let size = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
-                if size < 2 {
+    fn dimensions(self, file: &mut File, length: u64) -> Option<(u32, u32)> {
+        file.rewind().ok()?;
+        let mut file = BufReader::new(file);
+        match self {
+            Self::Jpeg => jpeg_dimensions(&mut file),
+            Self::Png => {
+                if read_header::<16>(&mut file)? != *b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" {
                     return None;
                 }
-                let segment = rest.get(..size)?;
+                let width = u32::from_be_bytes(read_header(&mut file)?);
+                let height = u32::from_be_bytes(read_header(&mut file)?);
+                Some((width, height))
+            }
+            Self::Webp => webp_dimensions(&mut file, length),
+        }
+    }
+}
+
+fn read_header<const N: usize>(reader: &mut impl Read) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    reader.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn jpeg_dimensions(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
+    if read_header::<2>(file)? != *b"\xff\xd8" {
+        return None;
+    }
+    loop {
+        if read_header::<1>(file)? != [0xff] {
+            return None;
+        }
+        let [mut marker] = read_header(file)?;
+        while marker == 0xff {
+            [marker] = read_header(file)?;
+        }
+        match marker {
+            0xd9 | 0xda => return None,
+            0x01 | 0xd0..=0xd8 => {}
+            _ => {
+                let size = u16::from_be_bytes(read_header(file)?).checked_sub(2)?;
                 if matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc) {
-                    let height = u16::from_be_bytes(segment.get(3..5)?.try_into().ok()?);
-                    let width = u16::from_be_bytes(segment.get(5..7)?.try_into().ok()?);
+                    if size < 5 {
+                        return None;
+                    }
+                    let [_, h1, h2, w1, w2] = read_header(file)?;
+                    let height = u16::from_be_bytes([h1, h2]);
+                    let width = u16::from_be_bytes([w1, w2]);
                     return Some((u32::from(width), u32::from(height)));
                 }
-                bytes = rest.get(size..)?;
+                file.seek(SeekFrom::Current(i64::from(size))).ok()?;
             }
         }
     }
 }
 
-fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let header = bytes.strip_prefix(b"RIFF")?;
-    let size = u32::from_le_bytes(header.get(..4)?.try_into().ok()?);
-    let end = (size as usize).checked_add(8)?.min(bytes.len());
-    let mut chunks = bytes.get(8..end)?.strip_prefix(b"WEBP")?;
-    while chunks.len() >= 8 {
-        let size = u32::from_le_bytes(chunks.get(4..8)?.try_into().ok()?) as usize;
-        let (chunk, rest) = chunks.get(8..)?.split_at_checked(size)?;
-        match chunks.get(..4)? {
-            b"VP8X" if chunk.len() >= 10 => {
+fn webp_dimensions(file: &mut (impl Read + Seek), length: u64) -> Option<(u32, u32)> {
+    if read_header::<4>(file)? != *b"RIFF" {
+        return None;
+    }
+    let size = u32::from_le_bytes(read_header(file)?);
+    let mut remaining = (u64::from(size) + 8).min(length).checked_sub(12)?;
+    if read_header::<4>(file)? != *b"WEBP" {
+        return None;
+    }
+    while remaining >= 8 {
+        let tag = read_header::<4>(file)?;
+        let size = u32::from_le_bytes(read_header(file)?);
+        remaining = remaining.checked_sub(u64::from(size) + 8)?;
+        match &tag {
+            b"VP8X" if size >= 10 => {
+                let chunk = read_header::<10>(file)?;
                 let dimension =
                     |i: usize| 1 + u32::from_le_bytes([chunk[i], chunk[i + 1], chunk[i + 2], 0]);
                 return Some((dimension(4), dimension(7)));
             }
-            b"VP8L" if chunk.len() >= 5 && chunk[0] == 0x2f => {
-                let bits = u32::from_le_bytes(chunk.get(1..5)?.try_into().ok()?);
+            b"VP8L" if size >= 5 => {
+                if read_header::<1>(file)? != [0x2f] {
+                    return None;
+                }
+                let bits = u32::from_le_bytes(read_header(file)?);
                 return Some((1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff)));
             }
-            b"VP8 " if chunk.len() >= 10 && chunk.get(3..6)? == b"\x9d\x01\x2a" => {
-                let width = u16::from_le_bytes(chunk.get(6..8)?.try_into().ok()?) & 0x3fff;
-                let height = u16::from_le_bytes(chunk.get(8..10)?.try_into().ok()?) & 0x3fff;
+            b"VP8 " if size >= 10 => {
+                let [_, _, _, sign1, sign2, sign3, w1, w2, h1, h2] = read_header(file)?;
+                if [sign1, sign2, sign3] != *b"\x9d\x01\x2a" {
+                    return None;
+                }
+                let width = u16::from_le_bytes([w1, w2]) & 0x3fff;
+                let height = u16::from_le_bytes([h1, h2]) & 0x3fff;
                 return Some((u32::from(width), u32::from(height)));
             }
-            _ => chunks = rest.get(size % 2..)?,
+            _ => {
+                let padding = size % 2;
+                remaining = remaining.checked_sub(u64::from(padding))?;
+                file.seek(SeekFrom::Current(i64::from(size) + i64::from(padding)))
+                    .ok()?;
+            }
         }
     }
     None
+}
+
+fn mp4_header(file: &mut File, length: u64) -> Option<()> {
+    let mut offset = 0;
+    let mut file = BufReader::new(file);
+    while length - offset >= 8 {
+        let size = u32::from_be_bytes(read_header(&mut file)?);
+        let tag = read_header::<4>(&mut file)?;
+        let (size, header_size) = if size == 1 {
+            (u64::from_be_bytes(read_header(&mut file)?), 16)
+        } else {
+            (u64::from(size), 8)
+        };
+        if !(header_size..=length - offset).contains(&size) {
+            return None;
+        }
+        if tag == *b"ftyp" {
+            return (size >= header_size + 8 && size % 4 == 0).then_some(());
+        }
+        if !matches!(&tag, b"free" | b"skip") {
+            return None;
+        }
+        offset += size;
+        file.seek_relative(i64::try_from(size - header_size).ok()?)
+            .ok()?;
+    }
+    None
+}
+
+fn ebml_element(bytes: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    // The leading set bit encodes the width of an EBML ID or size.
+    let id_width = bytes.first()?.leading_zeros() as usize + 1;
+    let (id, rest) = bytes.split_at_checked(id_width)?;
+    let size_width = rest.first()?.leading_zeros() as usize + 1;
+    if id_width > 4 || size_width > 8 {
+        return None;
+    }
+    let (size_bytes, rest) = rest.split_at_checked(size_width)?;
+    let mut size = u64::from(size_bytes[0]) & (0xffu64 >> size_width);
+    for &byte in &size_bytes[1..] {
+        size = (size << 8) | u64::from(byte);
+    }
+    let (body, rest) = rest.split_at_checked(usize::try_from(size).ok()?)?;
+    Some((id, body, rest))
+}
+
+fn webm_header(bytes: &[u8]) -> bool {
+    let Some((b"\x1a\x45\xdf\xa3", mut header, segment)) = ebml_element(bytes) else {
+        return false;
+    };
+    if header.len() > 4096 || !segment.starts_with(b"\x18\x53\x80\x67") {
+        return false;
+    }
+    while let Some((id, body, rest)) = ebml_element(header) {
+        if id == b"\x42\x82" {
+            return body == b"webm";
+        }
+        header = rest;
+    }
+    false
+}
+
+fn validate_video(file: &mut File, length: u64, format: VideoFormat) -> Result<(), String> {
+    file.rewind().map_err(|error| error.to_string())?;
+    let valid = match format {
+        VideoFormat::Mp4 => mp4_header(file, length).is_some(),
+        VideoFormat::Webm => {
+            let mut header = [0; 4096 + 16];
+            let size = length.min(header.len() as u64) as usize;
+            file.read_exact(&mut header[..size])
+                .map_err(|error| error.to_string())?;
+            webm_header(&header[..size])
+        }
+    };
+    if !valid {
+        return Err("动态壁纸的文件内容须与 MP4 或 WebM 格式一致。".into());
+    }
+    Ok(())
+}
+
+fn image_profile((width, height): (u32, u32)) -> Value {
+    let ratio = f64::from(width) / f64::from(height);
+    let aspect = if ratio >= 2.25 {
+        "ultrawide"
+    } else if ratio >= 1.45 {
+        "wide"
+    } else if ratio >= 1.08 {
+        "landscape"
+    } else if ratio >= 0.9 {
+        "square"
+    } else {
+        "portrait"
+    };
+    json!({
+        "width": width, "height": height, "ratio": ratio, "aspect": aspect,
+        "wide": ratio >= 1.75, "taskMode": if ratio >= 2.25 { "banner" } else { "ambient" },
+    })
+}
+
+fn art_analysis(source: &Value, (width, height): (u32, u32)) -> Option<Value> {
+    let size = (
+        u32::try_from(source["width"].as_u64()?).ok()?,
+        u32::try_from(source["height"].as_u64()?).ok()?,
+    );
+    // The decoded JPEG can reflect EXIF orientation.
+    if size != (width, height) && size != (height, width) {
+        return None;
+    }
+    let unit = |key: &str| {
+        source[key]
+            .as_f64()
+            .filter(|value| (0.0..=1.0).contains(value))
+    };
+    let brightness = unit("brightness")?;
+    let safe_area = source["safeArea"].as_str()?;
+    if !matches!(safe_area, "left" | "right" | "center") {
+        return None;
+    }
+    let mut analysis = image_profile(size);
+    analysis["brightness"] = json!(brightness);
+    analysis["shell"] = json!(if brightness >= 0.58 { "light" } else { "dark" });
+    analysis["safeArea"] = json!(safe_area);
+    analysis["focusX"] = json!(unit("focusX")?);
+    analysis["focusY"] = json!(unit("focusY")?);
+    analysis["accentRgb"] = if source["accentRgb"].is_null() {
+        Value::Null
+    } else {
+        let channel = |key: &str| {
+            source["accentRgb"][key]
+                .as_f64()
+                .filter(|value| (0.0..=255.0).contains(value))
+        };
+        json!({ "r": channel("r")?, "g": channel("g")?, "b": channel("b")? })
+    };
+    Some(analysis)
 }
 
 fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, String> {
@@ -369,24 +649,13 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
         })
         .ok_or("皮肤主题标识无效。")?;
     let name = theme_text(source["name"].as_str(), 80).ok_or("皮肤主题名称无效。")?;
-    let (width, height) = dimensions;
-    let ratio = f64::from(width) / f64::from(height);
-    let aspect = if ratio >= 2.25 {
-        "ultrawide"
-    } else if ratio >= 1.45 {
-        "wide"
-    } else if ratio >= 1.08 {
-        "landscape"
-    } else if ratio >= 0.9 {
-        "square"
-    } else {
-        "portrait"
-    };
     let mut theme = json!({
         "schemaVersion": 1, "id": id, "name": name, "image": source["image"],
-        "artMetadata": { "width": width, "height": height, "ratio": ratio, "aspect": aspect,
-            "wide": ratio >= 1.75, "taskMode": if ratio >= 2.25 { "banner" } else { "ambient" } },
+        "artMetadata": image_profile(dimensions),
     });
+    if let Some(analysis) = art_analysis(&source["artAnalysis"], dimensions) {
+        theme["artAnalysis"] = analysis;
+    }
     for key in [
         "brandSubtitle",
         "tagline",
@@ -447,43 +716,26 @@ fn normalize_theme(source: Value, dimensions: (u32, u32)) -> Result<Value, Strin
     Ok(theme)
 }
 
-fn import_asset(theme: Value, image: String, css: String) -> Result<Asset, String> {
-    if theme["schemaVersion"] != 1 || theme.to_string().len() > MAX_THEME_BYTES {
-        return Err("皮肤主题版本无效或超过允许的大小。".into());
-    }
-    if css.len() > MAX_CSS_BYTES || image.len() > MAX_IMAGE_BASE64 {
-        return Err("皮肤 CSS 或背景图超过允许的大小。".into());
-    }
-    let kind = ImageKind::from_theme(&theme)?;
-    let bytes = STANDARD
-        .decode(&image)
-        .map_err(|_| "无法读取背景图内容。")?;
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err("背景图最大支持 10 MiB。".into());
-    }
-    let dimensions = kind
-        .dimensions(&bytes)
-        .filter(|&(width, height)| {
-            (1..=16_384).contains(&width)
-                && (1..=16_384).contains(&height)
-                && u64::from(width) * u64::from(height) <= 50_000_000
-        })
-        .ok_or("背景图格式或尺寸不受支持。")?;
-    let theme = normalize_theme(theme, dimensions)?;
-    Ok(Asset { theme, image, css })
+async fn with_skin_store<T: Send + 'static>(
+    state: &LauncherState,
+    operation: impl FnOnce(&Path, &mut Option<import::StagedImport>) -> Result<T, String>
+        + Send
+        + 'static,
+) -> Result<T, String> {
+    let directory = state.data_directory.join("dream-skin");
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = LIBRARY_LOCK.lock().map_err(|_| "无法访问皮肤库。")?;
+        operation(&directory, &mut store)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 async fn with_library<T: Send + 'static>(
     state: &LauncherState,
     operation: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let directory = state.data_directory.join("dream-skin");
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = LIBRARY_LOCK.lock().map_err(|_| "无法访问皮肤库。")?;
-        operation(&directory)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    with_skin_store(state, move |directory, _| operation(directory)).await
 }
 
 #[tauri::command]
@@ -493,33 +745,106 @@ pub(super) async fn dream_skin_state(
     with_library(&state, load_library).await
 }
 
-#[tauri::command]
-pub(super) async fn dream_skin_preview(
-    state: State<'_, Arc<LauncherState>>,
-    id: String,
-) -> Result<String, String> {
-    with_library(&state, move |directory| {
-        let library = load_library(directory)?;
-        let theme = library
-            .themes
-            .iter()
-            .find(|theme| theme.id == id)
-            .ok_or("未找到皮肤。")?;
-        if theme.builtin {
-            return Ok(format!(
-                "data:image/jpeg;base64,{}",
-                STANDARD.encode(BUILTIN_IMAGE)
-            ));
+pub(super) fn dream_skin_preview(
+    context: UriSchemeContext<'_, Wry>,
+    request: http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    fn error(status: http::StatusCode) -> http::Response<Vec<u8>> {
+        http::Response::builder()
+            .status(status)
+            .body(Vec::new())
+            .unwrap()
+    }
+    let uri = request.uri();
+    let id = uri.path().strip_prefix('/').unwrap_or_default();
+    if context.webview_label() != "main" || request.method() != http::Method::GET {
+        responder.respond(error(http::StatusCode::FORBIDDEN));
+        return;
+    }
+    if uri.host() != Some("localhost")
+        || uri.query().is_some()
+        || (id != BUILTIN_ID && !local_id(id))
+    {
+        responder.respond(error(http::StatusCode::NOT_FOUND));
+        return;
+    }
+    let handle = context.app_handle();
+    let (Some(webview), Some(state)) = (
+        handle.get_webview("main"),
+        handle.try_state::<Arc<LauncherState>>(),
+    ) else {
+        responder.respond(error(http::StatusCode::NOT_FOUND));
+        return;
+    };
+    let state = Arc::clone(state.inner());
+    let id = id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let local = webview.url().is_ok_and(|url| {
+            if cfg!(target_os = "windows") {
+                url.scheme() == "http" && url.host_str() == Some("tauri.localhost")
+            } else {
+                url.scheme() == "tauri" && url.host_str() == Some("localhost")
+            }
+        });
+        if !local {
+            responder.respond(error(http::StatusCode::FORBIDDEN));
+            return;
         }
-        let asset = read_json::<Asset>(&directory.join(format!("{id}.json")), MAX_ASSET_BYTES)?
+        let origin = request.headers().get(http::header::ORIGIN);
+        if origin.is_some_and(|origin| {
+            origin != "null" && origin != "tauri://localhost" && origin != "http://tauri.localhost"
+        }) {
+            responder.respond(error(http::StatusCode::FORBIDDEN));
+            return;
+        }
+        match with_library(&state, move |directory| preview(directory, &id)).await {
+            Ok((kind, bytes)) => responder.respond(
+                http::Response::builder()
+                    .header(http::header::CONTENT_TYPE, kind.mime())
+                    .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                    .body(bytes)
+                    .unwrap(),
+            ),
+            Err(_) => responder.respond(error(http::StatusCode::NOT_FOUND)),
+        }
+    });
+}
+
+fn preview(directory: &Path, id: &str) -> Result<(ImageKind, Vec<u8>), String> {
+    if id == BUILTIN_ID {
+        return Ok((ImageKind::Jpeg, BUILTIN_IMAGE.to_vec()));
+    }
+    if !load_library(directory)?
+        .themes
+        .iter()
+        .any(|theme| theme.id == id)
+    {
+        return Err("未找到皮肤。".into());
+    }
+    if let Some(path) = asset_directory(directory, id)? {
+        let asset: Asset = read_json(&path.join("theme.json"), MAX_ASSET_METADATA_BYTES)?
             .ok_or("皮肤文件缺失。")?;
-        Ok(format!(
-            "data:{};base64,{}",
-            ImageKind::from_theme(&asset.theme)?.mime(),
-            asset.image
-        ))
-    })
-    .await
+        let kind = ImageKind::from_theme(&asset.theme)?;
+        let (file, size) = open_media(&path.join(kind.filename()), MAX_IMAGE_BYTES as u64)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(size)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 != size {
+            return Err("皮肤文件无法完整读取。".into());
+        }
+        return Ok((kind, bytes));
+    }
+    let asset = read_legacy_asset(directory, id)?.ok_or("皮肤文件缺失。")?;
+    let kind = ImageKind::from_theme(&asset.theme)?;
+    let bytes = STANDARD
+        .decode(asset.image)
+        .map_err(|_| "无法读取背景图内容。")?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return Err("背景图最大支持 10 MiB。".into());
+    }
+    Ok((kind, bytes))
 }
 
 #[tauri::command]
@@ -528,9 +853,6 @@ pub(super) async fn dream_skin_action(
     action: String,
     id: Option<String>,
     value: Option<f64>,
-    theme: Option<Value>,
-    image: Option<String>,
-    css: Option<String>,
     accent: Option<String>,
     color_key: Option<String>,
     color: Option<String>,
@@ -539,51 +861,6 @@ pub(super) async fn dream_skin_action(
     let (library, refresh) = with_library(&state, move |directory| {
         let mut library = load_library(directory)?;
         let manifest = directory.join("library.json");
-        if action == "import" {
-            let asset = import_asset(
-                theme.ok_or("缺少皮肤主题。")?,
-                image.ok_or("缺少皮肤背景图。")?,
-                css.unwrap_or_default(),
-            )?;
-            let source_id = asset.theme["id"].as_str().ok_or("皮肤主题标识无效。")?;
-            for theme in library
-                .themes
-                .iter()
-                .filter(|theme| theme.source_id.as_deref() == Some(source_id))
-            {
-                let path = directory.join(format!("{}.json", theme.id));
-                if read_json::<Asset>(&path, MAX_ASSET_BYTES)?.as_ref() == Some(&asset) {
-                    library.imported_id = Some(theme.id.clone());
-                    return Ok((library, false));
-                }
-            }
-            let id = Uuid::new_v4().to_string();
-            let path = directory.join(format!("{id}.json"));
-            library.themes.push(Theme {
-                id: id.clone(),
-                source_id: Some(source_id.into()),
-                name: asset.theme["name"]
-                    .as_str()
-                    .ok_or("皮肤主题名称无效。")?
-                    .into(),
-                home_title: None,
-                builtin: false,
-                background_opacity: None,
-                overlay_opacity: None,
-                composer_opacity: None,
-                accent: None,
-                color_overrides: BTreeMap::new(),
-                default_background_opacity: theme_background_opacity(&asset.theme),
-            });
-            // Publish the immutable asset before committing any reference to it.
-            save_json(&path, &asset, MAX_ASSET_BYTES)?;
-            if let Err(error) = save_json(&manifest, &library, MAX_LIBRARY_BYTES) {
-                remove_asset(&path);
-                return Err(error);
-            }
-            library.imported_id = Some(id);
-            return Ok((library, false));
-        }
         let mut refresh = matches!(action.as_str(), "apply" | "pause");
         if action == "pause" {
             library.enabled = false;
@@ -594,42 +871,88 @@ pub(super) async fn dream_skin_action(
                 .iter()
                 .position(|theme| theme.id == id)
                 .ok_or("未找到皮肤。")?;
+            let is_selected = library.selected_id.as_deref() == Some(id.as_str());
+            let is_active = library.enabled && is_selected;
             match action.as_str() {
                 "apply" => {
-                    library.selected_id = id;
+                    library.selected_id = Some(id);
                     library.enabled = true;
                 }
                 "home-title" => {
                     let title = match home_title.as_deref().map(str::trim) {
                         None | Some("") => None,
-                        title => Some(theme_text(title, 80)
-                            .ok_or("首页标题须为 80 个字以内的单行文本。")?
-                            .to_owned()),
+                        title => Some(
+                            theme_text(title, 80)
+                                .ok_or("首页标题须为 80 个字以内的单行文本。")?
+                                .to_owned(),
+                        ),
                     };
                     let theme = &mut library.themes[index];
-                    refresh = library.enabled && library.selected_id == id && theme.home_title != title;
+                    refresh = is_active && theme.home_title != title;
                     theme.home_title = title;
                 }
-                "background-opacity" | "overlay-opacity" | "composer-opacity" => {
+                "background-opacity" | "overlay-opacity" | "composer-opacity"
+                | "message-opacity" => {
                     if !valid_opacity(value) {
                         return Err("不透明度须在 0% 至 100% 之间。".into());
                     }
                     let theme = &mut library.themes[index];
-                    let opacity = if action == "background-opacity" {
-                        &mut theme.background_opacity
-                    } else if action == "overlay-opacity" {
-                        &mut theme.overlay_opacity
-                    } else {
-                        &mut theme.composer_opacity
+                    let changed = match action.as_str() {
+                        "background-opacity" => {
+                            let changed = theme.background_opacity != value;
+                            if changed
+                                && theme.composer_opacity.is_none()
+                                && theme.composer_default.is_none()
+                            {
+                                // Keep the input's previous background default, including the skin's own styling.
+                                theme.composer_default = Some(ComposerDefault {
+                                    background_opacity: theme.background_opacity,
+                                });
+                            }
+                            theme.background_opacity = value;
+                            changed
+                        }
+                        "overlay-opacity" => {
+                            let changed = theme.overlay_opacity != value;
+                            theme.overlay_opacity = value;
+                            changed
+                        }
+                        "message-opacity" => {
+                            let changed = theme.message_opacity != value;
+                            theme.message_opacity = value;
+                            changed
+                        }
+                        _ => {
+                            let mut changed = theme.composer_opacity != value;
+                            if value.is_none() {
+                                let default = Some(ComposerDefault {
+                                    background_opacity: theme.background_opacity,
+                                });
+                                changed |= theme.composer_default != default;
+                                theme.composer_default = default;
+                            }
+                            theme.composer_opacity = value;
+                            changed
+                        }
                     };
-                    refresh = library.enabled && library.selected_id == id && *opacity != value;
-                    *opacity = value;
+                    refresh = is_active && changed;
+                }
+                "message-blur" | "overlay-blur" | "composer-blur" => {
+                    if !valid_blur(value) {
+                        return Err("模糊须在 0 至 24 px 之间。".into());
+                    }
+                    let theme = &mut library.themes[index];
+                    let blur = match action.as_str() {
+                        "message-blur" => &mut theme.message_blur,
+                        "overlay-blur" => &mut theme.overlay_blur,
+                        _ => &mut theme.composer_blur,
+                    };
+                    refresh = is_active && *blur != value;
+                    *blur = value;
                 }
                 "accent" => {
                     let accent = normalize_custom_color(accent)?;
-                    refresh = library.enabled
-                        && library.selected_id == id
-                        && library.themes[index].accent != accent;
+                    refresh = is_active && library.themes[index].accent != accent;
                     library.themes[index].accent = accent;
                 }
                 "color" => {
@@ -638,9 +961,7 @@ pub(super) async fn dream_skin_action(
                         .ok_or("不支持此皮肤颜色。")?;
                     let color = normalize_custom_color(color)?;
                     let overrides = &mut library.themes[index].color_overrides;
-                    refresh = library.enabled
-                        && library.selected_id == id
-                        && overrides.get(&key) != color.as_ref();
+                    refresh = is_active && overrides.get(&key) != color.as_ref();
                     if let Some(value) = color {
                         overrides.insert(key, value);
                     } else {
@@ -649,26 +970,30 @@ pub(super) async fn dream_skin_action(
                 }
                 "reset-colors" => {
                     let theme = &mut library.themes[index];
-                    refresh = library.enabled
-                        && library.selected_id == id
-                        && (theme.accent.is_some() || !theme.color_overrides.is_empty());
+                    refresh =
+                        is_active && (theme.accent.is_some() || !theme.color_overrides.is_empty());
                     theme.accent = None;
                     theme.color_overrides.clear();
                 }
                 "remove" => {
-                    if library.themes[index].builtin
-                        || (library.enabled && library.selected_id == id)
-                    {
-                        return Err("内置皮肤或正在使用的皮肤无法删除。".into());
+                    let removed = library.themes.remove(index);
+                    if is_selected {
+                        refresh = is_active;
+                        library.enabled = false;
+                        library.selected_id = library
+                            .themes
+                            .iter()
+                            .find(|theme| theme.builtin)
+                            .or_else(|| library.themes.last())
+                            .map(|theme| theme.id.clone());
                     }
-                    if library.selected_id == id {
-                        library.selected_id = BUILTIN_ID.into();
-                    }
-                    library.themes.remove(index);
                     // Remove the reference first so the injector never sees a missing selection.
                     save_json(&manifest, &library, MAX_LIBRARY_BYTES)?;
-                    remove_asset(&directory.join(format!("{id}.json")));
-                    return Ok((library, false));
+                    if !removed.builtin {
+                        remove_asset(&directory.join(&id), true);
+                        remove_asset(&directory.join(format!("{id}.json")), false);
+                    }
+                    return Ok((library, refresh));
                 }
                 _ => return Err("不支持此皮肤操作。".into()),
             }

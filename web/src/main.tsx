@@ -1,11 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { preventFileDropNavigation } from "../../shared/prevent-file-drop-navigation";
 import { getTaskboardI18n, resolveTaskboardLanguage, TaskboardLanguageProvider } from "./i18n";
 import "./styles.css";
 
 async function main() {
   const query = new URLSearchParams(window.location.search);
   if (query.get("view") === "workflow-settings") {
+    if (window.parent !== window) preventFileDropNavigation();
     const [{ WorkflowSettingsDialog }, { setApiText }] = await Promise.all([
       import("./components/WorkflowSettingsDialog"),
       import("./api"),

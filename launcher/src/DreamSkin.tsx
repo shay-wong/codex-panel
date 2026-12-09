@@ -1,8 +1,21 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { AlertDialog, Badge, Box, Button, Flex, Heading, Select, Tabs, Text, TextField } from "@radix-ui/themes";
-import { readDreamSkinImport, readDreamSkinPackage } from "./dreamSkinImport";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { AlertDialog, Badge, Box, Button, Flex, Heading, IconButton, RadioCards, Tabs, Text, TextField } from "@radix-ui/themes";
+import presetSkin from "../../inject/dream-skin/theme.json";
+import { LinearIcon } from "../../web/src/components/LinearIcon";
+import { analyzeDreamSkinArt, readDreamSkinImport, type PreparedDreamSkinImport } from "./dreamSkinImport";
 
 type Site = "gallery" | "studio";
+const IMPORT_CHUNK_BYTES = 128 * 1024;
+const MAX_BLUR_RADIUS = 24;
+
+type DreamSkinFileDrag = {
+  phase: "enter" | "over" | "drop" | "leave";
+  x?: number;
+  y?: number;
+  count?: number;
+  id?: string;
+};
+
 const colorFields = [
   ["accent", "强调色"],
   ["background", "背景底色"],
@@ -16,18 +29,31 @@ const colorFields = [
   ["highlight", "高亮色"],
 ] as const;
 type ColorField = typeof colorFields[number][0];
+
+function presetSwatch(field: ColorField): string | undefined {
+  const color = presetSkin.colors[field];
+  if (/^#[\da-f]{6}$/i.test(color)) return color;
+  // The native picker edits RGB, including for the preset's translucent border.
+  const match = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*[\d.]+\s*\)$/i.exec(color);
+  if (!match) return undefined;
+  const channels = match.slice(1, 4).map(Number);
+  if (channels.some(channel => channel > 255)) return undefined;
+  return `#${channels.map(channel => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export type DreamSkinPalette = {
   id: string;
   colors: Partial<Record<ColorField, string>>;
   overrides: Partial<Record<ColorField, string>>;
 };
 type AdditionalColorField = Exclude<ColorField, "accent">;
-type OpacityField = "background-opacity" | "overlay-opacity" | "composer-opacity";
-type PreferenceField = ColorField | OpacityField;
+type RangeField = "background-opacity" | "overlay-opacity" | "composer-opacity" | "message-opacity"
+  | "overlay-blur" | "composer-blur" | "message-blur";
+type PreferenceField = ColorField | RangeField;
 type PreferenceChange = { id: string } & (
   | { action: "color"; colorKey: AdditionalColorField; color: string | null }
   | { action: "accent"; accent: string | null }
-  | { action: OpacityField; value: number | null }
+  | { action: RangeField; value: number | null }
 );
 type Theme = {
   id: string;
@@ -37,11 +63,16 @@ type Theme = {
   backgroundOpacity?: number | null;
   defaultBackgroundOpacity: number;
   overlayOpacity?: number | null;
+  overlayBlur?: number | null;
   composerOpacity?: number | null;
+  composerBlur?: number | null;
+  composerDefault?: { backgroundOpacity: number | null };
+  messageOpacity?: number | null;
+  messageBlur?: number | null;
   accent: string | null;
   colorOverrides?: Partial<Record<AdditionalColorField, string>>;
 };
-type Library = { themes: Theme[]; selectedId: string; enabled: boolean; importedId?: string };
+type Library = { themes: Theme[]; selectedId: string | null; enabled: boolean; importedId?: string };
 type CommunityTheme = {
   id: string;
   themeId: string;
@@ -130,25 +161,35 @@ function DreamSkinSite({ page }: { page: Site }) {
   </div>;
 }
 
-function Opacity({ id, label, opacity, defaultOpacity, busy, onChange }: {
+function SkinRange({ id, label, value, defaultValue, useSkinDefault, maxValue = 100, busy, canReset = value !== null, onChange }: {
   id: string;
   label: string;
-  opacity: number | null;
-  defaultOpacity: number;
+  value: number | null;
+  defaultValue: number;
+  useSkinDefault?: boolean;
+  maxValue?: number;
   busy: boolean;
+  canReset?: boolean;
   onChange: (value: number | null) => void;
 }) {
-  const value = opacity ?? defaultOpacity;
+  const percent = Math.round((value ?? defaultValue) * 100 / maxValue);
+  const showingSkinDefault = useSkinDefault && value === null;
+  const valueLabel = showingSkinDefault ? "皮肤默认" : `${percent}%`;
+  const setPercent = (next: number) => onChange(next * maxValue / 100);
 
   return <Box>
     <Flex align="center" justify="between" gap="2" wrap="wrap">
       <Text as="label" htmlFor={id} size="2">{label}</Text>
-      <Text size="2" color="gray">{value}%</Text>
+      <Text size="2" color="gray">{valueLabel}</Text>
     </Flex>
-    <input id={id} className="dream-skin-opacity" type="range"
-      min={0} max={100} value={value} aria-valuetext={value + "%"} disabled={busy}
-      onChange={event => onChange(event.currentTarget.valueAsNumber)} />
-    <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || opacity === null}
+    <input id={id} className="dream-skin-range" type="range"
+      min={0} max={100} value={percent} aria-valuetext={valueLabel} disabled={busy}
+      onChange={event => setPercent(event.currentTarget.valueAsNumber)}
+      onPointerUp={showingSkinDefault ? event => setPercent(event.currentTarget.valueAsNumber) : undefined}
+      onKeyDown={showingSkinDefault && percent === 0 ? event => {
+        if (event.key === "Home") onChange(0);
+      } : undefined} />
+    <Button size="1" variant="ghost" aria-label={`恢复${label}默认值`} disabled={busy || !canReset}
       onClick={() => onChange(null)}>恢复默认</Button>
   </Box>;
 }
@@ -182,6 +223,37 @@ function HomeTitle({ name, saved, busy, onSave }: {
   </form>;
 }
 
+function SkinThumbnail({ id }: { id: string }) {
+  const [failed, setFailed] = useState(false);
+  return <span className="dream-skin-thumbnail" aria-hidden="true">
+    {failed ? <Text size="1" color="gray">暂无预览</Text>
+      : <img src={window.__TAURI__.core.convertFileSrc(id, "dreamskin-preview")} alt="" loading="lazy"
+          decoding="async" onError={() => setFailed(true)} />}
+  </span>;
+}
+
+async function saveImport(source: PreparedDreamSkinImport, expectedThemeId?: string) {
+  const core = window.__TAURI__.core;
+  const { id, url } = source;
+  try {
+    const { theme, image, css } = await readDreamSkinImport(source, url);
+    if (expectedThemeId !== undefined && theme.id !== expectedThemeId) {
+      throw new Error("下载的皮肤与所选主题不一致。");
+    }
+    const artAnalysis = await analyzeDreamSkinArt(image ?? url);
+    if (image) {
+      for (let offset = 0; offset < image.size; offset += IMPORT_CHUNK_BYTES) {
+        const bytes = new Uint8Array(await image.slice(offset, offset + IMPORT_CHUNK_BYTES).arrayBuffer());
+        await core.invoke("dream_skin_import_art_chunk", { id, offset, bytes });
+      }
+    }
+    return await core.invoke<Library>("dream_skin_commit_import", { id, theme: { ...theme, artAnalysis }, css });
+  } catch (cause) {
+    await core.invoke("dream_skin_cancel_import", { id }).catch(() => {});
+    throw cause;
+  }
+}
+
 export function DreamSkin({ connected, palette, communityLink, onDismissCommunityLink }: {
   connected: boolean;
   palette?: DreamSkinPalette | null;
@@ -192,14 +264,16 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
   const [library, setLibrary] = useState<Library | null>(null);
   const [preferenceDrafts, setPreferenceDrafts] = useState(() => new Map<PreferenceField, PreferenceChange>());
   const [themeId, setThemeId] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ id: string; url?: string; error?: string } | null>(null);
   const [operation, setOperation] = useState("");
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [deleteTheme, setDeleteTheme] = useState<Theme | null>(null);
   const [community, setCommunity] = useState<{ versionId: string; theme?: CommunityTheme; error?: string } | null>(null);
-  const imagePicker = useRef<HTMLInputElement>(null);
-  const packagePicker = useRef<HTMLInputElement>(null);
+  const dropZone = useRef<HTMLParagraphElement>(null);
+  const themeCards = useRef<HTMLDivElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const importButton = useRef<HTMLButtonElement>(null);
   const localTab = useRef<HTMLButtonElement>(null);
   const pendingPreferences = useRef(new Map<PreferenceField, PreferenceChange>());
   const savingPreferences = useRef(false);
@@ -210,11 +284,42 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
   const active = Boolean(enabled && theme?.id === selected?.id);
   const appliedPalette = active && connected && palette?.id === theme?.id ? palette : null;
   const busy = Boolean(operation) || preferenceDrafts.size > 0;
-  const backgroundOpacityDraft = preferenceDrafts.get("background-opacity");
-  const backgroundOpacity = backgroundOpacityDraft?.action === "background-opacity" && backgroundOpacityDraft.id === theme?.id
-    ? backgroundOpacityDraft.value : theme?.backgroundOpacity ?? null;
-  const overlayOpacityDraft = preferenceDrafts.get("overlay-opacity");
+  const savedBackgroundOpacity = theme?.backgroundOpacity ?? null;
+  function rangeValue(field: RangeField, saved: number | null | undefined) {
+    const draft = preferenceDrafts.get(field);
+    return draft?.action === field && draft.id === theme?.id ? draft.value : saved ?? null;
+  }
   const composerOpacityDraft = preferenceDrafts.get("composer-opacity");
+  const hasComposerDraft = composerOpacityDraft?.action === "composer-opacity" && composerOpacityDraft.id === theme?.id;
+  const composerOpacity = hasComposerDraft ? composerOpacityDraft.value : theme?.composerOpacity ?? null;
+  const resettingComposer = hasComposerDraft && composerOpacity === null;
+  const defaultComposerOpacity = !resettingComposer && theme?.composerDefault
+    ? theme.composerDefault.backgroundOpacity : savedBackgroundOpacity;
+
+  const onFileDrag = useEffectEvent(({ phase, x, y, count, id }: DreamSkinFileDrag) => {
+    const overTarget = phase !== "leave" && tab === "local" && library && !busy &&
+      x !== undefined && y !== undefined && dropZone.current?.contains(document.elementFromPoint(x, y));
+    setDragging(Boolean(overTarget) && phase !== "drop");
+    if (phase !== "drop" || !overTarget) return;
+    if (count !== undefined && count > 1) {
+      setError("请一次拖入一个文件。");
+      return;
+    }
+    if (id) void importLocal(id);
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    window.__TAURI__.event.listen<DreamSkinFileDrag>("dream-skin-file-drag", ({ payload }) => {
+      if (!cancelled) onFileDrag(payload);
+    }).then(stop => { if (cancelled) stop(); else unlisten = stop; })
+      .catch(cause => { if (!cancelled) setError(String(cause)); });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -223,16 +328,6 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
       .catch(cause => { if (!cancelled) setError(String(cause)); });
     return () => { cancelled = true; };
   }, [reload]);
-
-  useEffect(() => {
-    if (!theme) return;
-    let cancelled = false;
-    const id = theme.id;
-    window.__TAURI__.core.invoke<string>("dream_skin_preview", { id })
-      .then(url => { if (!cancelled) setPreview({ id, url }); })
-      .catch(cause => { if (!cancelled) setPreview({ id, error: String(cause) }); });
-    return () => { cancelled = true; };
-  }, [theme?.id]);
 
   useEffect(() => {
     if (!communityLink) return;
@@ -248,12 +343,12 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
     return window.__TAURI__.core.invoke<Library>("dream_skin_action", args);
   }
 
-  async function run(label: string, execute: () => Promise<Library>) {
+  async function run(label: string, execute: () => Promise<Library | null>) {
     setOperation(label);
     setError("");
     try {
       const next = await queueLibraryCommand(execute);
-      setLibrary(next);
+      if (next) setLibrary(next);
       return next;
     } catch (cause) {
       setError(String(cause));
@@ -262,18 +357,13 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
     }
   }
 
-  async function importLocal(event: ChangeEvent<HTMLInputElement>, apply: boolean) {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = "";
-    if (!file) return;
-    await run(apply ? "正在应用图片…" : "正在导入皮肤…", async () => {
-      const state = await action({ action: "import", ...await readDreamSkinImport(file) });
-      if (!state.importedId) return state;
-      setThemeId(state.importedId);
-      if (!apply) return state;
-      setLibrary(state);
-      return action({ action: "apply", id: state.importedId });
+  async function importLocal(dropId: string | null) {
+    if (busy || !library) return;
+    const next = await run("正在导入皮肤…", async () => {
+      const source = await window.__TAURI__.core.invoke<PreparedDreamSkinImport | null>("dream_skin_prepare_import", { dropId });
+      return source ? saveImport(source) : null;
     });
+    if (next?.importedId) setThemeId(next.importedId);
   }
 
   function changePreference(change: PreferenceChange) {
@@ -316,12 +406,10 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
     if (!communityLink || !communityTheme?.applyCompatible) return;
     const versionId = communityLink;
     const next = await run("正在下载并应用皮肤…", async () => {
-      const archive = await window.__TAURI__.core.invoke<string>("dream_skin_community_package", {
+      const source = await window.__TAURI__.core.invoke<PreparedDreamSkinImport>("dream_skin_community_package", {
         versionId, sha256: communityTheme.packageSha256, bytes: communityTheme.packageBytes,
       });
-      const imported = await readDreamSkinPackage(Uint8Array.from(atob(archive), char => char.charCodeAt(0)));
-      if (imported.theme.id !== communityTheme.themeId) throw new Error("下载的皮肤与所选主题不一致。");
-      const state = await action({ action: "import", ...imported });
+      const state = await saveImport(source, communityTheme.themeId);
       setLibrary(state);
       if (!state.importedId) throw new Error("未找到已导入的皮肤。");
       setThemeId(state.importedId);
@@ -330,7 +418,7 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
     if (next) onDismissCommunityLink(versionId);
   }
 
-  return <Tabs.Root asChild value={tab} onValueChange={setTab} activationMode="manual">
+  return <Tabs.Root asChild value={tab} onValueChange={value => { setDragging(false); setTab(value); }} activationMode="manual">
     <section aria-label="Dream Skin" className="dream-skin">
       <Tabs.List className="preference-navigation" aria-label="皮肤来源">
         <Tabs.Trigger value="local" ref={localTab}>本地皮肤</Tabs.Trigger>
@@ -347,72 +435,125 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
         <Flex justify="between" align="start" gap="3" wrap="wrap" mb="3">
           <Box>
             <Heading as="h3" size="3">本地主题库</Heading>
-            {selected && <Text as="p" size="1" color="gray" mt="1">
-              {enabled ? (connected ? "已启用" : "等待连接") + " · " + selected.name : "皮肤未启用"}
+            {library && <Text as="p" size="1" color="gray" mt="1">
+              {selected ? (enabled ? (connected ? "已启用" : "等待连接") + " · " + selected.name : "皮肤未启用") : "暂无皮肤"}
             </Text>}
           </Box>
-          <Flex gap="2" wrap="wrap">
-            <input type="file" accept=".png,.jpg,.jpeg,.webp" ref={imagePicker} hidden onChange={event => void importLocal(event, true)} />
-            <input type="file" accept=".zip" ref={packagePicker} hidden onChange={event => void importLocal(event, false)} />
-            <Button size="2" variant="soft" disabled={busy || !library} onClick={() => imagePicker.current?.click()}>选图并应用</Button>
-            <Button size="2" variant="soft" disabled={busy || !library} onClick={() => packagePicker.current?.click()}>导入主题包</Button>
-          </Flex>
+          <Button ref={importButton} size="2" variant="soft" disabled={busy || !library} onClick={() => void importLocal(null)}>导入文件</Button>
         </Flex>
+        <Text as="p" size="2" color="gray" align="center" mb="3" className="dream-skin-dropzone" ref={dropZone}
+          data-dragging={dragging && !busy ? true : undefined}>
+          将图片、视频或主题 ZIP 拖到这里
+        </Text>
         {operation && <Text as="p" size="2" color="gray" role="status" mb="3">{operation}</Text>}
         {error && <Text as="p" size="2" color="red" role="alert" mb="3">{error}</Text>}
         {!library && (error
           ? <Button size="2" variant="soft" onClick={() => { setError(""); setReload(value => value + 1); }}>重试</Button>
           : <Text as="p" size="2" color="gray" role="status">正在读取皮肤…</Text>)}
-        {theme && <Flex direction="column" gap="3">
+        {theme && library && <Flex direction="column" gap="3">
           <Flex align="center" justify="between" gap="2" wrap="wrap">
-            <Select.Root value={theme.id} onValueChange={setThemeId} disabled={busy}>
-              <Select.Trigger aria-label="选择皮肤" variant="soft" title={theme.name} />
-              <Select.Content position="popper" className="dream-skin-menu">
-                {library!.themes.map(item => <Select.Item value={item.id} key={item.id}>{item.name}</Select.Item>)}
-              </Select.Content>
-            </Select.Root>
             <Flex align="center" gap="2" wrap="wrap">
+              <Text size="2" weight="medium">{theme.name}</Text>
               {theme.builtin && <Badge variant="soft">内置</Badge>}
+            </Flex>
+            <Flex align="center" gap="2" wrap="wrap">
               {!active && <Button size="2" disabled={busy} onClick={() => void run("正在启用皮肤…", () => action({ action: "apply", id: theme.id }))}>应用</Button>}
               {enabled && <Button size="2" variant="soft" disabled={busy} onClick={() => void run("正在暂停皮肤…", () => action({ action: "pause" }))}>暂停皮肤</Button>}
             </Flex>
           </Flex>
-          <div className="dream-skin-preview">
-            {preview?.id === theme.id ? (
-              preview.url ? <img src={preview.url} alt={theme.name + " 背景预览"} /> :
-                <Text size="2" color="red" role="alert">无法预览皮肤。{preview.error}</Text>
-            ) : <Text size="2" color="gray" role="status">正在读取预览…</Text>}
-          </div>
+          <RadioCards.Root ref={themeCards} className="dream-skin-library" aria-label="选择皮肤" size="1" variant="surface" color="blue"
+            gap="3" value={theme.id} onValueChange={setThemeId} disabled={busy}>
+            {[...library.themes].reverse().map(item => {
+              const applied = enabled && item.id === library.selectedId;
+              const label = applied ? item.name + (connected ? "，已应用" : "，等待连接") : item.name;
+              return <div key={item.id} className="dream-skin-card-slot">
+                <RadioCards.Item className="dream-skin-card" value={item.id} aria-label={label}>
+                  <SkinThumbnail id={item.id} />
+                  <Text size="1" truncate className="dream-skin-card-name" title={item.name}>{item.name}</Text>
+                  {applied && <Badge className="dream-skin-card-applied" color="green" variant="solid" radius="full" aria-hidden="true">
+                    <LinearIcon name="check" />
+                  </Badge>}
+                </RadioCards.Item>
+                <IconButton type="button" size="1" color="red" radius="full" className="dream-skin-card-delete"
+                  aria-label={`删除皮肤 ${item.name}`} aria-haspopup="dialog" disabled={busy} onClick={event => {
+                    deleteTrigger.current = event.currentTarget;
+                    setDeleteTheme(item);
+                  }}>
+                  <LinearIcon name="close" />
+                </IconButton>
+              </div>;
+            })}
+          </RadioCards.Root>
           <HomeTitle key={theme.id} name={theme.name} saved={theme.homeTitle ?? null} busy={busy}
             onSave={async homeTitle => Boolean(await run("正在保存首页标题…", () => action({
               action: "home-title", id: theme.id, homeTitle,
             })))} />
-          <Opacity
+          <SkinRange
             id="dreamSkinBackgroundOpacity"
             label="背景底色不透明度"
-            opacity={backgroundOpacity}
-            defaultOpacity={theme.defaultBackgroundOpacity}
+            value={rangeValue("background-opacity", savedBackgroundOpacity)}
+            defaultValue={theme.defaultBackgroundOpacity}
             busy={Boolean(operation)}
             onChange={value => changePreference({ action: "background-opacity", id: theme.id, value })}
           />
-          <Opacity
-            id="dreamSkinOverlayOpacity"
-            label="浮层不透明度"
-            opacity={overlayOpacityDraft?.action === "overlay-opacity" && overlayOpacityDraft.id === theme.id
-              ? overlayOpacityDraft.value : theme.overlayOpacity ?? null}
-            defaultOpacity={85}
-            busy={Boolean(operation)}
-            onChange={value => changePreference({ action: "overlay-opacity", id: theme.id, value })}
-          />
-          <Opacity
-            id="dreamSkinComposerOpacity"
-            label="输入框不透明度"
-            opacity={composerOpacityDraft?.action === "composer-opacity" && composerOpacityDraft.id === theme.id
-              ? composerOpacityDraft.value : theme.composerOpacity ?? null}
-            defaultOpacity={backgroundOpacity ?? theme.defaultBackgroundOpacity}
-            busy={Boolean(operation)}
-            onChange={value => changePreference({ action: "composer-opacity", id: theme.id, value })}
-          />
+          <div className="dream-skin-ranges">
+            <SkinRange
+              id="dreamSkinOverlayOpacity"
+              label="浮层不透明度"
+              value={rangeValue("overlay-opacity", theme.overlayOpacity)}
+              defaultValue={85}
+              busy={Boolean(operation)}
+              onChange={value => changePreference({ action: "overlay-opacity", id: theme.id, value })}
+            />
+            <SkinRange
+              id="dreamSkinOverlayBlur"
+              label="浮层模糊"
+              value={rangeValue("overlay-blur", theme.overlayBlur)}
+              defaultValue={20}
+              useSkinDefault={!theme.builtin}
+              maxValue={MAX_BLUR_RADIUS}
+              busy={Boolean(operation)}
+              onChange={value => changePreference({ action: "overlay-blur", id: theme.id, value })}
+            />
+            <SkinRange
+              id="dreamSkinComposerOpacity"
+              label="输入框不透明度"
+              value={composerOpacity}
+              defaultValue={defaultComposerOpacity ?? theme.defaultBackgroundOpacity}
+              busy={Boolean(operation)}
+              canReset={composerOpacity !== null || defaultComposerOpacity !== savedBackgroundOpacity}
+              onChange={value => changePreference({ action: "composer-opacity", id: theme.id, value })}
+            />
+            <SkinRange
+              id="dreamSkinComposerBlur"
+              label="输入框模糊"
+              value={rangeValue("composer-blur", theme.composerBlur)}
+              defaultValue={0}
+              useSkinDefault={!theme.builtin}
+              maxValue={MAX_BLUR_RADIUS}
+              busy={Boolean(operation)}
+              onChange={value => changePreference({ action: "composer-blur", id: theme.id, value })}
+            />
+            <SkinRange
+              id="dreamSkinMessageOpacity"
+              label="消息背景不透明度"
+              value={rangeValue("message-opacity", theme.messageOpacity)}
+              defaultValue={46}
+              useSkinDefault={!theme.builtin}
+              busy={Boolean(operation)}
+              onChange={value => changePreference({ action: "message-opacity", id: theme.id, value })}
+            />
+            <SkinRange
+              id="dreamSkinMessageBlur"
+              label="消息模糊"
+              value={rangeValue("message-blur", theme.messageBlur)}
+              defaultValue={20}
+              useSkinDefault={!theme.builtin}
+              maxValue={MAX_BLUR_RADIUS}
+              busy={Boolean(operation)}
+              onChange={value => changePreference({ action: "message-blur", id: theme.id, value })}
+            />
+          </div>
           <Box>
             <div className="dream-skin-colors">
               {colorFields.map(([colorKey, label]) => {
@@ -423,7 +564,8 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
                   : saved;
                 // A reset can finish before Launcher receives the next renderer status.
                 const reportedColor = appliedPalette?.overrides?.[colorKey] ? undefined : appliedPalette?.colors?.[colorKey];
-                const defaultColor = typeof reportedColor === "string" && /^#[\da-f]{6}$/i.test(reportedColor) ? reportedColor : undefined;
+                const defaultColor = typeof reportedColor === "string" && /^#[\da-f]{6}$/i.test(reportedColor)
+                  ? reportedColor : theme.builtin ? presetSwatch(colorKey) : undefined;
                 const color = customColor ?? defaultColor;
                 const inputId = colorKey === "accent" ? "dreamSkinAccent" : `dreamSkinColor-${colorKey}`;
                 const colorChange = (value: string | null): PreferenceChange => colorKey === "accent"
@@ -446,26 +588,35 @@ export function DreamSkin({ connected, palette, communityLink, onDismissCommunit
             <Button size="1" variant="soft" mt="2" disabled={busy || !(theme.accent || Object.keys(theme.colorOverrides ?? {}).length)}
               onClick={() => void run("正在恢复默认配色…", () => action({ action: "reset-colors", id: theme.id }))}>恢复默认配色</Button>
           </Box>
-          {!theme.builtin && <Box>
-            <AlertDialog.Root open={deleteTheme !== null} onOpenChange={open => { if (!open && !busy) setDeleteTheme(null); }}>
-              <AlertDialog.Trigger>
-                <Button size="1" color="red" variant="soft" disabled={busy || active} onClick={() => setDeleteTheme(theme)}>删除皮肤</Button>
-              </AlertDialog.Trigger>
-              <AlertDialog.Content maxWidth="400px">
-                <AlertDialog.Title>删除皮肤</AlertDialog.Title>
-                <AlertDialog.Description size="2">从本地主题库删除「{deleteTheme?.name}」？</AlertDialog.Description>
-                <Flex gap="2" justify="end" mt="4">
-                  <AlertDialog.Cancel><Button variant="soft" disabled={busy}>取消</Button></AlertDialog.Cancel>
-                  <Button color="red" disabled={busy} onClick={async () => {
-                    if (!deleteTheme) return;
-                    if (await run("正在删除皮肤…", () => action({ action: "remove", id: deleteTheme.id }))) setDeleteTheme(null);
-                  }}>{busy ? "正在删除…" : "删除"}</Button>
-                </Flex>
-                {error && <Text as="p" size="2" color="red" role="alert" mt="3">{error}</Text>}
-              </AlertDialog.Content>
-            </AlertDialog.Root>
-          </Box>}
         </Flex>}
+        <AlertDialog.Root open={deleteTheme !== null} onOpenChange={open => { if (!open && !busy) setDeleteTheme(null); }}>
+          <AlertDialog.Content maxWidth="400px" onCloseAutoFocus={event => {
+            event.preventDefault();
+            const trigger = deleteTrigger.current;
+            deleteTrigger.current = null;
+            const next = trigger?.isConnected && !trigger.disabled ? trigger
+              : themeCards.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? importButton.current;
+            next?.focus();
+          }}>
+            <AlertDialog.Title>删除皮肤</AlertDialog.Title>
+            <AlertDialog.Description size="2">
+              从本地主题库删除「{deleteTheme?.name}」？
+              {enabled && deleteTheme?.id === selected?.id && "删除后，Codex 会恢复原有外观。"}
+            </AlertDialog.Description>
+            <Flex gap="2" justify="end" mt="4">
+              <AlertDialog.Cancel><Button variant="soft" disabled={busy}>取消</Button></AlertDialog.Cancel>
+              <Button color="red" disabled={busy} onClick={async () => {
+                if (!deleteTheme) return;
+                const id = deleteTheme.id;
+                if (await run("正在删除皮肤…", () => action({ action: "remove", id }))) {
+                  setThemeId(current => current === id ? null : current);
+                  setDeleteTheme(null);
+                }
+              }}>{busy ? "正在删除…" : "删除"}</Button>
+            </Flex>
+            {error && <Text as="p" size="2" color="red" role="alert" mt="3">{error}</Text>}
+          </AlertDialog.Content>
+        </AlertDialog.Root>
       </Tabs.Content>
 
       <AlertDialog.Root open={Boolean(communityLink) && tab === "local"} onOpenChange={open => {

@@ -1,8 +1,9 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use crate::{dream_skin::import, LauncherState};
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tauri::{State, Webview};
 
 const THEMES_API: &str = "https://api.dreamskin.cc/v1/themes";
 const METADATA_LIMIT: usize = 64 * 1024;
@@ -157,10 +158,15 @@ pub(super) async fn dream_skin_community_metadata(
 
 #[tauri::command]
 pub(super) async fn dream_skin_community_package(
+    webview: Webview,
+    state: State<'_, Arc<LauncherState>>,
     version_id: String,
     sha256: String,
     bytes: usize,
-) -> Result<String, String> {
+) -> Result<import::PreparedImport, String> {
+    if webview.label() != "main" {
+        return Err("只能从皮肤页导入主题。".into());
+    }
     if !valid_package(&sha256, bytes) {
         return Err("Dream Skin 主题包大小或 SHA-256 无效。".into());
     }
@@ -168,5 +174,5 @@ pub(super) async fn dream_skin_community_package(
     if package.len() != bytes || format!("{:x}", Sha256::digest(&package)) != sha256 {
         return Err("下载的 Dream Skin 主题包与已确认的大小或 SHA-256 不符。".into());
     }
-    Ok(STANDARD.encode(package))
+    import::stage_community_package(&state, package).await
 }

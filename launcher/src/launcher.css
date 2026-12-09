@@ -148,12 +148,66 @@ button, input { font: inherit; }
 .dream-skin-remote[data-state="active"] { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
 .dream-skin-site { display: grid; flex: 1; min-height: 0; place-items: center; }
 .dream-skin { overflow-wrap: anywhere; }
-.dream-skin .rt-SelectTrigger { max-width: 100%; }
-.dream-skin-menu { max-width: var(--radix-select-content-available-width); }
-.dream-skin-menu .rt-SelectItem { height: auto; min-height: var(--select-item-height); overflow-wrap: anywhere; }
-.dream-skin-preview { display: grid; inline-size: min(100%, 192px); aspect-ratio: 16 / 9; place-items: center; overflow: hidden; background: var(--gray-3); border-radius: var(--radius-3); }
-.dream-skin-preview img { width: 100%; height: 100%; object-fit: cover; }
-.dream-skin-opacity { display: block; width: 100%; accent-color: var(--accent-9); }
+.dream-skin-dropzone { padding: var(--space-3); border: 1px dashed var(--gray-7); border-radius: var(--radius-3); }
+.dream-skin-dropzone[data-dragging] { border-color: var(--blue-9); background: var(--blue-3); color: var(--blue-11); }
+.dream-skin-library {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 118px), 1fr));
+  padding-block-start: var(--space-3);
+  padding-left: var(--space-3);
+}
+.dream-skin-card-slot { position: relative; display: grid; min-width: 0; }
+.dream-skin-card.rt-RadioCardsItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  text-align: start;
+  cursor: pointer;
+  --base-card-padding-top: var(--space-1);
+  --base-card-padding-right: var(--space-1);
+  --base-card-padding-bottom: var(--space-1);
+  --base-card-padding-left: var(--space-1);
+}
+.dream-skin-card:disabled { cursor: default; }
+.dream-skin-thumbnail {
+  display: grid;
+  aspect-ratio: 16 / 9;
+  place-items: center;
+  overflow: hidden;
+  background: var(--gray-3);
+  border-radius: var(--radius-2);
+}
+.dream-skin-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+.dream-skin-card-name { margin-inline: var(--space-1); }
+.dream-skin-card-applied.rt-Badge {
+  position: absolute;
+  inset-block-start: var(--space-2);
+  inset-inline-end: var(--space-2);
+  padding: var(--space-1);
+}
+.dream-skin-card-applied svg { width: 12px; height: 12px; }
+.dream-skin-card-delete.rt-IconButton {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  translate: -50% -50%;
+  opacity: 0;
+  pointer-events: none;
+}
+.dream-skin-card-delete.rt-IconButton:enabled {
+  color: var(--accent-11);
+  background-color: var(--accent-5);
+  box-shadow: inset 0 0 0 1px var(--accent-7);
+}
+.dream-skin-card-delete.rt-IconButton:enabled:hover { background-color: var(--accent-6); }
+.dream-skin-card-slot:hover > .dream-skin-card-delete,
+.dream-skin-card-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dream-skin-card-delete svg { width: 14px; height: 14px; }
+.dream-skin-ranges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-4); }
+.dream-skin-range { display: block; width: 100%; accent-color: var(--accent-9); }
 .dream-skin-accent { inline-size: 32px; block-size: 24px; padding: 2px; border: 1px solid var(--gray-7); border-radius: var(--radius-2); background: var(--gray-3); }
 .dream-skin-accent::-webkit-color-swatch { border: 1px solid var(--gray-9); border-radius: 2px; }
 .dream-skin-accent[data-color-unavailable]::-webkit-color-swatch { background: transparent !important; border-style: dashed; }

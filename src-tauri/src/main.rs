@@ -56,7 +56,7 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewEvent, WindowEvent,
 };
 #[cfg(target_os = "macos")]
 use tauri::{ActivationPolicy, Theme};
@@ -4311,6 +4311,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(dream_skin_site::SiteState::default())
+        .register_asynchronous_uri_scheme_protocol("dreamskin-preview", dream_skin::dream_skin_preview)
         .invoke_handler(tauri::generate_handler![
             launcher_ui_state,
             start_service,
@@ -4340,7 +4341,10 @@ fn main() {
             import_pet_animation,
             remove_pet_animation,
             dream_skin::dream_skin_state,
-            dream_skin::dream_skin_preview,
+            dream_skin::import::dream_skin_prepare_import,
+            dream_skin::import::dream_skin_import_art_chunk,
+            dream_skin::import::dream_skin_commit_import,
+            dream_skin::import::dream_skin_cancel_import,
             dream_skin::dream_skin_action,
             dream_skin_site::show_dream_skin_site,
             dream_skin_site::hide_dream_skin_site,
@@ -4367,6 +4371,11 @@ fn main() {
             download_available_update,
             install_available_update,
         ])
+        .on_webview_event(|webview, event| {
+            if let WebviewEvent::DragDrop(event) = event {
+                dream_skin::drop::emit_file_drag(webview, event);
+            }
+        })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
@@ -4448,6 +4457,7 @@ fn main() {
                 app.handle().exit(0);
                 return Ok(());
             };
+            dream_skin::import::discard_interrupted_import(&data_directory);
             let version = app.package_info().version.to_string();
             let state = Arc::new(LauncherState::new(
                 data_directory,
