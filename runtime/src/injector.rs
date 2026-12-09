@@ -115,7 +115,7 @@ impl Drop for Target {
     }
 }
 
-async fn source(environment: &Environment) -> Result<(String, String), ApiError> {
+async fn source(environment: &Environment, app: &Path) -> Result<(String, String), ApiError> {
     let script =
         tokio::fs::read_to_string(environment.app_root.join("inject/codex-panel.user.js")).await?;
     let mut digest = Sha256::new();
@@ -155,9 +155,28 @@ async fn source(environment: &Environment) -> Result<(String, String), ApiError>
     ] {
         digest.update(asset.as_bytes());
     }
+    let finder_icon = if cfg!(target_os = "macos") {
+        adapters::finder_icon_data_url(app)
+    } else {
+        None
+    };
+    digest.update(finder_icon.as_deref().unwrap_or_default());
     let hash = hex::encode(digest.finalize());
-    let source=format!("window.__CODEX_PANEL_SOURCE_HASH__={};\nwindow.__CODEX_PANEL_MANAGED_ORIGIN__={};\nwindow.__CODEX_PANEL_HOST_CAPABILITY__={};\nwindow.__CODEX_PANEL_URL__={};\nwindow.__CODEX_PANEL_PRIVATE_FRAME__={};\n{}",
-        json!(hash),json!(environment.origin()),json!(environment.capability),json!(environment.page_url()),environment.token.is_some(),script);
+    let source = format!(
+        "window.__CODEX_PANEL_SOURCE_HASH__={};\n\
+         window.__CODEX_PANEL_MANAGED_ORIGIN__={};\n\
+         window.__CODEX_PANEL_HOST_CAPABILITY__={};\n\
+         window.__CODEX_PANEL_URL__={};\n\
+         window.__CODEX_PANEL_PRIVATE_FRAME__={};\n\
+         window.__CODEX_PANEL_FILE_PREVIEW_FINDER_ICON__={};\n\
+         {script}",
+        json!(hash),
+        json!(environment.origin()),
+        json!(environment.capability),
+        json!(environment.page_url()),
+        environment.token.is_some(),
+        json!(finder_icon),
+    );
     Ok((hash, source))
 }
 
@@ -1763,7 +1782,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         );
         return Ok(());
     }
-    let (hash, source) = source(&environment).await?;
+    let (hash, source) = source(&environment, &options.app_path).await?;
     let updates = crate::codex_update::UpdateManager::new(
         options.app_path.clone(),
         environment.data_dir.clone(),

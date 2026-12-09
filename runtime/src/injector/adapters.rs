@@ -440,6 +440,10 @@ impl Archive {
         })
     }
     fn source(&mut self, name: &str) -> Result<String, ApiError> {
+        String::from_utf8(self.bytes(name)?)
+            .map_err(|_| ApiError::new(422, "ASAR_ENTRY", "Codex source is not UTF-8"))
+    }
+    fn bytes(&mut self, name: &str) -> Result<Vec<u8>, ApiError> {
         let entry = self
             .entries
             .get(name)
@@ -474,8 +478,7 @@ impl Archive {
         self.file.seek(SeekFrom::Start(self.base + offset))?;
         let mut bytes = vec![0; size as usize];
         self.file.read_exact(&mut bytes)?;
-        String::from_utf8(bytes)
-            .map_err(|_| ApiError::new(422, "ASAR_ENTRY", "Codex source is not UTF-8"))
+        Ok(bytes)
     }
 }
 
@@ -493,6 +496,18 @@ pub fn archive_path(app: &Path) -> Result<PathBuf, ApiError> {
     } else {
         Ok(resources.join("app.asar"))
     }
+}
+
+pub(super) fn finder_icon_data_url(app: &Path) -> Option<String> {
+    let archive_path = archive_path(app).ok()?;
+    let mut archive = Archive::open(&archive_path).ok()?;
+    let png = archive.bytes("webview/apps/finder.png").ok()?;
+    png.starts_with(b"\x89PNG\r\n\x1a\n").then(|| {
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        )
+    })
 }
 
 #[cfg(test)]

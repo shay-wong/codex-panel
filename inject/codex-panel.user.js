@@ -26,6 +26,8 @@
   const HOST_HEARTBEAT_MESSAGE = "__codexPanelHostHeartbeatV1";
   const HOST_STARTUP_TOKEN_NAME = "__codexPanelHostStartupTokenV1";
   const HOST_CAPABILITY = window.__CODEX_PANEL_HOST_CAPABILITY__;
+  const FINDER_ICON = window.__CODEX_PANEL_FILE_PREVIEW_FINDER_ICON__;
+  const FILE_HEADER_BUTTON_IMAGE = '[class~="@container/file-header"] button img';
   const REATTACH_DELAY_MS = 160;
   const FRAME_READY_TIMEOUT_MS = 12_000;
   const HOST_REQUEST_TIMEOUT_MS = 12_000;
@@ -4807,6 +4809,18 @@
     } finally { usagePollInFlight = false; }
   }
 
+  function restoreFileHeaderFinderIcon(image) {
+    if (image instanceof HTMLImageElement
+        && image.src === "app://-/apps/finder.png"
+        && image.matches(FILE_HEADER_BUTTON_IMAGE)) {
+      image.src = FINDER_ICON;
+    }
+  }
+
+  function onFileHeaderImageError(event) {
+    restoreFileHeaderFinderIcon(event.target);
+  }
+
   function mount() {
     document.removeEventListener("DOMContentLoaded", mount);
     if (destroyed || observer || !document.documentElement) return;
@@ -4877,6 +4891,7 @@
     document.removeEventListener("click", onDocumentClick, true);
     document.removeEventListener("click", markPendingThreadAssociationSubmitted, true);
     document.removeEventListener("keydown", markPendingThreadAssociationSubmitted, true);
+    document.removeEventListener("error", onFileHeaderImageError, true);
     window.removeEventListener("message", onFrameMessage);
     window.removeEventListener("message", onCodexAccountNotification);
     window.removeEventListener("message", onHostBridgeMessage);
@@ -4934,6 +4949,12 @@
   document.addEventListener("click", onDocumentClick, true);
   document.addEventListener("click", markPendingThreadAssociationSubmitted, true);
   document.addEventListener("keydown", markPendingThreadAssociationSubmitted, true);
+  if (FINDER_ICON) {
+    document.addEventListener("error", onFileHeaderImageError, true);
+    for (const image of document.querySelectorAll(FILE_HEADER_BUTTON_IMAGE)) {
+      if (image.complete && image.naturalWidth === 0) restoreFileHeaderFinderIcon(image);
+    }
+  }
   if (document.documentElement) mount();
   else document.addEventListener("DOMContentLoaded", mount, { once: true });
 })();
