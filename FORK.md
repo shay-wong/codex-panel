@@ -16,7 +16,7 @@ Fast / Ultrafast 会话目录隔离（2026-12-01，等待上游吸收）：开�
 
 Fast / Ultrafast 重连与平台可用性（本次修复，等待上游吸收）。启用此选项时，macOS 的 `processes::ultrafast_restart_required` 核对 TCP 调试端口的监听进程、已配置的 Codex 可执行文件及端口参数，再检查主进程或其 Node 工具进程是否直接派生包内 `codex app-server`。运行时将结果随连接状态返回，Launcher 保持连接就绪，并沿用重启提醒和确认入口。Microsoft Store 版 Codex 使用应用包内置会话核心。Launcher 将开关标为不可用并显示原因，`Environment::renderer_preferences` 在发给界面的偏好中关闭该选项，用户值仍保存在偏好文件。合并时保留连接状态与重启提示的独立判断，以及 Store 安装路径的支持边界。上游支持等价的核心接入后可重新评估。来源可用 `git log -S'ultrafast_restart_required' -- runtime/src/injector/processes.rs` 定位。[进程识别](runtime/src/injector/processes.rs) · [运行时状态](runtime/src/injector.rs) · [偏好读取](runtime/src/injector/config.rs) · [启动器状态](src-tauri/src/main.rs) · [界面测试](launcher/src/App.spec.tsx) · [用户说明](docs/fork-capabilities.md#custom-provider-ultrafast)
 
-原生适配启动时机（2026-11-29，等待上游吸收）。Panel 启动 Codex 时按安装包内容与模块依赖查询已合成的 Rspack 补丁。启动拦截仅在匹配的主框架加载入口脚本时替换响应。首轮无缓存或错过入口时，连接和原生服务先可用，界面补丁等待当前窗口的后续页面加载。会话菜单保留手动重试入口。页面已应用相同版本时重连复用。
+原生适配启动时机（2026-11-29，等待上游吸收）。Panel 启动 Codex 时按安装包内容与模块依赖查询已合成的 Rspack 补丁。启动拦截仅在匹配的主框架加载入口脚本时替换响应。首轮无缓存或错过入口时，连接和原生服务先可用，界面补丁等待当前窗口的后续页面加载。已连接的窗口有新版适配等待加载时，会话菜单卡片保留手动重试入口。页面已应用相同版本时重连复用。
 
 通过 Panel 更新 Codex 时，`runtime/src/codex_update.rs` 从验签后的暂存应用生成适配缓存，安装后按资源内容复用。首次启动前也可为已安装的原生更新准备缺失缓存。启动器以 `--apply-adapters-after-update` 将本次自动应用交给首次成功挂载的主窗口。错过首屏时，注入脚本读取原生 `getRestartBlockers` 的待发与未确认提交状态，确认任务面板已关闭、原生输入框无草稿和附件后，在同一次脚本调用中触发刷新。已被 Codex 接收的回合可以继续运行。刷新期间绕过浏览器缓存以拦截入口，然后回读菜单和侧栏。定向验证见 `runtime/src/injector/adapters.rs`、`runtime/src/injector/update_bindings.rs`、`runtime/tests/injector_smoke.rs` 和 `test/inject.test.mjs`。来源可用 `git log -S'--apply-adapters-after-update' -- src-tauri/src/main.rs` 定位。[用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
 

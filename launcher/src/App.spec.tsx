@@ -703,8 +703,9 @@ it("shows adapter progress inside the status panel alongside the independent con
     codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false, appPath: null,
   };
   let statusListener!: (event: { payload: LauncherSnapshot }) => void;
+  const invoke = vi.fn(async () => ({ snapshot, preferences: {}, autostart: false, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log" }));
   vi.stubGlobal("__TAURI__", {
-    core: { invoke: async () => ({ snapshot, preferences: {}, autostart: false, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log" }) },
+    core: { invoke },
     event: { listen: async (event: string, listener: typeof statusListener) => {
       if (event === "launcher-status") statusListener = listener;
       return () => {};
@@ -809,6 +810,11 @@ it("shows adapter progress inside the status panel alongside the independent con
   expect(within(screen.getByRole("alert")).getByText("Ultrafast · 未找到兼容的速度菜单")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
+  await act(async () => { statusListener({ payload: { ...pendingStartup, threadTabsPhase: "ready" } }); });
+  expect(within(document.getElementById("threadTabsComponent")!).getByText("已加载")).toBeTruthy();
+  const retry = screen.getByRole("button", { name: "重试加载" });
+  await act(async () => { fireEvent.click(retry); });
+  expect(invoke).toHaveBeenCalledWith("retry_thread_tabs");
   await act(async () => { statusListener({ payload: { ...snapshot,
     phase: "error", message: "连接失败", nativeAdaptersPhase: "adapting",
   } }); });

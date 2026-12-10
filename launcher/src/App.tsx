@@ -125,7 +125,8 @@ export function App() {
     showUltrafastRestartNotice && "当前 Codex 进程尚未加载 Panel 的 Fast / Ultrafast 支持。",
   ].filter(Boolean).join(" ");
   const pendingAdapterStartup = ready && snapshot.nativeAdaptersPhase === "pendingStartup";
-  const showThreadTabsRetry = snapshot.threadTabsPhase !== "ready" && snapshot.nativeAdaptersPhase !== "applying";
+  const showThreadTabsRetry = (pendingAdapterStartup || snapshot.threadTabsPhase !== "ready")
+    && snapshot.nativeAdaptersPhase !== "applying";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
   // 优先选有源码适配记录的版本，同时允许手动选择其他可下载构建。
