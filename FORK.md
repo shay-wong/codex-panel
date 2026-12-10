@@ -529,6 +529,7 @@ macOS 文件预览的「打开」按钮在 Finder 图标请求失败时，使用
 
 ### 启动时等待 Codex renderer
 
+- 受管 Codex 首次启动且调试端口未开放时，Rust 注入器使用启动器已有的等待提示，保留端口请求错误到运行日志。隔离验证覆盖端口稍后开放后自动连接及打开 Panel，也核对了异常响应和连接后断线的诊断。[连接轮询](runtime/src/injector.rs)
 - 生命周期：`等待上游吸收`
 - 原始目的：修复 Electron 已开放 CDP `/json/version`、但 `/json/list` 尚未出现主 Codex 页面，或头像浮层 renderer 先出现时，独立启动器报错且未完成嵌入的问题。
 - 行为不变量：首次注入最多等待 30 秒，排除全局听写和头像浮层等辅助 renderer，并等待主 renderer 的 `app://` 文档进入 `complete` 后才执行一次 CSP-bypass reload，使 document-start 注入生效但不得中断 Codex 初始 bootstrap；后续驻留监控仍按原有节奏处理替换后的 renderer。

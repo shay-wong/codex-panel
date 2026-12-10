@@ -432,7 +432,14 @@ async fn page_targets(
     let response = client
         .get(format!("http://127.0.0.1:{port}/json/list"))
         .send()
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is_connect() {
+                ApiError::new(502, "CDP_CONNECT", error.to_string())
+            } else {
+                error.into()
+            }
+        })?;
     let value: Value = response.error_for_status()?.json().await?;
     let targets = value
         .as_array()

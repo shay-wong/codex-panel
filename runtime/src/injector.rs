@@ -2127,7 +2127,15 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     Err(error)=>{
                         ultrafast_check = None;
                         if !options.watch{return Err(error);}
-                        if last_error!=error.message{emit("waitingForCodex",json!({"message":error.message}));last_error=error.message;}
+                        if last_error != error.message {
+                            if error.code == "CDP_CONNECT" && codex.is_some() && targets.is_empty() {
+                                eprintln!("Panel Codex target discovery: {}", error.message);
+                                emit("waitingForCodex", json!({}));
+                            } else {
+                                emit("waitingForCodex", json!({"message":error.message}));
+                            }
+                            last_error = error.message;
+                        }
                         if options.attach_existing&&!options.pipe {
                             if let Some(port)=processes::discover_port(&client,options.port).await{
                                 options.apply_adapters_after_update &= port == options.port;
