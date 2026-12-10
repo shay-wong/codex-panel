@@ -16,7 +16,7 @@ jq -e --arg repository "$GITHUB_REPOSITORY" '
 
 job=$(gh api "$run_api/attempts/1/jobs" --jq '
   first(.jobs[] | select(
-    (.name == "build-macos" or .name == "package-macos") and
+    (.name | test("^(macos-hosted / )?(build-macos|package-macos)$")) and
     (.labels | index("macos-15")) != null and
     .conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0
   ) | [.id, (.check_run_url | split("/") | last)] | @tsv)

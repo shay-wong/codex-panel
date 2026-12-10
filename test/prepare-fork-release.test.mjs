@@ -122,8 +122,9 @@ gh() {
       },
       stdio: "pipe",
     });
+    const macosWorkflow = yaml.load(readFileSync(new URL("../.github/workflows/build-release-macos.yml", import.meta.url), "utf8"));
     const buildSteps = [
-      workflow.jobs["build-macos"].steps.find(step => step.name === "Prepare version from tag"),
+      macosWorkflow.jobs["build-macos"].steps.find(step => step.name === "Prepare version from tag"),
       workflow.jobs["build-windows"].steps.find(step => step.name === "Prepare release version"),
     ];
     for (const step of buildSteps) {

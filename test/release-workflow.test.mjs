@@ -9,9 +9,11 @@ import test from "node:test";
 import yaml from "js-yaml";
 
 const workflow = yaml.load(await readFile(new URL("../.github/workflows/release-macos.yml", import.meta.url), "utf8"));
-const tryMacos = workflow.jobs["try-macos-runner"];
-const buildMacos = workflow.jobs["build-macos"];
-const packageMacos = workflow.jobs["package-macos"];
+const macosWorkflow = yaml.load(await readFile(new URL("../.github/workflows/build-release-macos.yml", import.meta.url), "utf8"));
+const physicalMacos = workflow.jobs["macos-physical"];
+const hostedMacos = workflow.jobs["macos-hosted"];
+const buildMacos = macosWorkflow.jobs["build-macos"];
+const packageMacos = macosWorkflow.jobs["package-macos"];
 const buildWindows = workflow.jobs["build-windows"];
 const release = workflow.jobs.release;
 const repository = "shay-wong/codex-panel";
@@ -26,15 +28,15 @@ function expressionValue(source, context) {
   return vm.runInNewContext(source.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), context);
 }
 
-function releaseRuns(macos, windows, { canceled = false, macosRunId = "", event = "push" } = {}) {
+function releaseRuns(windowsResult, { physicalArtifactId = "", hostedArtifactId = "", canceled = false, event = "push" } = {}) {
   return expressionValue(release.if, {
     always: () => true,
     cancelled: () => canceled,
     github: { repository, event_name: event },
     needs: {
-      "try-macos-runner": { outputs: { run_id: macosRunId } },
-      "package-macos": { result: macos },
-      "build-windows": { result: windows },
+      "macos-physical": { outputs: { artifact_id: physicalArtifactId } },
+      "macos-hosted": { outputs: { artifact_id: hostedArtifactId } },
+      "build-windows": { result: windowsResult },
     },
   });
 }
@@ -65,55 +67,62 @@ function run(script, directory, extras = {}) {
   });
 }
 
-test("macOS packaging follows the build and publication requires both packaged platforms", () => {
-  assert.equal(buildMacos.needs, "try-macos-runner");
+test("tag releases try the enabled physical Mac before selecting a hosted runner", () => {
+  assert.deepEqual(workflow.on, { push: { tags: ["v*-fork"] } });
+  assert.deepEqual(Object.keys(macosWorkflow.on), ["workflow_call"]);
+  assert.equal(macosWorkflow.on.workflow_call.inputs.runner.required, true);
+  assert.equal(physicalMacos.uses, "./.github/workflows/build-release-macos.yml");
+  assert.equal(hostedMacos.uses, physicalMacos.uses);
+  assert.equal(hostedMacos.needs, "macos-physical");
   assert.equal(buildWindows.needs, undefined);
-  assert.equal(packageMacos.needs, "build-macos");
-  assert.deepEqual(release.needs, ["try-macos-runner", "package-macos", "build-windows"]);
-  assert.deepEqual(Object.keys(workflow.on), ["push", "workflow_dispatch"]);
-  const tryPhysicalMac = (event, enabled, attempt = "1") => expressionValue(tryMacos.if, {
-    github: { repository, event_name: event, run_attempt: attempt },
+
+  const tryPhysical = (enabled, attempt = "1") => expressionValue(physicalMacos.if, {
+    github: { repository, run_attempt: attempt },
     vars: { CODEX_PANEL_SELF_HOSTED_MACOS: enabled },
   });
-  assert.equal(tryPhysicalMac("push", "true"), true);
-  assert.equal(tryPhysicalMac("push", ""), false);
-  assert.equal(tryPhysicalMac("push", "true", "2"), false);
-  assert.equal(tryPhysicalMac("workflow_dispatch", "true"), false);
-  assert.equal(tryPhysicalMac("pull_request", "true"), false);
-  const runMacosBuild = (runId, ref = `refs/tags/${tag}`) => expressionValue(buildMacos.if, {
-    cancelled: () => false,
-    startsWith: (value, prefix) => value.startsWith(prefix),
-    endsWith: (value, suffix) => value.endsWith(suffix),
-    github: { repository, ref },
-    needs: { "try-macos-runner": { outputs: { run_id: runId } } },
+  assert.equal(tryPhysical("true"), true);
+  assert.equal(tryPhysical(""), false);
+  assert.equal(tryPhysical("false"), false);
+  assert.equal(tryPhysical("true", "2"), false);
+
+  const tryHosted = (result, artifactId = "", canceled = false) => expressionValue(hostedMacos.if, {
+    cancelled: () => canceled,
+    github: { repository },
+    needs: { "macos-physical": { result, outputs: { artifact_id: artifactId } } },
   });
-  assert.equal(runMacosBuild(""), true);
-  assert.equal(runMacosBuild("789"), false);
-  assert.equal(runMacosBuild("", "refs/heads/main"), false);
-  assert.equal(expressionValue(buildWindows.if, { github: { repository, event_name: "workflow_dispatch" } }), false);
-  for (const macos of ["success", "failure", "cancelled", "skipped"]) {
-    for (const windowsResult of ["success", "failure", "cancelled", "skipped"]) {
-      assert.equal(releaseRuns(macos, windowsResult), macos === "success" && windowsResult === "success");
-    }
+  assert.equal(tryHosted("skipped"), true);
+  assert.equal(tryHosted("failure"), true);
+  assert.equal(tryHosted("success"), true, "a tolerated physical failure can report success without an artifact");
+  assert.equal(tryHosted("success", "101"), false);
+  assert.equal(tryHosted("cancelled", "", true), false);
+
+  assert.equal(physicalMacos.with.runner, "codex-panel-release");
+  for (const [attempt, runner] of [["1", "macos-15"], ["2", "macos-15-intel"], ["3", "macos-15-intel"]]) {
+    assert.equal(expressionValue(hostedMacos.with.runner, { github: { run_attempt: attempt } }), runner);
   }
-  assert.equal(releaseRuns("success", "success", { canceled: true }), false);
-  assert.equal(releaseRuns("skipped", "success", { macosRunId: "789" }), true);
-  assert.equal(releaseRuns("skipped", "failure", { macosRunId: "789" }), false);
-  assert.equal(releaseRuns("success", "success", { event: "workflow_dispatch" }), false);
   for (const job of [buildMacos, packageMacos]) {
-    for (const attempt of ["1", "2", "3"]) {
-      const runner = (event) => expressionValue(job["runs-on"], { github: { event_name: event, run_attempt: attempt } });
-      assert.equal(runner("push"), attempt === "1" ? "macos-15" : "macos-15-intel");
-      assert.equal(runner("workflow_dispatch"), "codex-panel-release");
+    for (const runner of ["codex-panel-release", "macos-15", "macos-15-intel"]) {
+      const context = { inputs: { runner } };
+      assert.equal(expressionValue(job["runs-on"], context), runner);
+      assert.equal(expressionValue(job["continue-on-error"], context), runner === "codex-panel-release");
     }
   }
-  const buildNumber = (originalNumber) => expressionValue(buildMacos.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, {
-    inputs: { release_build_number: originalNumber },
-    github: { run_number: 44 },
-  });
-  assert.equal(buildNumber(), 44);
-  assert.equal(buildNumber("43"), "43");
-  assert.equal(buildWindows.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, "${{ github.run_number }}");
+  for (const job of [buildMacos, buildWindows]) {
+    assert.equal(expressionValue(job.env.CODEX_PANEL_RELEASE_BUILD_NUMBER, { github: { run_number: 44 } }), 44);
+  }
+});
+
+test("publication requires a macOS artifact from either runner and a successful Windows build", () => {
+  assert.deepEqual(release.needs, ["macos-physical", "macos-hosted", "build-windows"]);
+  assert.equal(releaseRuns("success"), false);
+  for (const artifact of [{ physicalArtifactId: "101" }, { hostedArtifactId: "102" }]) {
+    assert.equal(releaseRuns("success", artifact), true);
+    assert.equal(releaseRuns("failure", artifact), false);
+    assert.equal(releaseRuns("cancelled", artifact), false);
+    assert.equal(releaseRuns("skipped", artifact), false);
+    assert.equal(releaseRuns("success", { ...artifact, canceled: true }), false);
+    assert.equal(releaseRuns("success", { ...artifact, event: "workflow_dispatch" }), false);
+  }
 });
 
 test("runner fallback is dispatched only for ARM allocation failure and retries the original job", {
@@ -126,18 +135,17 @@ test("runner fallback is dispatched only for ARM allocation failure and retries 
   const retryScript = retry.steps.find(step => step.run).run;
   assert.deepEqual(Object.keys(fallback.on), ["workflow_dispatch"]);
   assert.equal(fallback.on.workflow_dispatch.inputs.run_id.required, true);
-  assert.deepEqual(dispatch.needs, ["try-macos-runner", "build-macos", "package-macos", "build-windows"]);
-  const shouldCheck = (pack, { attempt = "1", macosRunId = "", event = "push" } = {}) => expressionValue(dispatch.if, {
+  assert.deepEqual(dispatch.needs, ["macos-hosted", "build-windows"]);
+  const shouldCheck = (result, { attempt = "1", artifactId = "", event = "push" } = {}) => expressionValue(dispatch.if, {
     always: () => true,
     github: { repository, run_attempt: attempt, event_name: event },
-    needs: { "package-macos": { result: pack }, "try-macos-runner": { outputs: { run_id: macosRunId } } },
+    needs: { "macos-hosted": { result, outputs: { artifact_id: artifactId } } },
   });
-  assert.equal(shouldCheck("success"), false);
-  assert.equal(shouldCheck("skipped"), true);
+  assert.equal(shouldCheck("success", { artifactId: "101" }), false);
+  assert.equal(shouldCheck("skipped"), false);
   assert.equal(shouldCheck("cancelled"), true);
   assert.equal(shouldCheck("failure"), true);
-  assert.equal(shouldCheck("skipped", { attempt: "2" }), false);
-  assert.equal(shouldCheck("skipped", { macosRunId: "789" }), false);
+  assert.equal(shouldCheck("failure", { attempt: "2" }), false);
   assert.equal(shouldCheck("failure", { event: "workflow_dispatch" }), false);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: "refs/heads/main" } }), true);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: `refs/tags/${tag}` } }), false);
@@ -168,7 +176,7 @@ gh() {
 export -f gh
 `;
   const armJob = {
-    id: 11, name: "build-macos", labels: ["macos-15"], conclusion: "cancelled", runner_id: 0, steps: [],
+    id: 11, name: "macos-hosted / build-macos", labels: ["macos-15"], conclusion: "cancelled", runner_id: 0, steps: [],
     check_run_url: "https://api.github.com/repos/shay-wong/codex-panel/check-runs/22",
   };
   const annotation = {
@@ -186,83 +194,98 @@ export -f gh
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  const packageJob = { ...armJob, name: "package-macos" };
-  assert.equal(check(dispatchScript), dispatchRequest);
-  assert.equal(check(dispatchScript, { macosJob: packageJob }), dispatchRequest);
+  for (const name of ["macos-hosted / build-macos", "macos-hosted / package-macos", "build-macos", "package-macos"]) {
+    const macosJob = { ...armJob, name };
+    assert.equal(check(dispatchScript, { macosJob }), dispatchRequest);
+    assert.equal(check(retryScript, { macosJob, initialRun: completedRun }), retryUrl);
+  }
+  const physicalJob = { ...armJob, name: "macos-physical / build-macos" };
+  assert.equal(check(dispatchScript, { macosJob: physicalJob }), "");
+  assert.equal(check(retryScript, { macosJob: physicalJob, initialRun: completedRun }), "");
   assert.equal(check(dispatchScript, { macosJob: { ...armJob, runner_id: 777, conclusion: "failure" } }), "");
   assert.equal(check(dispatchScript, { annotations: [] }), "");
   assert.equal(check(dispatchScript, { initialRun: { ...completedRun, conclusion: "cancelled" } }), "");
   assert.equal(check(retryScript), `wait for 123\n${retryUrl}`);
-  assert.equal(check(retryScript, { macosJob: packageJob, initialRun: completedRun }), retryUrl);
   assert.equal(check(retryScript, { currentRun: { ...completedRun, conclusion: "cancelled" } }), "wait for 123");
   assert.equal(check(retryScript, { initialRun: completedRun, currentRun: { ...completedRun, run_attempt: 2 } }), "");
 });
 
-test("a physical Mac run can return 404 immediately after dispatch and still supply release assets", {
-  skip: spawnSync("jq", ["--version"]).status !== 0 && "The physical Mac wait script uses jq",
+test("the physical Mac checks universal Swift transport before compiling Rust", {
+  skip: process.platform === "win32" && "The Xcode fixture requires POSIX executable permissions",
 }, async t => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "panel-physical-mac-"));
+  const preflight = buildMacos.steps.find(step => step.name === "Prepare universal Swift transport");
+  const cargo = buildMacos.steps.findIndex(step => step.run?.includes("npm run app:prepare"));
+  assert.ok(buildMacos.steps.indexOf(preflight) < cargo && cargo !== -1);
+  assert.equal(expressionValue(preflight.if, { inputs: { runner: "codex-panel-release" } }), true);
+  assert.equal(expressionValue(preflight.if, { inputs: { runner: "macos-15" } }), false);
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), "panel-swift-preflight-"));
   t.after(() => rm(directory, { force: true, recursive: true }));
-  const source = await readFile(new URL("../scripts/wait-for-macos-runner.sh", import.meta.url), "utf8");
-  const sha = "a".repeat(40);
-  const runId = "48311340052";
-  const output = path.join(directory, "github-output");
+  const developerDir = path.join(directory, "Xcode.app/Contents/Developer");
+  const xcodebuild = path.join(developerDir, "usr/bin/xcodebuild");
+  const githubEnv = path.join(directory, "github-env");
+  await mkdir(path.dirname(xcodebuild), { recursive: true });
+  await writeFile(xcodebuild, "#!/usr/bin/env bash\n", { mode: 0o755 });
   const mockCommands = String.raw`
-git() {
-  case "$*" in
-    'rev-parse HEAD') printf '%s\n' "$MOCK_SHA" ;;
-    "merge-base --is-ancestor $MOCK_SHA origin/main") return 0 ;;
-    *) return 1 ;;
-  esac
-}
-sleep() { return 0; }
-gh() {
-  local actions="repos/$GITHUB_REPOSITORY/actions"
-  local run="$actions/runs/$MOCK_RUN_ID"
-  local requests="$RUNNER_TEMP/requests"
-  case "$*" in
-    "api --method POST $actions/workflows/release-macos.yml/dispatches "*)
-      printf 'dispatch\n' >> "$requests"
-      printf '%s\n' "$MOCK_RUN_ID" ;;
-    "api $run")
-      if [[ ! -f "$RUNNER_TEMP/run-visible" ]]; then
-        touch "$RUNNER_TEMP/run-visible"
-        printf 'lookup: 404\n' >> "$requests"
-        printf 'gh: Not Found (HTTP 404)\n' >&2
-        return 1
-      fi
-      printf 'lookup: success\n' >> "$requests"
-      printf '%s\n' "$MOCK_RUN" ;;
-    "api --method GET $run/artifacts -f name=macos-release-$MOCK_SHA --jq "*)
-      printf 'artifacts\n' >> "$requests"
-      jq -r "$8" <<< '{"artifacts":[{"expired":false,"size_in_bytes":123}]}' ;;
-    *)
-      printf 'unexpected request: %s\n' "$*" >> "$requests"
-      return 1 ;;
-  esac
+xcode-select() { printf '%s\n' "$FIXTURE_SELECTED_XCODE"; }
+node() {
+  printf '%s\n' "$*" "$DEVELOPER_DIR"
+  return "$FIXTURE_SWIFT_STATUS"
 }
 `;
-  const result = run(mockCommands + source, directory, {
-    GITHUB_OUTPUT: output,
-    GITHUB_REF_NAME: tag,
-    GITHUB_RUN_NUMBER: "63",
-    GITHUB_SERVER_URL: "https://github.com",
-    MOCK_SHA: sha,
-    MOCK_RUN_ID: runId,
-    MOCK_RUN: JSON.stringify({ head_sha: sha, status: "completed", conclusion: "success" }),
+  const script = mockCommands + preflight.run
+    .replaceAll("/usr/bin/xcode-select", "xcode-select")
+    .replaceAll("/Applications/Xcode.app/Contents/Developer", '"$FIXTURE_XCODE_DIR"');
+  const check = (selection, status = "0") => run(script, directory, {
+    DEVELOPER_DIR: "",
+    FIXTURE_XCODE_DIR: developerDir,
+    FIXTURE_SELECTED_XCODE: selection,
+    FIXTURE_SWIFT_STATUS: status,
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(await readFile(path.join(directory, "requests"), "utf8"), "dispatch\nlookup: 404\nlookup: success\nartifacts\n");
-  assert.equal(await readFile(output, "utf8"), `run_id=${runId}\n`);
+  const commandLineTools = "/Library/Developer/CommandLineTools";
+  const switched = check(commandLineTools);
+  assert.equal(switched.status, 0, switched.stderr);
+  assert.equal(switched.stdout, `scripts/prepare-codex-transport.mjs\n${developerDir}\n`);
+  assert.equal(await readFile(githubEnv, "utf8"), `DEVELOPER_DIR=${developerDir}\n`);
+
+  await writeFile(githubEnv, "");
+  const alreadySelected = check(developerDir);
+  assert.equal(alreadySelected.status, 0, alreadySelected.stderr);
+  assert.equal(alreadySelected.stdout, "scripts/prepare-codex-transport.mjs\n\n");
+  assert.equal(await readFile(githubEnv, "utf8"), "");
+  assert.equal(check(commandLineTools, "17").status, 17);
 });
 
 test("macOS packaging restores the build checkpoint without installing or compiling the app again", () => {
+  assert.equal(packageMacos.needs, "build-macos");
+  const shouldPackage = (artifactId, canceled = false) => expressionValue(packageMacos.if, {
+    cancelled: () => canceled,
+    needs: { "build-macos": { outputs: { artifact_id: artifactId } } },
+  });
+  assert.equal(shouldPackage("201"), true);
+  assert.equal(shouldPackage(""), false);
+  assert.equal(shouldPackage("201", true), false);
+
   const buildUpload = buildMacos.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   const packageDownload = packageMacos.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.equal(packageDownload.with.name, buildUpload.with.name);
   assert.equal(buildUpload.with.name, "macos-build-${{ github.sha }}");
   assert.equal(buildUpload.with.path, "${{ runner.temp }}/macos-build");
-  assert.equal(packageDownload.with.path, buildUpload.with.path);
+  assert.deepEqual(packageDownload.with, { name: buildUpload.with.name, path: buildUpload.with.path });
+  const keepLocal = buildMacos.steps.find(step => step.name === "Keep checkpoint on the physical Mac");
+  const restoreLocal = packageMacos.steps.find(step => step.name === "Restore checkpoint from the physical Mac");
+  assert.ok(buildMacos.steps.indexOf(keepLocal) > buildMacos.steps.indexOf(buildUpload));
+  assert.ok(packageMacos.steps.indexOf(restoreLocal) < packageMacos.steps.indexOf(packageDownload));
+  assert.equal(keepLocal.env.MACOS_BUILD_ARTIFACT_ID, "${{ steps.upload.outputs.artifact-id }}");
+  assert.equal(restoreLocal.env.MACOS_BUILD_ARTIFACT_ID, "${{ needs['build-macos'].outputs.artifact_id }}");
+  for (const runner of ["codex-panel-release", "macos-15", "macos-15-intel"]) {
+    assert.equal(expressionValue(keepLocal.if, { inputs: { runner } }), runner === "codex-panel-release");
+    assert.equal(expressionValue(restoreLocal.if, { inputs: { runner } }), runner === "codex-panel-release");
+  }
+  const downloads = (restored = "") => expressionValue(packageDownload.if, {
+    steps: { [restoreLocal.id]: { outputs: { restored } } },
+  });
+  assert.equal(downloads("true"), false);
+  assert.equal(downloads(), true);
   assert.equal(buildUpload.with["compression-level"], 0);
   const buildScripts = buildMacos.steps.map(step => step.run ?? "").join("\n");
   assert.equal(buildScripts.match(/\bnpm run tauri -- build\b/g)?.length, 1);
@@ -275,9 +298,12 @@ test("macOS packaging restores the build checkpoint without installing or compil
   const packageUpload = packageMacos.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(packageUpload.with.name, "macos-release-${{ github.sha }}");
   assert.equal(packageUpload.with["compression-level"], 0);
+  assert.equal(buildMacos.outputs.artifact_id, `\${{ steps.${buildUpload.id}.outputs.artifact-id }}`);
+  assert.equal(packageMacos.outputs.artifact_id, `\${{ steps.${packageUpload.id}.outputs.artifact-id }}`);
+  assert.equal(macosWorkflow.on.workflow_call.outputs.artifact_id.value, "${{ jobs['package-macos'].outputs.artifact_id }}");
 });
 
-test("the tar checkpoint preserves App executables, symlinks and notes across packaging retries", {
+test("macOS packaging restores the same App locally and from the checkpoint on retry", {
   skip: process.platform === "win32" ? "macOS App permissions require a POSIX filesystem" : false,
 }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "panel-release-checkpoint-"));
@@ -285,6 +311,7 @@ test("the tar checkpoint preserves App executables, symlinks and notes across pa
     const workspace = path.join(directory, "workspace");
     const buildTemp = path.join(directory, "build");
     const packageTemp = path.join(directory, "packaging");
+    const uploaded = path.join(directory, "uploaded");
     const app = path.join(workspace, "src-tauri/target/universal-apple-darwin/release/bundle/macos/Codex Panel.app");
     await mkdir(path.join(app, "Contents/MacOS"), { recursive: true });
     await mkdir(buildTemp);
@@ -296,10 +323,27 @@ test("the tar checkpoint preserves App executables, symlinks and notes across pa
     const preserve = buildMacos.steps.find(step => step.name === "Preserve unsigned App for packaging").run;
     const checkpoint = run(preserve, workspace, { RUNNER_TEMP: buildTemp });
     assert.equal(checkpoint.status, 0, checkpoint.stderr);
-    await cp(path.join(buildTemp, "macos-build"), path.join(packageTemp, "macos-build"), { recursive: true });
+    await cp(path.join(buildTemp, "macos-build"), uploaded, { recursive: true });
+    const artifact = { MACOS_BUILD_ARTIFACT_ID: "201" };
+    const keepLocal = buildMacos.steps.find(step => step.name === "Keep checkpoint on the physical Mac").run;
+    const kept = run(keepLocal, workspace, { RUNNER_TEMP: buildTemp, GITHUB_WORKSPACE: workspace, ...artifact });
+    assert.equal(kept.status, 0, kept.stderr);
     await rm(workspace, { recursive: true });
+    await rm(buildTemp, { recursive: true });
+    await mkdir(packageTemp);
+    const restoreLocal = packageMacos.steps.find(step => step.name === "Restore checkpoint from the physical Mac").run;
     const restore = packageMacos.steps.find(step => step.name === "Restore unsigned App and release notes").run;
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const githubOutput = path.join(packageTemp, "github-output");
+    const otherWorkspace = path.join(directory, "other-runner", "workspace");
+    for (const packageWorkspace of [workspace, workspace, otherWorkspace]) {
+      await writeFile(githubOutput, "");
+      const local = run(restoreLocal, packageTemp, { GITHUB_WORKSPACE: packageWorkspace, GITHUB_OUTPUT: githubOutput, ...artifact });
+      assert.equal(local.status, 0, local.stderr);
+      const reused = (await readFile(githubOutput, "utf8")) === "restored=true\n";
+      assert.equal(reused, packageWorkspace === workspace);
+      if (!reused) {
+        await cp(uploaded, path.join(packageTemp, "macos-build"), { recursive: true });
+      }
       const restored = run(restore, packageTemp);
       assert.equal(restored.status, 0, restored.stderr);
       const restoredExecutable = path.join(packageTemp, "dmg-content/Codex Panel.app/Contents/MacOS/panel");
@@ -309,6 +353,7 @@ test("the tar checkpoint preserves App executables, symlinks and notes across pa
       assert.equal(await readFile(path.join(packageTemp, "release-assets/release-notes.md"), "utf8"), "Fixture release notes\n");
       await rm(path.join(packageTemp, "dmg-content"), { recursive: true });
       await rm(path.join(packageTemp, "release-assets"), { recursive: true });
+      await rm(path.join(packageTemp, "macos-build"), { recursive: true });
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -346,16 +391,9 @@ test("publication downloads both platform artifacts directly and selects exactly
   assert.deepEqual(windowsDownload, {
     name: "windows-release-${{ github.sha }}", path: "${{ runner.temp }}/release-assets",
   });
-  assert.equal(macosDownload.name, "macos-release-${{ github.sha }}");
-  assert.equal(macosDownload.path, windowsDownload.path);
-  for (const runId of ["", "789"]) {
-    const context = {
-      github: { run_id: "123", token: "fixture-token" },
-      needs: { "try-macos-runner": { outputs: { run_id: runId } } },
-    };
-    assert.equal(expressionValue(macosDownload["run-id"], context), runId || "123");
-    assert.equal(expressionValue(macosDownload["github-token"], context), runId ? "fixture-token" : "");
-  }
+  assert.deepEqual(macosDownload, {
+    name: "macos-release-${{ github.sha }}", path: windowsDownload.path,
+  });
   assert.doesNotMatch(release.steps.map(step => step.run ?? "").join("\n"), /\bnpm ci\b/);
   assert.ok(publishPrefix.length > 0);
   const expected = ["latest.json", dmg, archive, `${archive}.sig`, windows, `${windows}.sig`];

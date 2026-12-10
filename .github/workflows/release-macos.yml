@@ -4,12 +4,6 @@ on:
   push:
     tags:
       - "v*-fork"
-  workflow_dispatch:
-    inputs:
-      release_build_number:
-        description: Build number from the tag-triggered release workflow
-        required: true
-        type: string
 
 permissions:
   contents: write
@@ -75,164 +69,36 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_PACKAGE_CHAT_ID: ${{ secrets.TELEGRAM_PACKAGE_CHAT_ID }}
 
-  try-macos-runner:
+  macos-physical:
     if: >-
-      github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
-      github.run_attempt == '1' && vars.CODEX_PANEL_SELF_HOSTED_MACOS == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 127
-    continue-on-error: true
-    permissions:
-      actions: write
-      contents: read
-    outputs:
-      run_id: ${{ steps.wait.outputs.run_id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Wait for physical Mac release assets
-        id: wait
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/wait-for-macos-runner.sh
+      github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
+      vars.CODEX_PANEL_SELF_HOSTED_MACOS == 'true'
+    uses: ./.github/workflows/build-release-macos.yml
+    with:
+      runner: codex-panel-release
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-  build-macos:
-    needs: try-macos-runner
+  macos-hosted:
+    needs: macos-physical
     if: >-
       !cancelled() && github.repository == 'shay-wong/codex-panel' &&
-      startsWith(github.ref, 'refs/tags/v') && endsWith(github.ref, '-fork') &&
-      !needs['try-macos-runner'].outputs.run_id
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'codex-panel-release' || github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
-      CODEX_PANEL_RELEASE_BUILD_NUMBER: "${{ inputs.release_build_number || github.run_number }}"
-      CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Verify release source
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Prepare version from tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test -n "$CODEX_PANEL_UPDATER_PUBLIC_KEY"
-          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/release-notes.md"
-      - name: Check release metadata and updater signatures
-        run: node --test test/prepare-fork-release.test.mjs test/release-metadata.test.mjs test/updater-signature.test.mjs
-      - uses: dtolnay/rust-toolchain@2eae45db285e407f22119950686d47e1101e071b # 1.88.0
-        id: rust
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Select the release Rust toolchain
-        env:
-          RELEASE_RUST_TOOLCHAIN: ${{ steps.rust.outputs.name }}
-        run: printf 'RUSTUP_TOOLCHAIN=%s\n' "$RELEASE_RUST_TOOLCHAIN" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          workspaces: |
-            src-tauri -> target
-            runtime -> target
-          shared-key: macos-universal
-          cache-bin: false
-          cache-on-failure: true
-      - run: npm run app:prepare -- --target universal-apple-darwin
-      - name: Build universal App without Apple credentials
-        run: >-
-          npm run tauri -- build --target universal-apple-darwin --bundles app
-          --no-sign --ci --config '{"bundle":{"createUpdaterArtifacts":false}}'
-      - name: Preserve unsigned App for packaging
-        run: |
-          mkdir -p "$RUNNER_TEMP/macos-build"
-          tar -czf "$RUNNER_TEMP/macos-build/unsigned-app.tar.gz" -C src-tauri/target/universal-apple-darwin/release/bundle/macos "Codex Panel.app"
-          cp "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/macos-build/release-notes.md"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: macos-build-${{ github.sha }}
-          path: ${{ runner.temp }}/macos-build
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: error
-
-  package-macos:
-    needs: build-macos
-    if: ${{ !cancelled() && needs['build-macos'].result == 'success' }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && 'codex-panel-release' || github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
-      CODEX_PANEL_UPDATER_PUBLIC_KEY: ${{ vars.CODEX_PANEL_UPDATER_PUBLIC_KEY }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 22
-      - name: Install updater signer
-        run: npm install --prefix "$RUNNER_TEMP/release-tools" --no-audit --no-fund --ignore-scripts --package-lock=false "@tauri-apps/cli@$(node -p 'require("./package.json").devDependencies["@tauri-apps/cli"]')"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: macos-build-${{ github.sha }}
-          path: ${{ runner.temp }}/macos-build
-      - name: Restore unsigned App and release notes
-        run: |
-          mkdir -p "$RUNNER_TEMP/dmg-content" "$RUNNER_TEMP/release-assets"
-          tar -xzf "$RUNNER_TEMP/macos-build/unsigned-app.tar.gz" -C "$RUNNER_TEMP/dmg-content"
-          cp "$RUNNER_TEMP/macos-build/release-notes.md" "$RUNNER_TEMP/release-assets/release-notes.md"
-      - name: Ad-hoc sign and verify App
-        run: |
-          APP="$RUNNER_TEMP/dmg-content/Codex Panel.app"
-          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
-          codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP/Contents/MacOS/$EXECUTABLE"
-          codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP"
-          node scripts/verify-packaged-taskctl.mjs "$APP"
-      - name: Package DMG and sign updater
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          test -n "$CODEX_PANEL_UPDATER_PUBLIC_KEY"
-          test -n "$TAURI_SIGNING_PRIVATE_KEY"
-          APP="$RUNNER_TEMP/dmg-content/Codex Panel.app"
-          RELEASE_DMG="Codex.Panel_${RELEASE_TAG#v}_universal.dmg"
-          RELEASE_ARCHIVE="Codex.Panel_${RELEASE_TAG#v}_universal.app.tar.gz"
-          ln -s /Applications "$RUNNER_TEMP/dmg-content/Applications"
-          hdiutil create -volname "Codex Panel" -srcfolder "$RUNNER_TEMP/dmg-content" -ov -format UDZO "$RUNNER_TEMP/release-assets/$RELEASE_DMG"
-          hdiutil verify "$RUNNER_TEMP/release-assets/$RELEASE_DMG"
-          node scripts/create-macos-updater.mjs "$APP" "$RUNNER_TEMP/release-assets" "$RELEASE_TAG" "$RUNNER_TEMP/release-tools/node_modules/.bin/tauri"
-          test -s "$RUNNER_TEMP/release-assets/$RELEASE_ARCHIVE"
-          test -s "$RUNNER_TEMP/release-assets/$RELEASE_ARCHIVE.sig"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: macos-release-${{ github.sha }}
-          path: ${{ runner.temp }}/release-assets
-          compression-level: 0
-          overwrite: true
-          if-no-files-found: error
+      needs['macos-physical'].outputs.artifact_id == ''
+    uses: ./.github/workflows/build-release-macos.yml
+    with:
+      runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   dispatch-macos-fallback:
-    needs: [try-macos-runner, build-macos, package-macos, build-windows]
+    needs: [macos-hosted, build-windows]
     # ARM 未获分配时上游作业会被取消，仍需查询 GitHub 的分配结果。
     if: >-
       always() && github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
-      github.run_attempt == '1' && !needs['try-macos-runner'].outputs.run_id && needs['package-macos'].result != 'success'
+      github.run_attempt == '1' && needs['macos-hosted'].result != 'skipped' &&
+      needs['macos-hosted'].outputs.artifact_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -249,10 +115,10 @@ jobs:
         run: bash scripts/retry-macos-release.sh dispatch "$GITHUB_RUN_ID"
 
   release:
-    needs: [try-macos-runner, package-macos, build-windows]
+    needs: [macos-physical, macos-hosted, build-windows]
     if: >-
       always() && !cancelled() && github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
-      (needs['try-macos-runner'].outputs.run_id || needs['package-macos'].result == 'success') &&
+      (needs['macos-physical'].outputs.artifact_id != '' || needs['macos-hosted'].outputs.artifact_id != '') &&
       needs['build-windows'].result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -282,8 +148,6 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-release-${{ github.sha }}
-          github-token: ${{ needs['try-macos-runner'].outputs.run_id && github.token || '' }}
-          run-id: ${{ needs['try-macos-runner'].outputs.run_id || github.run_id }}
           path: ${{ runner.temp }}/release-assets
       - name: Merge platform updates
         run: |
