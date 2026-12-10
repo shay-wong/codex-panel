@@ -48,7 +48,7 @@ async function chromeExecutable() {
   return null;
 }
 
-function fixtureHtml(origin, freeSidebar, railLayout) {
+function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
   const encodedSource = Buffer.from(source).toString("base64");
   return `<!doctype html>
 <html>
@@ -59,6 +59,7 @@ function fixtureHtml(origin, freeSidebar, railLayout) {
       #native-titlebar { position: absolute; top: 0; z-index: 30; height: 36px; }
       #native-titlebar button { height: 36px; }
       #workspace { position: relative; width: 1200px; height: 700px; }
+      [data-app-shell-workspace] { position: relative; width: 100%; height: 100%; }
       nav[data-app-navigation-rail] { position: absolute; width: 64px; }
       .sidebar-navigation { margin-left: 64px; }
       nav[data-app-navigation-rail] button::before { content: ""; opacity: 0; }
@@ -78,7 +79,11 @@ function fixtureHtml(origin, freeSidebar, railLayout) {
   </head>
   <body>
     <header id="native-titlebar" data-testid="app-shell-header-context-menu-surface"><button>Back</button></header>
+    ${nativeMainSurface ? `<div data-app-shell-active-page="false">
+      <main data-app-shell-main-surface="default"><div data-app-shell-main-pane>Background chat</div></main>
+    </div>` : ""}
     <div id="workspace" data-app-shell-workspace-row>
+    ${nativeMainSurface ? "<div data-app-shell-workspace>" : ""}
     <aside>
     ${railLayout ? `<nav data-app-navigation-rail>
       <button data-sidebar-destination="builtin:home" aria-current="page" data-selected><svg viewBox="0 0 20 20"><path d="M2 2h16v16H2Z"/></svg><span class="sr-only">首页</span></button>
@@ -103,13 +108,13 @@ function fixtureHtml(origin, freeSidebar, railLayout) {
       </nav>
       </div>
     </aside>
-    <main>
+    <main${nativeMainSurface ? ' id="surface" data-app-shell-main-surface="default"' : ""}>
       <header>Codex header</header>
-      <div id="surface">
-        <div data-app-shell-main-content-layout>
-          <div id="conversation">Conversation</div>
-        </div>
-      </div>
+      ${nativeMainSurface ? `<div>
+        <div data-app-shell-main-pane><div id="conversation">Conversation</div></div>
+      </div>` : `<div id="surface">
+        <div data-app-shell-main-content-layout><div id="conversation">Conversation</div></div>
+      </div>`}
       <div data-browser-sidebar-webview>
         <webview
           data-browser-sidebar-conversation-id="conversation-1"
@@ -117,6 +122,7 @@ function fixtureHtml(origin, freeSidebar, railLayout) {
         ></webview>
       </div>
     </main>
+    ${nativeMainSurface ? "</div>" : ""}
     </div>
     <output id="result"></output>
     <script>
@@ -339,7 +345,13 @@ function fixtureHtml(origin, freeSidebar, railLayout) {
 </html>`;
 }
 
-for (const [layout, freeSidebar, railLayout] of [["Rail", false, true], ["Plugins", false, false], ["Free", true, false]]) {
+for (const [layout, freeSidebar, railLayout, nativeMainSurface] of [
+  ["Rail", false, true],
+  ["Plugins", false, false],
+  ["Free", true, false],
+  ["Current Rail", false, true, true],
+  ["Current Classic", false, false, true],
+]) {
 test(`Panel loads from ${layout} sidebar, fills workspace and verifies frame boundaries`, async (t) => {
   const chrome = await chromeExecutable();
   if (!chrome) {
@@ -379,7 +391,7 @@ test(`Panel loads from ${layout} sidebar, fills workspace and verifies frame bou
     }
     const origin = `http://127.0.0.1:${server.address().port}`;
     response.setHeader("content-type", "text/html; charset=utf-8");
-    response.end(fixtureHtml(origin, freeSidebar, railLayout));
+    response.end(fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => {

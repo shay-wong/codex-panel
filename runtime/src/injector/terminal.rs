@@ -685,23 +685,37 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
     if !ast.is_function(open_function) || !ast.is_function(ast.value(available)) {
         return Err(failure("Native terminal session action is unavailable"));
     }
+    let controller_namespace = ast.child(controller, "object").unwrap();
     let calls = calls(ast, ast.root);
     let open_call = unique(
         calls
             .iter()
             .copied()
             .filter(|call| {
-                ast.array(*call, "arguments").len() == 3
-                    && argument(ast, *call, 2).is_some_and(|options| {
-                        !ast.all(options, |node| {
-                            ast.kind(node) == "Property"
-                                && ast.name(node).as_deref() == Some("onUndoClose")
-                        })
-                        .is_empty()
-                            && ast
-                                .property_value(options, "target")
-                                .is_some_and(|node| literal(ast, node, &json!("right")))
-                    })
+                let args = ast.array(*call, "arguments");
+                let [_, tab, options] = args.as_slice() else {
+                    return false;
+                };
+                match ast.property_value(*options, "target") {
+                    Some(target) => {
+                        literal(ast, target, &json!("right"))
+                            && !ast
+                                .all(*options, |node| {
+                                    ast.kind(node) == "Property"
+                                        && ast.name(node).as_deref() == Some("onUndoClose")
+                                })
+                                .is_empty()
+                    }
+                    None => {
+                        ast.same_binding(ast.unwrap(*tab), *tab_type)
+                            && has_property(ast, *options, &["onActivate", "onClose", "props"])
+                            && callee(ast, *call)
+                                .and_then(|callee| ast.child(callee, "object"))
+                                .is_some_and(|object| {
+                                    ast.same_binding(object, controller_namespace)
+                                })
+                    }
+                }
             })
             .collect(),
         "Native terminal tab creation is unavailable",
@@ -711,12 +725,9 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
         ast.child(open_call, "callee").unwrap(),
         format!("{RUNTIME}.controller.openTab"),
     ));
-    changes.push(replace(
-        ast,
-        ast.property_value(argument(ast, open_call, 2).unwrap(), "target")
-            .unwrap(),
-        format!("{RUNTIME}.panelId"),
-    ));
+    if let Some(target) = ast.property_value(argument(ast, open_call, 2).unwrap(), "target") {
+        changes.push(replace(ast, target, format!("{RUNTIME}.panelId")));
+    }
     let derived = need(
         exports.get("terminalRightPanelOpen$").copied(),
         "Native terminal visibility signal is unavailable",

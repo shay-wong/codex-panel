@@ -216,13 +216,22 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         };
         return Ok(Some(edits(source, changes)?));
     }
-    let menus = ast.all(ast.root, |node| {
-        ast.kind(node) == "ObjectPattern"
-            && ["scope", "target", "surface", "paneItems"]
-                .iter()
-                .all(|name| ast.property(node, name).is_some())
-            && function(&ast, node).is_some_and(|function| ast.boolean(function, "async"))
-    });
+    let menus = ast
+        .all(ast.root, |node| {
+            ast.kind(node) == "ObjectPattern"
+                && ["scope", "target", "surface", "paneItems"]
+                    .iter()
+                    .all(|name| ast.property(node, name).is_some())
+        })
+        .into_iter()
+        .filter_map(|pattern| {
+            let owner = function(&ast, pattern)?;
+            if ast.boolean(owner, "async") {
+                return Some((pattern, None));
+            }
+            nested_menu_options(&ast, pattern, owner).map(|options| (pattern, Some(options)))
+        })
+        .collect::<Vec<_>>();
     let sidebars = ast.all(ast.root, |node| {
         ast.kind(node) == "ObjectPattern"
             && ["conversationId", "isActive", "dataAttributes"]
@@ -232,10 +241,16 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
     if menus.is_empty() && sidebars.is_empty() {
         return Ok(None);
     }
-    let menu = if menus.is_empty() {
-        None
-    } else {
-        Some(unique(menus, "Native thread menu is ambiguous")?)
+    let menu = match menus.as_slice() {
+        [] => None,
+        [candidate] => Some(*candidate),
+        _ => {
+            return Err(ApiError::new(
+                422,
+                "NATIVE_CONTRACT",
+                "Native thread menu is ambiguous",
+            ))
+        }
     };
     let bindings = native_bindings(context)?;
     let target = &bindings["navigateThread"];
@@ -254,7 +269,16 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         .map(|node| ast.start(node) + 1)
         .ok_or_else(|| error("factory body"))?;
     let mut changes=vec![Edit{start,end:start,text:format!("const panelThreadTabs=globalThis.__codexPanelRspackTabsV1__;panelThreadTabs.configure({bindings});panelThreadTabs.mark({});",json!(if menu.is_some(){"menu"}else{"sidebar"}))}];
-    if let Some(menu) = menu {
+    if let Some((_, Some(options))) = menu {
+        let options_text = ast.text(options);
+        changes.push(Edit {
+            start: ast.start(options),
+            end: ast.end(options),
+            text: format!(
+                "{options_text}.surface===\"sidebar\"?{{...{options_text},paneItems:[...await panelThreadTabs.menu({options_text}.scope,{options_text}.target,{options_text}.surface),...({options_text}.paneItems??[])]}}:{options_text}"
+            ),
+        });
+    } else if let Some((menu, None)) = menu {
         let owner = function(&ast, menu).ok_or_else(|| error("menu owner"))?;
         let panes = ast.property_value(menu, "paneItems").unwrap();
         let spread = unique(
@@ -299,6 +323,22 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         )?;
     }
     Ok(Some(edits(source, changes)?))
+}
+
+fn nested_menu_options(ast: &Ast, pattern: Id, helper: Id) -> Option<Id> {
+    let call = ast.parent(helper)?;
+    if ast.kind(call) != "CallExpression" || ast.unwrap(ast.child(call, "callee")?) != helper {
+        return None;
+    }
+    let input = ast.array(helper, "params").first().copied()?;
+    let destructured = ast.child(ast.parent(pattern)?, "init")?;
+    let owner = function(ast, call)?;
+    let parameter = ast.array(owner, "params").first().copied()?;
+    let options = ast.array(call, "arguments").first().copied()?;
+    (ast.boolean(owner, "async")
+        && ast.same_binding(destructured, input)
+        && ast.same_binding(options, parameter))
+    .then_some(options)
 }
 
 fn native_bindings(context: &Context) -> Result<Value, ApiError> {
@@ -348,6 +388,7 @@ fn native_bindings(context: &Context) -> Result<Value, ApiError> {
         .and_then(|node| open_ast.child(node, "object"))
         .unwrap();
     let mut layouts = Vec::new();
+    let mut string_mode_layouts = BTreeSet::new();
     for id in context.modules_containing("onEnterFullWidth") {
         let tree = context.ast(&id)?;
         for call in calls(&tree, tree.root) {
@@ -361,18 +402,39 @@ fn native_bindings(context: &Context) -> Result<Value, ApiError> {
                 continue;
             };
             let parameters = tree.array(function, "params");
-            if parameters.len() == 3
-                && literal(&tree, function, "chat")
-                && !tree
-                    .all(function, |node| {
-                        member(&tree, node, "mode")
-                            && tree
-                                .child(node, "object")
-                                .is_some_and(|object| tree.same_binding(object, parameters[2]))
+            if parameters.len() != 3 || !literal(&tree, function, "chat") {
+                continue;
+            }
+            let parameter = parameters[2];
+            let layout = reference(&id, function);
+            let string_mode = !tree
+                .all(function, |node| {
+                    if tree.kind(node) != "BinaryExpression"
+                        || tree.field(node, "operator") != "==="
+                    {
+                        return false;
+                    }
+                    let left = tree.child(node, "left").unwrap();
+                    let right = tree.child(node, "right").unwrap();
+                    [(left, right), (right, left)].iter().any(|(value, mode)| {
+                        tree.field(tree.unwrap(*value), "value") == "full"
+                            && tree.same_binding(*mode, parameter)
                     })
-                    .is_empty()
+                })
+                .is_empty();
+            if string_mode {
+                string_mode_layouts.insert(layout.clone());
+                layouts.push(layout);
+            } else if !tree
+                .all(function, |node| {
+                    member(&tree, node, "mode")
+                        && tree
+                            .child(node, "object")
+                            .is_some_and(|object| tree.same_binding(object, parameter))
+                })
+                .is_empty()
             {
-                layouts.push(reference(&id, function));
+                layouts.push(layout);
             }
         }
     }
@@ -635,7 +697,17 @@ fn native_bindings(context: &Context) -> Result<Value, ApiError> {
         }
     }
     let main = one(mains, "main conversation identity")?;
-    let layout_state = layout_state(context, &layout, &layout_calls)?;
+    let (layout_state_key, layout_state) = if string_mode_layouts.contains(&layout) {
+        (
+            "layoutMode",
+            string_layout_state(context, &layout, &layout_calls, root)?,
+        )
+    } else {
+        (
+            "layoutState",
+            layout_state(context, &layout, &layout_calls)?,
+        )
+    };
     let full_width = full_width(context, &layout, &layout_calls, root)?;
     let (request_focus, current_focus, subscription) = composer_focus(context)?;
     let navigate = navigation(context, "navigate")?;
@@ -646,8 +718,12 @@ fn native_bindings(context: &Context) -> Result<Value, ApiError> {
         "parseRoute":export(context,&reference(&route.value.module,route_ast.child(parsed_route,"callee").unwrap()))?,
         "threadScope":export(context,&reference(&route.value.module,route_ast.child(route.thread_scope,"callee").unwrap()))?,"threadId":thread_ref,
         "routeId":export(context,&route_id)?,"routeScope":export(context,&reference(&route.value.module,route_ast.child(route.value.node,"callee").unwrap()))?,"routeKey":export(context,&key)?,
-        "blockedScope":export(context,&blocked)?,"chatGptId":export(context,&reference(&route.value.module,chat_id))?,"layoutState":export(context,&layout_state)?,
+        "blockedScope":export(context,&blocked)?,"chatGptId":export(context,&reference(&route.value.module,chat_id))?,
         "focusComposer":export(context,&request_focus)?,"currentFocus":export(context,&current_focus)?,"subscribeFocus":export(context,&subscription)?,"navigate":export(context,&navigate)?,"navigateThread":export(context,&navigate_thread)?});
+    bindings[layout_state_key] = export(context, &layout_state)?;
+    if layout_state_key == "layoutMode" {
+        bindings["openSplit"] = export(context, &split_layout(context, &layout)?)?;
+    }
     if let Some(full) = full_width {
         bindings["fullWidth"] = export(context, &full)?;
     }
@@ -908,6 +984,102 @@ fn layout_state(
         }
     }
     one(states, "conversation layout state")
+}
+
+fn string_layout_state(
+    context: &Context,
+    layout: &Reference,
+    layout_calls: &[Id],
+    root: Id,
+) -> Result<Reference, ApiError> {
+    let ast = context.ast(&layout.module)?;
+    let writes = layout_calls
+        .iter()
+        .filter_map(|call| {
+            let callee = ast.unwrap(ast.child(*call, "callee")?);
+            let args = ast.array(*call, "arguments");
+            (member(&ast, callee, "set")
+                && ast
+                    .child(callee, "object")
+                    .is_some_and(|object| ast.same_binding(object, root))
+                && args.len() == 2
+                && ast.field(ast.unwrap(args[1]), "value") == "split")
+                .then(|| args[0])
+        })
+        .collect();
+    let setting = resolved(
+        context,
+        &layout.module,
+        unique(writes, "Native split layout setting changed")?,
+    )?;
+    let mut states = Vec::new();
+    for id in context.importers(&setting.module) {
+        let tree = context.ast(&id)?;
+        for function in tree.all(tree.root, |node| tree.is_function(node)) {
+            let reader = tree
+                .array(function, "params")
+                .iter()
+                .find_map(|node| tree.property_value(tree.unwrap(*node), "get"));
+            let Some(reader) = reader else {
+                continue;
+            };
+            if !["chat", "full", "split"]
+                .iter()
+                .all(|mode| literal(&tree, function, mode))
+            {
+                continue;
+            }
+            let Some(constructor) = tree
+                .parent(function)
+                .filter(|node| tree.kind(*node) == "CallExpression")
+            else {
+                continue;
+            };
+            let value = reference(&id, constructor);
+            if has_export(context, &value).is_none() {
+                continue;
+            }
+            for call in own_calls(&tree, function) {
+                let callee = tree.child(call, "callee").unwrap();
+                let args = tree.array(call, "arguments");
+                if args.len() == 1
+                    && tree.same_binding(tree.unwrap(callee), reader)
+                    && same(context, &reference(&id, args[0]), &setting)?
+                {
+                    states.push(value);
+                    break;
+                }
+            }
+        }
+    }
+    one(states, "conversation layout state")
+}
+
+fn split_layout(context: &Context, layout: &Reference) -> Result<Reference, ApiError> {
+    let ast = context.ast(&layout.module)?;
+    let mut actions = Vec::new();
+    for call in calls(&ast, ast.root) {
+        let args = ast.array(call, "arguments");
+        if args.len() != 3 || ast.field(ast.unwrap(args[2]), "value") != "split" {
+            continue;
+        }
+        let callee = ast.unwrap(ast.child(call, "callee").unwrap());
+        let Some(action) = function(&ast, call) else {
+            continue;
+        };
+        let params = ast.array(action, "params");
+        if params.len() == 2
+            && ast.same_binding(params[0], args[0])
+            && ast.same_binding(params[1], args[1])
+            && ast.value(callee) == layout.node
+        {
+            let action = reference(&layout.module, action);
+            if has_export(context, &action).is_some() {
+                actions.push(action);
+            }
+        }
+    }
+    one(actions, "right-side conversation layout")
 }
 
 fn full_width(

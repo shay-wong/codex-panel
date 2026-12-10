@@ -50,6 +50,10 @@ The **底部终端** (Bottom terminal) node shows its state in the adaptation gr
 
 ## Rspack-based Codex builds
 
+On macOS arm64, Panel restores the task panel, custom-provider send-limit switch, Dot entry, conversation menu, queued-message display, bottom terminal, and update checks for **Codex 26.1204.51411 (Build 36969)**. All 14 adapters prepared successfully from the 26,965 modules in a copy of that build's Webview archive.
+
+Panel 恢复了 macOS arm64 版 **Codex 26.1204.51411（Build 36969）** 的任务面板、自定义服务发送限制开关、Dot 入口、会话菜单、排队消息显示、底部终端和检查更新。该版本的 Webview 资源包副本包含 26,965 个模块，14 项适配均准备成功。
+
 Codex **26.1123.101703 / build 33106** on macOS arm64 uses the same split Webview layout. All 13 adapters prepare successfully from its 26,107 modules in an isolated archive copy. In isolated execution, the native speed settings and menu expose priority and ultrafast with the adapter enabled and native API-key permissions absent. The update-channel reader and status subscription have also been exercised in isolation.
 
 macOS arm64 版 Codex **26.1123.101703 / Build 33106** 沿用独立 Webview 资源包。隔离读取完整包的 26,107 个模块，13 项适配均准备成功。隔离复放还核对了原生速度选项、更新频道读取和状态订阅。

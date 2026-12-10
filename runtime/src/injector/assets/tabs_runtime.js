@@ -69,6 +69,14 @@ function createRspackThreadTabsRuntime() {
     native.focusComposer(found.view === 'chat' ? native.mainId(found.scope, target.conversationId) : native.localId(target.conversationId));
     emit();
   }
+  function layout(scope, view, split) {
+    if (native.layoutMode) {
+      if (split) native.openSplit(scope, view);
+      else native.layout(scope, view, 'full');
+    } else {
+      native.layout(scope, view, split ? { mode: 'split', contentSide: 'right' } : { mode: 'full' });
+    }
+  }
   async function open(root, target, split) {
     await prepare();
     let found = view(root, target);
@@ -81,7 +89,7 @@ function createRspackThreadTabsRuntime() {
       owners.set(found.view.tabId, found.scope);
     }
     if (found.view === 'chat') removeDuplicate(target);
-    native.layout(found.scope, found.view, split ? { mode: 'split', contentSide: 'right' } : { mode: 'full' });
+    layout(found.scope, found.view, split);
     await focus(root, target, found);
   }
   async function restore(root, target) {
@@ -98,7 +106,7 @@ function createRspackThreadTabsRuntime() {
       const current = view(root, target);
       if (current?.view === 'chat') {
         for (const [id, owner] of owners) if (owner.node === current.scope.node) close(owner, id);
-        native.layout(current.scope, 'chat', { mode: 'full' });
+        layout(current.scope, 'chat', false);
         await focus(root, target, current);
         return;
       }
@@ -145,7 +153,8 @@ function createRspackThreadTabsRuntime() {
       const found = view(root, target);
       if (!found) return [];
       const zh = document.documentElement.lang.startsWith('zh'), items = [];
-      const currentSplit = found.view && found.view !== 'chat' && found.scope.get(native.layoutState).mode === 'split'
+      const currentSplit = found.view && found.view !== 'chat'
+        && (native.layoutMode ? found.scope.get(native.layoutMode) : found.scope.get(native.layoutState).mode) === 'split'
         && !(native.fullWidth && found.scope.get(native.fullWidth))
         && found.scope.get(native.tabs.activeTab$)?.tabId === found.view.tabId;
       for (const split of [false, true]) {

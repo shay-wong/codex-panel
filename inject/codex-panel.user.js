@@ -684,16 +684,20 @@
     syncEntryState();
   }
 
+  const pageViewportSelector = 'main[data-app-shell-main-surface="default"], [data-app-shell-main-content-layout]';
+
   function findPageHost() {
     // 新版 Codex 保留多个隐藏工作区；面板打开后原内容被隐藏，继续复用已挂载的区域。
-    const viewport = Array.from(document.querySelectorAll("[data-app-shell-main-content-layout]"))
+    const viewport = Array.from(document.querySelectorAll(
+      `:is(${pageViewportSelector}):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *, [inert], [inert] *, [hidden], [hidden] *)`,
+    ))
       .find((candidate) => {
         const rect = candidate.getBoundingClientRect();
         return (rect.width > 0 && rect.height > 0)
           || (page?.isConnected && page.parentElement === candidate.parentElement);
       });
     if (!viewport) return null;
-    const direct = viewport.querySelector(".app-shell-main-content-frame");
+    const direct = viewport.querySelector("[data-app-shell-main-pane], .app-shell-main-content-frame");
     if (direct) return direct;
     const viewportRect = viewport.getBoundingClientRect();
     return Array.from(viewport.children).find((candidate) => {
@@ -705,10 +709,11 @@
 
   function findPageMount() {
     const frameHost = findPageHost();
-    const viewport = frameHost?.closest?.("[data-app-shell-main-content-layout]");
+    const viewport = frameHost?.closest?.(pageViewportSelector);
     const workspace = viewport?.closest("[data-app-shell-workspace-row]");
     const rail = workspace?.querySelector("nav[data-app-navigation-rail]");
-    const surface = rail ? workspace : viewport?.parentElement;
+    const main = viewport?.closest("main");
+    const surface = rail ? workspace : viewport === main ? main : viewport?.parentElement;
     if (!frameHost || !viewport || !surface || (!rail && !surface.closest("main"))) return null;
     return { frameHost, surface, rail };
   }

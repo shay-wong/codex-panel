@@ -248,7 +248,7 @@ test("entry clones the native Explore rail button and the page covers the comple
 
   assert.match(source, /const button = reference\.cloneNode\(true\)/);
   assert.match(source, /reference\.before\(entry\)/);
-  assert.match(source, /viewport\.querySelector\("\.app-shell-main-content-frame"\)/);
+  assert.match(source, /viewport\.querySelector\("\[data-app-shell-main-pane\], \.app-shell-main-content-frame"\)/);
   assert.match(source, /const workspace = viewport\?\.closest\("\[data-app-shell-workspace-row\]"\)/);
   assert.match(source, /surface\.appendChild\(page\)/);
   assert.match(source, /#\$\{PAGE_ID\} \{[\s\S]*?top: var\(--app-shell-titlebar-height, 0px\);/);
@@ -1975,7 +1975,7 @@ test("Panel participates in the native memory router and restores its original m
 
 test("conversation content frames can host Panel when they include the native header", () => {
   const findPageHostSource = source.slice(
-    source.indexOf("function findPageHost"),
+    source.indexOf("const pageViewportSelector"),
     source.indexOf("function findPageMount"),
   );
   const conversationFrame = {
@@ -1998,7 +1998,7 @@ test("conversation content frames can host Panel when they include the native he
       return null;
     },
   };
-  const findPageHost = vm.runInNewContext(`(${findPageHostSource})`, { document, page: null });
+  const findPageHost = vm.runInNewContext(`(() => { ${findPageHostSource} return findPageHost; })()`, { document, page: null });
 
   assert.equal(findPageHost().kind, "conversation-frame");
 });

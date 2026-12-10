@@ -24,8 +24,9 @@ async function readNativeUpdateValue(kind, binding) {
     for(let fiber=anchor[key];fiber;fiber=fiber.return) {
       const chain=fiber.memoizedProps?.value;
       const node=chain instanceof Map?chain.get(value.scope.id):null;
-      if(node?.token!==value.scope||!node.store?.get)continue;
-      const state=node.store.get(value.resolve(node,chain));
+      if(node?.token!==value.scope)continue;
+      const signal=value.resolve(node,chain);
+      const state=node.store?.get?node.store.get(signal):signal.get();
       if(!state||state.isLoading)return {nativeUpdateChannelPending:true};
       if(typeof state.enabled!=="boolean")throw Error("无法识别当前 Codex 更新频道");
       return {beta:state.enabled};

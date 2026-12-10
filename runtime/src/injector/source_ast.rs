@@ -891,7 +891,7 @@ pub fn queue_rail(source: &str) -> Result<Option<String>, ApiError> {
         return Ok(None);
     };
     let component = ast.value(list);
-    let items = ast.all(component, |id| {
+    let jsx = ast.all(component, |id| {
         if ast.kind(id) != "CallExpression" {
             return false;
         }
@@ -899,13 +899,23 @@ pub fn queue_rail(source: &str) -> Result<Option<String>, ApiError> {
             return false;
         };
         let args = ast.array(id, "arguments");
-        ast.name(ast.unwrap(callee)).as_deref() == Some("jsx")
-            && args.len() > 1
-            && ast.name(ast.unwrap(args[0])).as_deref() == Some("Item")
-            && ast.property_value(args[1], "initial").is_some()
+        ast.name(ast.unwrap(callee)).as_deref() == Some("jsx") && args.len() > 1
     });
-    let item = unique(items, "Native queued-message rail is unsupported")?;
-    let props = ast.array(item, "arguments")[1];
+    let mut items = Vec::new();
+    for call in jsx {
+        let args = ast.array(call, "arguments");
+        let props = args[1];
+        let direct_item = ast.name(ast.unwrap(args[0])).as_deref() == Some("Item")
+            && ast.property_value(props, "initial").is_some();
+        // New hosts render the rail item through a wrapper that forwards the remaining props.
+        let wrapped_item = ["variant", "header", "children"]
+            .iter()
+            .all(|name| ast.property_value(props, name).is_some());
+        if direct_item || wrapped_item {
+            items.push(props);
+        }
+    }
+    let props = unique(items, "Native queued-message rail is unsupported")?;
     Ok(Some(edits(
         source,
         vec![Edit {

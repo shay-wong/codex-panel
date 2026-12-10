@@ -779,9 +779,22 @@ pub fn quota(source: &str, module: &str, context: &Context) -> Result<Option<Str
         .map(|node| ast.value(node))
         .ok_or_else(|| failure("Native host quota reader is unsupported"))?;
     let host_args = ast.array(host_read, "arguments");
-    if !call(&ast, host_read) || host_args.len() != 2 {
+    if !call(&ast, host_read) {
         return Err(failure("Native host quota reader is unsupported"));
     }
+    let (thread, selector) = match host_args.as_slice() {
+        [_, thread] => (*thread, None),
+        [input] if call(&ast, *input) => {
+            let input = ast.unwrap(*input);
+            let args = ast.array(input, "arguments");
+            let [_, thread] = args.as_slice() else {
+                return Err(failure("Native host quota reader is unsupported"));
+            };
+            let selector = ast.child(input, "callee").unwrap();
+            (*thread, Some(ast.text(ast.unwrap(selector))))
+        }
+        _ => return Err(failure("Native host quota reader is unsupported")),
+    };
     let hook = ast
         .child(host_read, "callee")
         .map(|node| ast.text(ast.unwrap(node)))
@@ -794,7 +807,21 @@ pub fn quota(source: &str, module: &str, context: &Context) -> Result<Option<Str
         )
     });
     let runtime = "globalThis.__codexPanelProviderQuotaV1__";
-    let read=format!("const panelQuotaEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelQuotaTarget=(0,{hook})({},{});const panelQuotaThreadProvider=(0,{hook})({},{});const panelQuotaConfig=(0,{hook})({},panelQuotaTarget);const panelQuotaProvider=panelQuotaThreadProvider??panelQuotaConfig.data?.model_provider;const panelCustomQuota=panelQuotaEnabled&&{}===\"local\"&&typeof panelQuotaProvider===\"string\"&&panelQuotaProvider!==\"\"&&panelQuotaProvider!==\"openai\";",react(&ast,*function)?,atoms[0],ast.text(host_args[1]),atoms[2],ast.text(host_args[1]),atoms[1],ast.text(host));
+    let read_atom = |atom: &str, key: &str| match selector {
+        Some(selector) => format!("(0,{hook})((0,{selector})({atom},{key}))"),
+        None => format!("(0,{hook})({atom},{key})"),
+    };
+    let read = format!(
+        "const panelQuotaEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);\
+         const panelQuotaTarget={};const panelQuotaThreadProvider={};const panelQuotaConfig={};\
+         const panelQuotaProvider=panelQuotaThreadProvider??panelQuotaConfig.data?.model_provider;\
+         const panelCustomQuota=panelQuotaEnabled&&{}===\"local\"&&typeof panelQuotaProvider===\"string\"&&panelQuotaProvider!==\"\"&&panelQuotaProvider!==\"openai\";",
+        react(&ast, *function)?,
+        read_atom(&atoms[0], ast.text(thread)),
+        read_atom(&atoms[2], ast.text(thread)),
+        read_atom(&atoms[1], "panelQuotaTarget"),
+        ast.text(host)
+    );
     let start = body_start(&ast, ast.root)?;
     let params = ast.array(ast.root, "params");
     if params.len() < 3 {
@@ -809,7 +836,13 @@ pub fn quota(source: &str, module: &str, context: &Context) -> Result<Option<Str
         after_declaration(&ast, host_declaration, read)?,
     ];
     if !signals.is_empty() {
-        let node = signals[0];
+        let mut node = signals[0];
+        if selector.is_some() {
+            node = ast
+                .parent(node)
+                .filter(|parent| call(&ast, *parent) && ast.array(*parent, "arguments") == [node])
+                .ok_or_else(|| failure("Native composer quota gate is unsupported"))?;
+        }
         changes.push(Edit {
             start: ast.start(node),
             end: ast.end(node),
@@ -964,11 +997,27 @@ pub fn dot(source: &str, module: &str, context: &Context) -> Result<Option<Strin
         if !call_node(&resolved.ast, returned) {
             continue;
         }
-        let args = resolved.ast.array(returned, "arguments");
-        if !args
+        let signal_ast = &resolved.ast;
+        let args = signal_ast.array(returned, "arguments");
+        let tagged_signal = args
             .first()
-            .is_some_and(|node| resolved.ast.field(resolved.ast.unwrap(*node), "value") == "signal")
-        {
+            .is_some_and(|node| signal_ast.field(signal_ast.unwrap(*node), "value") == "signal");
+        let scoped_signal = signal_ast
+            .array(function, "params")
+            .get(2)
+            .is_some_and(|options| {
+                ["onMount", "getServerSnapshot"].iter().all(|name| {
+                    !signal_ast
+                        .all(function, |node| {
+                            signal_ast.name(node).as_deref() == Some(*name)
+                                && signal_ast
+                                    .child(node, "object")
+                                    .is_some_and(|object| signal_ast.same_binding(object, *options))
+                        })
+                        .is_empty()
+                })
+            });
+        if !tagged_signal && !scoped_signal {
             continue;
         }
         let identity = context.export_of(&resolved.module, function)?;
