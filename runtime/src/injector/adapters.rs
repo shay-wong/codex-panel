@@ -834,7 +834,9 @@ fn candidate(feature: &str, source: &str) -> bool {
         ]
         .iter()
         .any(|term| source.contains(term)),
-        "settingsPresentation" => source.contains("3561799561"),
+        "settingsPresentation" => {
+            source.contains("3561799561") || super::features::sidebar_layout_candidate(source)
+        }
         "forceReloadSkills" => source.contains("providePlanCommand"),
         "recommendedModelTiers" => super::recommendations::candidate(source),
         "terminal" => [
@@ -863,7 +865,10 @@ fn transform(
         "pets" => super::pets::rewrite(source, module, context),
         "projectlessChat" => source_ast::projectless_chat(source),
         "repositoryBranchPrefix" => super::repository::rewrite(source, module, context),
-        "settingsPresentation" => source_ast::settings_presentation(source),
+        "settingsPresentation" => match source_ast::settings_presentation(source)? {
+            Some(settings) => Ok(Some(settings)),
+            None => super::features::sidebar_layout(source, module, context),
+        },
         "forceReloadSkills" => super::features::force_reload_skills(source, module, context),
         "recommendedModelTiers" => super::recommendations::rewrite(source, module, context),
         "terminal" => super::terminal::rewrite(source, module, context),
@@ -1130,8 +1135,9 @@ pub fn browser_source(
     builtin: &Value,
 ) -> String {
     let mut source = format!(
-        "((patches)=>{{if(window!==window.top)return;const createState={};",
-        include_str!("assets/preference_runtime.js")
+        "((patches)=>{{if(window!==window.top)return;const createState={};const createLayoutPreference={};",
+        include_str!("assets/preference_runtime.js"),
+        include_str!("assets/settings_runtime.js")
     );
     source.push_str(&format!(
         "globalThis.__codexPanelNativeAdaptersRevision__={};",
@@ -1153,17 +1159,13 @@ pub fn browser_source(
         "({})(globalThis.__codexPanelProviderUltrafastV1__);",
         include_str!("assets/ultrafast_runtime.js")
     ));
+    let settings = preferences["nativeSettingsMode"].as_str().unwrap_or("system");
+    let sidebar = preferences["nativeSidebarLayout"].as_str().unwrap_or("system");
     source.push_str(&format!(
-        "(globalThis.__codexPanelSettingsPresentationV1__??=({})({})).setMode({});",
-        include_str!("assets/settings_runtime.js"),
-        preferences
-            .get("nativeSettingsMode")
-            .cloned()
-            .unwrap_or(json!("system")),
-        preferences
-            .get("nativeSettingsMode")
-            .cloned()
-            .unwrap_or(json!("system"))
+        "(globalThis.__codexPanelSettingsPresentationV1__??=createLayoutPreference({settings})).setMode({settings});\
+         (globalThis.__codexPanelSidebarLayoutV1__??=createLayoutPreference({sidebar},[\"legacy\",\"rail\"])).setMode({sidebar});",
+        settings = json!(settings),
+        sidebar = json!(sidebar)
     ));
     if plan["prepared"]["pets"] == true {
         source.push_str(&format!("const pets=globalThis.__codexPanelPetAnimations__??=({})([],{});pets.setSoundEnabled({});pets.setPacks({});",include_str!("assets/pet_runtime.js"),builtin,preferences["petSounds"]!=false,pet_packs));

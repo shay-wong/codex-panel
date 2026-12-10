@@ -39,8 +39,9 @@ export type LauncherSnapshot = {
   appPath: string | null;
 };
 export type NativeSettingsMode = "system" | "dialog" | "page";
+export type NativeSidebarLayout = "system" | "legacy" | "rail";
 export type TerminalLayout = "system" | "bottom" | "right";
-export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; terminalLayout: TerminalLayout };
+export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; nativeSidebarLayout: NativeSidebarLayout; terminalLayout: TerminalLayout };
 export type LauncherState = {
   snapshot: LauncherSnapshot;
   preferences: LauncherPreferences;
@@ -313,6 +314,16 @@ export function App() {
     finally { setSavingPreference(false); }
   }
 
+  async function saveNativeSidebarLayout(layout: NativeSidebarLayout) {
+    setError("");
+    setSavingPreference(true);
+    try {
+      const next = await window.__TAURI__.core.invoke<LauncherPreferences>("set_native_sidebar_layout", { layout });
+      setState(current => current && ({ ...current, preferences: next }));
+    } catch (cause) { setError(String(cause)); }
+    finally { setSavingPreference(false); }
+  }
+
   async function saveTerminalLayout(layout: TerminalLayout) {
     setError("");
     setSavingPreference(true);
@@ -572,6 +583,18 @@ export function App() {
                       <Select.Root value={preferences?.nativeSettingsMode ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveNativeSettingsMode(value as NativeSettingsMode)}>
                         <Select.Trigger id="nativeSettingsMode" aria-label="Codex 设置界面" aria-describedby="nativeSettingsModeDetail" />
                         <Select.Content><Select.Item value="system">跟随 Codex</Select.Item><Select.Item value="dialog">弹窗</Select.Item><Select.Item value="page">整页</Select.Item></Select.Content>
+                      </Select.Root>
+                    </Flex>
+                    <Separator size="4" />
+                    <Flex className="preference-row" align="center" justify="between" gap="4">
+                      <Box><Text as="div" size="2" weight="medium">侧边栏布局</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSidebarLayoutDetail">选择 Codex 主窗口的侧边栏布局。</Text></Box>
+                      <Select.Root value={preferences?.nativeSidebarLayout ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveNativeSidebarLayout(value as NativeSidebarLayout)}>
+                        <Select.Trigger id="nativeSidebarLayout" aria-label="侧边栏布局" aria-describedby="nativeSidebarLayoutDetail" />
+                        <Select.Content>
+                          <Select.Item value="system">跟随 Codex</Select.Item>
+                          <Select.Item value="legacy">经典侧边栏</Select.Item>
+                          <Select.Item value="rail">图标栏与侧边栏</Select.Item>
+                        </Select.Content>
                       </Select.Root>
                     </Flex>
                     <Separator size="4" />

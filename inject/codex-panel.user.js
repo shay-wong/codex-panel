@@ -2753,6 +2753,7 @@
       window.__codexPanelProjectlessChatV1__?.setEnabled(message.defaultProjectlessChat === true);
       window.__codexPanelForceReloadSkillsV1__?.setEnabled(message.showForceReloadSkills === true);
       window.__codexPanelSettingsPresentationV1__?.setMode(message.nativeSettingsMode);
+      window.__codexPanelSidebarLayoutV1__?.setMode(message.nativeSidebarLayout);
       window.__codexPanelBottomTerminalV1__?.setLayout(message.terminalLayout);
       syncUsageBannerVisibility();
       window[HOST_STARTUP_TOKEN_NAME] = message.startupToken ?? null;

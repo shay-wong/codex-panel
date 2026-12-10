@@ -213,7 +213,7 @@ pub async fn post_heartbeat(
         "customProviderQuotaFix":preferences["customProviderQuotaFix"]==true,"customProviderUltrafast":preferences["customProviderUltrafast"]==true,
         "showCustomProviderDot":preferences["showCustomProviderDot"]==true,"defaultProjectlessChat":preferences["defaultProjectlessChat"]==true,
         "showForceReloadSkills":preferences["showForceReloadSkills"]==true,
-        "nativeSettingsMode":"system","terminalLayout":"bottom"});
+        "nativeSettingsMode":"system","nativeSidebarLayout":"system","terminalLayout":"bottom"});
     if matches!(
         preferences["nativeSettingsMode"].as_str(),
         Some("dialog" | "page")
@@ -222,6 +222,9 @@ pub async fn post_heartbeat(
     }
     if matches!(preferences["terminalLayout"].as_str(), Some("system" | "bottom" | "right")) {
         message["terminalLayout"] = preferences["terminalLayout"].clone();
+    }
+    if matches!(preferences["nativeSidebarLayout"].as_str(), Some("legacy" | "rail")) {
+        message["nativeSidebarLayout"] = preferences["nativeSidebarLayout"].clone();
     }
     cdp.evaluate(
         &format!("window.postMessage({message},window.location.origin); {}?.revision", dream_skin::STATE),

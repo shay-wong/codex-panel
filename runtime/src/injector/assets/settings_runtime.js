@@ -1,5 +1,5 @@
-function createSettingsPresentationRuntime(initialMode = 'system') {
-  const normalize = value => value === 'dialog' || value === 'page' ? value : 'system';
+function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog', 'page']) {
+  const normalize = value => modes.includes(value) ? value : 'system';
   let mode = normalize(initialMode);
   const listeners = new Set();
   return {

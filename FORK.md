@@ -1,5 +1,7 @@
 # Fork 维护说明
 
+Codex 侧边栏布局（长期保留）。Launcher 在「偏好设置 → 常用」保存 `nativeSidebarLayout`，默认跟随 Codex，也可切换到经典侧边栏或图标栏与侧边栏。入口为 `launcher/src/App.tsx` 与 `src-tauri/src/main.rs`。连接心跳经 `runtime/src/injector/bridge.rs` 将偏好交给原生布局适配。Build 36969 的图标栏选择器和外壳共用同一个布局信号，宿主负责访问条件、上下文侧栏以及活动和 Dot 的位置。实包模块复放对照了原生布局在三种选择下的行为。合并时保留原生布局分支与实时生效，待上游提供等价偏好后可移除。可用 `git log -S'nativeSidebarLayout' -- launcher/src/App.tsx` 定位。[用户说明](docs/fork-capabilities.md#native-sidebar-layout) · [更新日志](CHANGELOG.md#未发布)
+
 Codex 26.1204.51411（macOS arm64，Build 36969）宿主适配（等待上游吸收）。注入脚本从当前活动页寻找新版原生主内容区域。任务面板在图标栏模式下挂到工作区，在经典模式下挂到主内容区。隔离 Chromium 测试覆盖两种布局的入口点击、面板加载和原生导航恢复。发送限制适配通过新版带键的信号读取额度和 Provider。Dot 偏好订阅接入原生作用域信号。会话菜单为新版组装函数传入 Panel 菜单项，打开会话时调用原生布局接口。排队消息标记随新版包装组件传递到原生队列。终端改用所选布局的控制器创建原生终端标签。检查更新从原生作用域信号读取当前频道。实包副本读取了 26,965 个模块并完成全部 14 项适配。合并时按实际原生调用核对上述路径。[源码适配](runtime/src/injector) · [用户说明](docs/fork-capabilities.md#rspack-based-codex-builds) · [更新日志](CHANGELOG.md#未发布)
 
 macOS 启动器设置保存（2026-12-03，等待上游吸收）：Tauri 调用改用原生 `postMessage` 通道，避开自定义协议请求未完成时一直等待的路径；保留原鉴权、成功与失败回调、载荷序列化及 Channel 协议，不超时重发写入。会话用量弹窗保存期间允许关闭，关闭不取消或重复提交写入。代码为 `src-tauri/src/macos_ipc.js`、`src-tauri/src/main.rs` 和 `launcher/src/App.tsx`；针对性验证为 `test/launcher-macos-ipc.test.mjs` 与 `launcher/src/App.spec.tsx`，覆盖偏好消息、二进制与 Channel 载荷及保存未完成时关闭窗口；独立数据目录、独立 Bundle ID 且禁网的原生窗口已验证位置双向切换、保存后控件可操作、关闭并重开弹窗及偏好文件回读。用户入口同步中英文 README 与 `docs/fork-capabilities.md#native-composer-usage`，发布说明见中文 `CHANGELOG.md`。来源可用 `git log -S'macos_ipc.js' -- src-tauri/src/main.rs` 定位；合并时保留消息协议与单次写入语义，上游提供等价传输修复后移除对应差异。

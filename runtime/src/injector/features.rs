@@ -472,6 +472,155 @@ fn dependencies(ast: &Ast, roots: Vec<Id>) -> HashSet<Id> {
     visited
 }
 
+const SIDEBAR_LAYOUT_GATE: &str = "3085093835";
+
+pub fn sidebar_layout_candidate(source: &str) -> bool {
+    source.contains(SIDEBAR_LAYOUT_GATE)
+        && (source.contains("rail-with-contextual-sidebar")
+            || source.contains("sidebar_monothread") && source.contains("unsupported-auth"))
+}
+
+pub fn sidebar_layout(
+    source: &str,
+    module: &str,
+    context: &Context,
+) -> Result<Option<String>, ApiError> {
+    if !sidebar_layout_candidate(source) || source.contains("panelSidebarLayoutEnabled") {
+        return Ok(None);
+    }
+    let ast = context.ast(module)?;
+    let native_read = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "CallExpression"
+                && ast
+                    .array(node, "arguments")
+                    .get(1)
+                    .is_some_and(|arg| ast.field(*arg, "value") == SIDEBAR_LAYOUT_GATE)
+        }),
+        "Native sidebar layout rollout reader is unavailable",
+    )?;
+    if source.contains("rail-with-contextual-sidebar") {
+        return sidebar_layout_selector(&ast, module, context, native_read);
+    }
+    sidebar_layout_gate(&ast, native_read)
+}
+
+fn sidebar_layout_selector(
+    ast: &Ast,
+    module: &str,
+    context: &Context,
+    native_read: Id,
+) -> Result<Option<String>, ApiError> {
+    let gate = function(ast, native_read)
+        .and_then(|callback| ast.parent(callback))
+        .and_then(|family| declaration(ast, family))
+        .and_then(|binding| ast.child(binding, "id"))
+        .ok_or_else(|| failure("Native sidebar layout gate is unavailable"))?;
+    let condition = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "IfStatement"
+                && ast.child(node, "consequent").is_some_and(|statement| {
+                    ast.kind(statement) == "ReturnStatement"
+                        && ast
+                            .child(statement, "argument")
+                            .is_some_and(|value| ast.field(value, "value") == "legacy")
+                })
+                && ast
+                    .child(node, "test")
+                    .is_some_and(|test| !ast.all(test, |id| ast.same_binding(id, gate)).is_empty())
+        }),
+        "Native sidebar layout selector is unavailable",
+    )?;
+    let selector = function(ast, condition).unwrap();
+    let reader = ast.array(selector, "params")[1];
+    let capability_read = unique(
+        ast.all(selector, |node| {
+            ast.kind(node) == "CallExpression"
+                && ast.start(node) < ast.start(condition)
+                && ast
+                    .child(node, "callee")
+                    .is_some_and(|callee| ast.same_binding(callee, reader))
+                && matches!(ast.array(node, "arguments").as_slice(), [arg]
+                    if ast.kind(*arg) == "MemberExpression")
+        }),
+        "Native sidebar layout capability is unavailable",
+    )?;
+    let capability = ast.array(capability_read, "arguments")[0];
+    let dependency = context.resolve(module, capability)?;
+    if dependency.module == module || !sidebar_layout_candidate(&dependency.ast.source) {
+        return Err(failure("Native sidebar layout capability is unavailable"));
+    }
+    let namespace = ast.child(capability, "object").unwrap();
+    let reader = ast.child(native_read, "callee").unwrap();
+    Ok(Some(edits(
+        &ast.source,
+        vec![Edit {
+            start: ast.start(native_read),
+            end: ast.end(native_read),
+            text: format!(
+                "{}({}.panelSidebarLayoutEnabled$)",
+                ast.text(reader),
+                ast.text(namespace)
+            ),
+        }],
+    )?))
+}
+
+fn sidebar_layout_gate(ast: &Ast, native_read: Id) -> Result<Option<String>, ApiError> {
+    let callback = function(ast, native_read)
+        .ok_or_else(|| failure("Native sidebar layout capability reader is unavailable"))?;
+    let family = ast
+        .parent(callback)
+        .filter(|node| ast.kind(*node) == "CallExpression")
+        .ok_or_else(|| failure("Native sidebar layout capability signal is unavailable"))?;
+    let binding = declaration(ast, family)
+        .ok_or_else(|| failure("Native sidebar layout capability declaration is unavailable"))?;
+    let declaration_start = ast.start(ast.parent(binding).unwrap());
+    let scope = ast.array(family, "arguments")[0];
+    let constructor = ast.child(family, "callee").unwrap();
+    let namespace = ast
+        .child(ast.unwrap(constructor), "object")
+        .ok_or_else(|| failure("Native sidebar layout signal namespace is unavailable"))?;
+    let export_params = ast.array(ast.root, "params");
+    let [_, exports, require] = export_params.as_slice() else {
+        return Err(failure("Native sidebar layout factory is unavailable"));
+    };
+    let reader = ast.text(ast.child(native_read, "callee").unwrap());
+    let runtime = "globalThis.__codexPanelSidebarLayoutV1__";
+    // 布局及访问信号共用同一个偏好，继续由宿主判断访问权限和页面布局。
+    let preference = format!(
+        "const panelSidebarLayoutPreference=(0,{}.vP)({},{runtime}.getSnapshot,{{\
+         getServerSnapshot:()=>\"system\",onMount(set){{set({runtime}.getSnapshot());\
+         return {runtime}.subscribe(()=>set({runtime}.getSnapshot()));}}}});\
+         const panelSidebarLayoutEnabled=({})({},({{get:{reader}}})=>{{\
+         const layout={reader}(panelSidebarLayoutPreference);\
+         return layout===\"system\"?{}:layout===\"rail\";}});\
+         {}.d({},{{}},{{panelSidebarLayoutEnabled$:panelSidebarLayoutEnabled}});",
+        ast.text(namespace),
+        ast.text(scope),
+        ast.text(constructor),
+        ast.text(scope),
+        ast.text(native_read),
+        ast.text(*require),
+        ast.text(*exports),
+    );
+    Ok(Some(edits(
+        &ast.source,
+        vec![
+            Edit {
+                start: declaration_start,
+                end: declaration_start,
+                text: preference,
+            },
+            Edit {
+                start: ast.start(native_read),
+                end: ast.end(native_read),
+                text: format!("{reader}(panelSidebarLayoutEnabled)"),
+            },
+        ],
+    )?))
+}
+
 pub fn force_reload_skills(
     source: &str,
     module: &str,

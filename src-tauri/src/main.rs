@@ -267,6 +267,15 @@ enum NativeSettingsMode {
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum NativeSidebarLayout {
+    #[default]
+    System,
+    Legacy,
+    Rail,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 enum TerminalLayout {
     System,
     #[default]
@@ -334,6 +343,8 @@ struct LauncherPreferences {
     #[serde(default)]
     native_settings_mode: NativeSettingsMode,
     #[serde(default)]
+    native_sidebar_layout: NativeSidebarLayout,
+    #[serde(default)]
     terminal_layout: TerminalLayout,
     #[serde(default)]
     window_size: Option<LauncherWindowSize>,
@@ -376,6 +387,7 @@ impl Default for LauncherPreferences {
             default_projectless_chat: false,
             show_force_reload_skills: false,
             native_settings_mode: NativeSettingsMode::System,
+            native_sidebar_layout: NativeSidebarLayout::System,
             terminal_layout: TerminalLayout::Bottom,
             pet_sounds: true,
             window_size: None,
@@ -3791,6 +3803,14 @@ fn set_native_settings_mode(
 }
 
 #[tauri::command]
+fn set_native_sidebar_layout(
+    state: State<'_, Arc<LauncherState>>,
+    layout: NativeSidebarLayout,
+) -> Result<LauncherPreferences, String> {
+    update_preferences(&state, |preferences| preferences.native_sidebar_layout = layout)
+}
+
+#[tauri::command]
 fn set_terminal_layout(
     state: State<'_, Arc<LauncherState>>,
     layout: TerminalLayout,
@@ -4358,6 +4378,7 @@ fn main() {
             set_usage_animation_speeds,
             set_usage_animation_mode,
             set_native_settings_mode,
+            set_native_sidebar_layout,
             set_terminal_layout,
             set_autostart,
             check_for_updates,

@@ -30,6 +30,12 @@ The native settings menu and Electron navigation entry use the same presentation
 
 The feature has its own adaptation cache. Its first preparation reuses other successfully cached modules, and the adaptation graph includes a **设置界面** (Settings presentation) node. Source matching and the native provider/menu path were checked in isolation against **Codex 26.1117.41037 / build 29803**; installed-App behavior remains a separate verification step.
 
+## Native sidebar layout
+
+Open **Preferences → General → 侧边栏布局** (Sidebar layout). **跟随 Codex** (Follow Codex) is the default. **经典侧边栏** (Classic sidebar) uses the native sidebar without the separate navigation rail. **图标栏与侧边栏** (Navigation rail and sidebar) uses Codex's native rail layout. Codex decides which pages show a contextual sidebar and where Activity and Dot appear. Panel saves the preference locally and applies it to the connected window once the adapter is loaded. Subsequent switches need no Codex restart. The native layout paths were checked against macOS arm64 Codex 26.1204.51411 (Build 36969).
+
+打开 **偏好设置 → 常用 → 侧边栏布局**。默认选择 **跟随 Codex**。**经典侧边栏** 使用不带独立图标栏的原生布局。**图标栏与侧边栏** 使用 Codex 的原生图标栏布局。是否显示配套侧边栏，以及「活动」和 Dot 的位置，都由 Codex 决定。Panel 在本机保存设置，适配加载后可在已连接的窗口即时切换。已核对 macOS arm64 版 Codex 26.1204.51411（Build 36969）的原生布局路径。
+
 ## App and CLI shared sessions
 
 The macOS and Windows launcher offers **Preferences → Models & advanced → App 与 CLI 共享会话**, off by default. Enable it with Panel connected to Codex, then run the command from **复制共享 CLI 命令** in your terminal. Panel forwards the terminal's requests and notifications through the App's existing local authenticated connection, and uses the native `retainActiveConversation` lease while a CLI view is attached. It does not remove Codex's writer lock or start another backend for that chat. The App keeps its existing transport and does not need to restart. Approvals and questions are handled in the App. Exiting with /quit or disabling sharing releases its view without canceling the App's task. Create or fork chats in the App before selecting them in the shared CLI.
