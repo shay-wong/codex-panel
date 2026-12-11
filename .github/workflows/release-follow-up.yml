@@ -1,0 +1,162 @@
+name: Codex Panel release follow-up
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+    secrets:
+      TELEGRAM_BOT_TOKEN:
+        required: false
+      TELEGRAM_CHAT_ID:
+        required: false
+      TELEGRAM_PACKAGE_CHAT_ID:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.event.release.tag_name }}
+
+jobs:
+  validate-release:
+    if: >-
+      github.repository == 'shay-wong/codex-panel' &&
+      (github.event_name != 'release' ||
+        (!github.event.release.draft && !github.event.release.prerelease &&
+          startsWith(github.event.release.tag_name, 'v') && endsWith(github.event.release.tag_name, '-fork')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Verify published release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/published-release.json"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { releaseMetadata, windowsReleaseMetadata } from './scripts/release-metadata.mjs';
+
+          const tag = process.env.RELEASE_TAG;
+          const macos = releaseMetadata(tag.slice(1), tag, ['arm64', 'x86_64']);
+          const windows = windowsReleaseMetadata(macos.version, tag);
+          const release = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/published-release.json`, 'utf8'));
+          assert.equal(release.tagName, tag);
+          assert.equal(release.isDraft, false);
+          assert.equal(release.isPrerelease, false);
+          for (const name of [...macos.assetNames, windows.archive, windows.signature]) {
+            const asset = release.assets.find(candidate => candidate.name === name);
+            assert.ok(asset?.state === 'uploaded' && asset.size > 0, `Missing or incomplete release asset: ${name}`);
+          }
+          NODE
+
+  sync-version:
+    needs: validate-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-version-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Install version sync dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/version-tools" --no-audit --no-fund --ignore-scripts --package-lock=false "smol-toml@$(node -p 'require("./package-lock.json").packages["node_modules/smol-toml"].version')"
+          ln -s "$RUNNER_TEMP/version-tools/node_modules" node_modules
+      - name: Commit published version to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$RELEASE_TAG^{commit}" HEAD
+          VERSION=${RELEASE_TAG#v}
+          CURRENT=$(node -p 'require("./package.json").version')
+          # 较旧发布的重跑不能把 main 的版本降回去。
+          if [ "$(printf '%s\n' "$CURRENT" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
+            echo "main already has a newer version: $CURRENT" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/version-sync-notes.md" --archive-changelog
+          git add -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json runtime/Cargo.toml runtime/Cargo.lock CHANGELOG.md
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore: sync published version $RELEASE_TAG [skip ci]"
+          git push origin HEAD:main
+          echo "Synced $RELEASE_TAG to main" >> "$GITHUB_STEP_SUMMARY"
+
+  announce-personal:
+    needs: validate-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Read published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,url,body,assets > "$RUNNER_TEMP/personal-release.json"
+      - name: Send personal notification
+        id: send
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFile, readFile } from 'node:fs/promises';
+          import { channelMessage, sendChannelMessage } from './scripts/telegram-release-channel.mjs';
+
+          const { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: chatId, RELEASE_TAG: tag, RUNNER_TEMP } = process.env;
+          let status = 'TG 个人通知未配置。';
+          if (token && chatId) {
+            try {
+              const release = JSON.parse(await readFile(`${RUNNER_TEMP}/personal-release.json`, 'utf8'));
+              const messageId = await sendChannelMessage({ token, chatId, text: channelMessage(release, tag) });
+              status = `TG 个人通知已发送，消息 ID ${messageId}。`;
+            } catch (error) {
+              status = error.message.replace('TG 频道', 'TG 个人通知');
+              process.exitCode = 1;
+            }
+          }
+          console.log(status);
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, `${status}\n`);
+          NODE
+      - name: Report preparation failure
+        if: failure() && steps.send.outcome == 'skipped'
+        run: echo 'TG 个人通知准备失败，请查看本次运行日志。' >> "$GITHUB_STEP_SUMMARY"
+
+  announce-channel:
+    needs: validate-release
+    uses: ./.github/workflows/telegram-release-channel.yml
+    with:
+      release_tag: ${{ inputs.release_tag || github.event.release.tag_name }}
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_PACKAGE_CHAT_ID: ${{ secrets.TELEGRAM_PACKAGE_CHAT_ID }}

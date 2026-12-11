@@ -13,66 +13,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sync-version:
-    needs: release
-    if: ${{ !cancelled() && needs.release.result == 'success' && github.repository == 'shay-wong/codex-panel' }}
+  release-mode:
+    if: github.repository == 'shay-wong/codex-panel'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    concurrency:
-      group: release-version-main
-      cancel-in-progress: false
-    env:
-      RELEASE_TAG: ${{ github.ref_name }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build_macos: ${{ steps.mode.outputs.build_macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: true
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 22
-      - name: Install version sync dependency
-        run: |
-          npm install --prefix "$RUNNER_TEMP/version-tools" --no-audit --no-fund --ignore-scripts --package-lock=false "smol-toml@$(node -p 'require("./package-lock.json").packages["node_modules/smol-toml"].version')"
-          ln -s "$RUNNER_TEMP/version-tools/node_modules" node_modules
-      - name: Commit published version to main
-        env:
-          GH_TOKEN: ${{ github.token }}
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Read packaging mode from tag
+        id: mode
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$RELEASE_TAG^{commit}" HEAD
-          VERSION=${RELEASE_TAG#v}
-          CURRENT=$(node -p 'require("./package.json").version')
-          # 较旧发布的重跑不能把 main 的版本降回去。
-          if [ "$(printf '%s\n' "$CURRENT" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
-            echo "main already has a newer version: $CURRENT" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          mode=$(git for-each-ref --format='%(trailers:key=Codex-Panel-Packaging,valueonly)' "$GITHUB_REF")
+          if [[ "$mode" == local ]]; then
+            echo 'build_macos=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'build_macos=true' >> "$GITHUB_OUTPUT"
           fi
-          published_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-          CODEX_PANEL_PUBLISHED_RELEASE_TAGS="$published_tags" node scripts/prepare-fork-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/version-sync-notes.md" --archive-changelog
-          git add -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json runtime/Cargo.toml runtime/Cargo.lock CHANGELOG.md
-          if git diff --cached --quiet; then exit 0; fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "chore: sync published version $RELEASE_TAG [skip ci]"
-          git push origin HEAD:main
-          echo "Synced $RELEASE_TAG to main" >> "$GITHUB_STEP_SUMMARY"
 
-  announce-channel:
+  release-follow-up:
     needs: release
     if: ${{ !cancelled() && needs.release.result == 'success' && github.repository == 'shay-wong/codex-panel' }}
-    uses: ./.github/workflows/telegram-release-channel.yml
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-follow-up.yml
     with:
       release_tag: ${{ github.ref_name }}
     secrets:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       TELEGRAM_PACKAGE_CHAT_ID: ${{ secrets.TELEGRAM_PACKAGE_CHAT_ID }}
 
   macos-physical:
+    needs: release-mode
     if: >-
       github.repository == 'shay-wong/codex-panel' && github.run_attempt == '1' &&
-      vars.CODEX_PANEL_SELF_HOSTED_MACOS == 'true'
+      needs['release-mode'].outputs.build_macos == 'true' && vars.CODEX_PANEL_SELF_HOSTED_MACOS == 'true'
     uses: ./.github/workflows/build-release-macos.yml
     with:
       runner: codex-panel-release
@@ -81,10 +63,10 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   macos-hosted:
-    needs: macos-physical
+    needs: [release-mode, macos-physical]
     if: >-
       !cancelled() && github.repository == 'shay-wong/codex-panel' &&
-      needs['macos-physical'].outputs.artifact_id == ''
+      needs['release-mode'].outputs.build_macos == 'true' && needs['macos-physical'].outputs.artifact_id == ''
     uses: ./.github/workflows/build-release-macos.yml
     with:
       runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
@@ -188,72 +170,6 @@ jobs:
           NODE
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft,tagName
-
-      # Send Telegram notification
-      - name: Send Telegram Notification
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        continue-on-error: true
-        run: |
-          # 检查必要的环境变量
-          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
-            echo "Telegram credentials not configured, skipping notification"
-            exit 0
-          fi
-
-          if [ -n "$RELEASE_TAG" ]; then
-            TAG_NAME=${RELEASE_TAG#refs/tags/}
-          else
-            TAG_NAME=${GITHUB_REF#refs/tags/}
-          fi
-          VERSION=${TAG_NAME#v}
-          TAG_HASHTAG=$(printf '%s' "$TAG_NAME" | sed 's/[^[:alnum:]_]/_/g')
-          TAG_HASHTAG=${TAG_HASHTAG//_/\\_}
-          REPO="$GITHUB_REPOSITORY"
-
-          # 获取 tag message 内容并转义 Markdown 特殊字符
-          TAG_MESSAGE="$(git for-each-ref --format='%(contents)' "refs/tags/$TAG_NAME")"
-          TAG_MESSAGE="${TAG_MESSAGE//_/\\_}"
-          TAG_MESSAGE="${TAG_MESSAGE//\*/\\*}"
-          TAG_MESSAGE="${TAG_MESSAGE//\`/\\\`}"
-          TAG_MESSAGE="${TAG_MESSAGE//\[/\\[}"
-
-          # 限制消息长度（Telegram 消息限制 4096 字符，预留空间给头尾固定内容）
-          if [ ${#TAG_MESSAGE} -gt 3500 ]; then
-            TAG_MESSAGE="${TAG_MESSAGE:0:3500}..."
-          fi
-
-          # 构建消息内容
-          MESSAGE="🚀 *Codex Panel 新版本发布！*"$'\n'$'\n'
-          MESSAGE+="📦 版本号: \`${VERSION}\`"$'\n'$'\n'
-
-          # 添加更新内容
-          if [ -n "$TAG_MESSAGE" ]; then
-            MESSAGE+="${TAG_MESSAGE}"$'\n'$'\n'
-          fi
-
-          MESSAGE+="🔗 *相关链接:*"$'\n'
-          MESSAGE+="• [GitHub Release](https://github.com/${REPO}/releases/tag/${TAG_NAME})"$'\n'
-          MESSAGE+="• [macOS 通用版下载](https://github.com/${REPO}/releases/download/${TAG_NAME}/${RELEASE_DMG})"$'\n'
-          MESSAGE+="• [Windows x64 下载](https://github.com/${REPO}/releases/download/${TAG_NAME}/${RELEASE_WINDOWS})"$'\n'
-          MESSAGE+=$'\n'
-          MESSAGE+="#CodexPanel #Release #${TAG_HASHTAG}"
-
-          # 发送消息
-          curl --silent --show-error --fail-with-body \
-            -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-            -H "Content-Type: application/json" \
-            -d "$(jq -n \
-              --arg chat_id "${TELEGRAM_CHAT_ID}" \
-              --arg text "${MESSAGE}" \
-              '{
-                chat_id: $chat_id,
-                text: $text,
-                parse_mode: "Markdown",
-                disable_web_page_preview: true
-              }')" \
-            | jq -e '.ok == true' >/dev/null
 
   build-windows:
     if: github.repository == 'shay-wong/codex-panel' && github.event_name == 'push'

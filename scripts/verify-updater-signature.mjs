@@ -49,8 +49,8 @@ export async function verifyUpdaterSignature({ publicKey, artifactPath, signatur
     throw new Error("Updater archive signature verification failed");
   }
 
-  const trustedComment = Buffer.from(signatureLines[2].slice("trusted comment: ".length));
-  const globalMessage = Buffer.concat([fileSignature, trustedComment]);
+  const trustedComment = signatureLines[2].slice("trusted comment: ".length);
+  const globalMessage = Buffer.concat([fileSignature, Buffer.from(trustedComment)]);
   if (!await webcrypto.subtle.verify(
     "Ed25519",
     verificationKey,
@@ -59,6 +59,7 @@ export async function verifyUpdaterSignature({ publicKey, artifactPath, signatur
   )) {
     throw new Error("Updater signature trusted comment verification failed");
   }
+  return trustedComment;
 }
 
 const scriptPath = fileURLToPath(import.meta.url);

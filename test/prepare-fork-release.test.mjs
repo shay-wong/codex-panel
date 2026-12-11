@@ -140,8 +140,9 @@ gh() {
     git("commit", "-qm", "main advances during packaging");
     git("push", "-q", "origin", "main");
     writeFileSync(path.join(repo, "unrelated.txt"), "do not commit");
-    assert.equal(workflow.jobs["sync-version"].needs, "release");
-    const script = workflow.jobs["sync-version"].steps.find(step => step.name === "Commit published version to main").run;
+    const followUp = yaml.load(readFileSync(new URL("../.github/workflows/release-follow-up.yml", import.meta.url), "utf8"));
+    assert.equal(followUp.jobs["sync-version"].needs, "validate-release");
+    const script = followUp.jobs["sync-version"].steps.find(step => step.name === "Commit published version to main").run;
     // 发布成功后列表可能尚未返回当前版本，当前标签仍应归档。
     run("v8.0.2-fork", script);
     assert.equal(readFileSync(githubEnv, "utf8"), "RELEASE_DMG=Codex.Panel_8.0.2-fork_universal.dmg\nRELEASE_ARCHIVE=Codex.Panel_8.0.2-fork_universal.app.tar.gz\n");

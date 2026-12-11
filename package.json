@@ -26,6 +26,7 @@
     "app:preflight": "node scripts/preflight-macos-app.mjs",
     "app:sign": "node scripts/sign-macos-app.mjs",
     "app:verify-packaged-panelctl": "node scripts/verify-packaged-taskctl.mjs",
+    "package": "node scripts/package-release.mjs",
     "tauri": "node scripts/run-tauri.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:server": "cargo run --locked --manifest-path runtime/Cargo.toml --bin codex-panel-runtime -- serve --dev",

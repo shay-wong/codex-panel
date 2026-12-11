@@ -114,7 +114,7 @@ Rspack 项目读取补充（同上能力）：新版服务位于 Rspack 的 `app
 
 发布 Telegram 通知（本次新增，长期保留）：沿用 sub2api `.github/workflows/release.yml` 的通知流程，在 `.github/workflows/release-macos.yml` 成功发布后使用 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 两个仓库 Secret 发送版本、标签更新内容、Release 与 macOS 下载链接；保留 Markdown 转义、3500 字符内容截断、缺凭据跳过及通知失败不影响发布。普通 Check 不通知。内部发布运维能力，不新增产品界面或产品更新日志；验证 YAML、Bash 语法及本地模拟发送载荷，真实 Telegram 投递未验证。来源定位 `git log -S'Send Telegram Notification' -- .github/workflows/release-macos.yml`；移除通知需求后删除。
 
-Telegram 频道版本公告（长期保留，发布运维）：`.github/workflows/release-macos.yml` 在发布 job 成功后调用 `.github/workflows/telegram-release-channel.yml`，后者也支持 `workflow_dispatch` 用 `release_tag` 手动补发已发布版本。沿用 `TELEGRAM_BOT_TOKEN`，频道单独配置 `TELEGRAM_PACKAGE_CHAT_ID`，不回退到个人 `TELEGRAM_CHAT_ID`。`scripts/telegram-release-channel.mjs` 读取该 Release 当前正文和附件，发送中文摘要及公开 DMG 下载链接；按维护者要求，频道正文不添加“本频道提供下载链接，未直接传包”等发送方式说明；检查公开仓库、已发布标签、上传完成的 DMG、HTML 长度及 Telegram 成功消息 ID。普通公告采用 job 级容错，不改变已成功发布的版本；准备失败或投递失败写日志及 summary，结果未知不自动重试。手动入口不重建安装包、不覆盖 Release、不重发个人通知。现有自建 Bot API 部署仍暂停。验证：`actionlint .github/workflows/telegram-release-channel.yml .github/workflows/release-macos.yml`、`node --test test/telegram-release-channel.test.mjs`；真实投递需按运行日志记录消息 ID。维护入口：Actions → Telegram release channel → Run workflow → release_tag。此项仅维护者配置，不新增 App 功能。来源定位：`git log -S'announce-channel' -- .github/workflows/release-macos.yml`。
+Telegram 版本公告（长期保留，发布运维）。Actions 自动发布与本机 `gh` 账号公开的 Release 都进入 `.github/workflows/release-follow-up.yml`，检查两平台发布资产齐备后，按 `TELEGRAM_CHAT_ID` 和 `TELEGRAM_PACKAGE_CHAT_ID` 发送个人与频道公告。两路沿用 `TELEGRAM_BOT_TOKEN`，使用 Release 正文及公开安装包链接。发送成功记录消息 ID，投递失败写入运行摘要，投递结果未知时先核对 Telegram。普通通知失败与 Release 结果分别记录。已发布版本可从 Actions → Telegram release channel → Run workflow 按 `release_tag` 单独补发频道公告。使用 `actionlint` 和 `node --test test/telegram-release-channel.test.mjs` 检查，真实投递以运行记录的消息 ID 为准。 [发布后工作流](.github/workflows/release-follow-up.yml) · [频道公告](.github/workflows/telegram-release-channel.yml)
 
 显式重启 Codex（本次新增，长期保留）：运行概览的 Codex 连接区域新增重启按钮，`launcher/src/App.tsx` → `restart_codex` → `restart_launcher(..., RestartTarget::Codex)`，`src-tauri/src/main.rs` 精确查找官方 App 主进程（包含已连接的 managed 进程），通过 `update_dialog.rs` 确认中断运行任务，取消无副作用；确认后先停止 injector 自动重连，再正常退出 Codex 并重启服务/官方 App，使核心重新加载 Ultrafast 等配置。原重启服务保留只重连已连接 Codex 的语义。验证包括 launcher 点击路径、类型检查与 macOS Rust 编译；真实当前 Codex 的中断重启需单独实测，Windows/Linux 此次仅静态审核。用户文档为中英文 README 与 `docs/fork-capabilities.md`，发布说明为中文 `CHANGELOG.md` 的“未发布”段。来源定位 `git log -S'async fn restart_codex' -- src-tauri/src/main.rs`；上游具备等价独立操作后重新评估。
 
@@ -490,11 +490,41 @@ macOS 文件预览的「打开」按钮在 Finder 图标请求失败时，使用
 - 首次生成并安全备份 Tauri 更新密钥（`npm run tauri -- signer generate --help`）；后续版本沿用同一密钥，私钥不得入库。
 - GitHub Actions 仓库 Variable `CODEX_PANEL_UPDATER_PUBLIC_KEY` 填公钥文件内容；Secret `TAURI_SIGNING_PRIVATE_KEY` 填私钥文件内容；可选 Secret `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 填私钥密码。如需 Windows Authenticode 签名，配置 Secret `WINDOWS_CERTIFICATE_PFX_BASE64`、`WINDOWS_CERTIFICATE_PASSWORD` 和 Variable `CODEX_PANEL_WINDOWS_CERTIFICATE_THUMBPRINT`；全部未配置时生成未签名安装包，配置不完整则报错。公钥编译进 App，私钥仅用于更新包签名；缺少密钥时发布构建失败。
 - 日常改动仅维护中文 `CHANGELOG.md` 的“未发布”。发布标签仍为版本来源，`scripts/prepare-fork-release.mjs` 自动同步构建目录的 7 个版本文件，保留 Cargo 注释与格式；发布说明按最近其他可达 Fork 标签去重提取该日志的中文条目。
-- 发布成功后，`release-macos.yml` 的 `sync-version` job 从最新 main 检出，用同一脚本更新 package.json、package-lock.json、src-tauri/Cargo.toml、src-tauri/Cargo.lock、tauri.conf.json、runtime/Cargo.toml、runtime/Cargo.lock，同时按发布标签快照将中文 `CHANGELOG.md` 的已发布条目归档到版本标题下；历史积压按最早包含该条目的可达 Fork 标签归档，标签创建后 main 新增条目继续保留在未发布段。仅提交 7 个版本文件和单份 `CHANGELOG.md`，并以 GitHub Actions bot 自动提交回 main，提交包含 `[skip ci]`，不重复打包。各版本回写串行，旧发布重跑不降级，已一致不重复提交；并发 main 推进导致普通 push 拒绝时报告失败，不强推。使用工作流自带 GITHUB_TOKEN，不额外配置密钥；分支保护必须允许该回写，否则需维护者处理权限。
+- 发布成功后，`release-follow-up.yml` 的 `sync-version` job 从最新 main 检出，用同一脚本更新 package.json、package-lock.json、src-tauri/Cargo.toml、src-tauri/Cargo.lock、tauri.conf.json、runtime/Cargo.toml、runtime/Cargo.lock，同时按发布标签快照将中文 `CHANGELOG.md` 的已发布条目归档到版本标题下；历史积压按最早包含该条目的可达 Fork 标签归档，标签创建后 main 新增条目继续保留在未发布段。仅提交 7 个版本文件和单份 `CHANGELOG.md`，并以 GitHub Actions bot 自动提交回 main，提交包含 `[skip ci]`，不重复打包。各版本回写串行，旧发布重跑不降级，已一致不重复提交；并发 main 推进导致普通 push 拒绝时报告失败，不强推。使用工作流自带 GITHUB_TOKEN，不额外配置密钥；分支保护必须允许该回写，否则需维护者处理权限。
 - 版本回写测试的子进程必须将 `GITHUB_ENV` 指向隔离临时文件，不能继承真实 Actions 环境输出路径；否则模拟版本会覆盖后续打包使用的产物名称。`test/prepare-fork-release.test.mjs` 核验模拟环境输出，并在带外层发布环境文件的隔离验证中确认外层内容不变。
 - 该版本同步约定长期保留，不再要求手动版本提交；拉取包含自动回写提交的 main 后，本地编译和重装获得发布版本。发布标签和其源代码快照不改写；回写失败不撤销已发布资产。验证：版本准备测试、隔离 Git 仓库执行实际回写脚本、工作流语法检查。来源定位 `git log -S'sync-version:' -- .github/workflows/release-macos.yml`。
 - 按 Git 授权规则推送产品提交和 `vX.Y.Z-fork` 标签，触发 Release macOS and Windows；保留 main 祖先检查、Tauri 签名验证与资产完整性检查。两个平台并行打包；统一发布任务要求 `package-macos` 和 `build-windows` 均成功，收集并验证全部六项资产后才发布，任一平台失败均不发布。
 - 完成后核实标签目标、工作流结果、DMG，以及 `.app.tar.gz`、`.sig` 和 `latest.json`；在隔离环境验证安装，不覆盖用户已安装 App。上传失败可能留下 Draft Release，先核实失败原因和已有资产，不强制移动已发布标签。
+
+#### 本地打包上传
+
+在 macOS 上运行 `npm run package`。使用仓库支持的 Node.js、完整 Xcode，并为当前 Rust 工具链安装两个构建目标。
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+```
+
+`gh` 需要登录有权读取仓库 Actions 变量并写入 Release 的 GitHub 账号。在环境中提供 Fork 更新签名私钥 `TAURI_SIGNING_PRIVATE_KEY` 或私钥文件路径 `TAURI_SIGNING_PRIVATE_KEY_PATH`。加密的私钥同时需要 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。脚本从仓库变量取得更新公钥。
+
+计划在本机构建 macOS 时，在创建新标签时添加 `Codex-Panel-Packaging: local` 附注。推送后，标签工作流只构建 Windows x64 并上传已验签的安装包和 `.sig`。
+
+```bash
+git tag -a "$release_tag" -m "Codex Panel $release_tag" -m 'Codex-Panel-Packaging: local'
+```
+
+```bash
+npm run package -- "$release_tag" --windows-run "$windows_run_id"
+```
+
+`release_tag` 填已推送且待发布的标签，`windows_run_id` 填该标签的发布运行 ID。Windows 安装包上传到 Actions 后即可使用。脚本在临时检出中构建该标签的 macOS 通用 App，沿用 Windows 作业的 Build 号，再生成 DMG 和已签名的更新包。有同版本的本地 Windows 安装包和相邻的 `.sig` 文件时，可以用 `--windows-installer /path/to/setup.exe --build-number 69`。在 Windows 上运行 `app:build:windows` 时，先准备与标签一致的版本，设置 `CODEX_PANEL_CREATE_UPDATER_ARTIFACTS=1`，并使用同一 Build 号和 Fork 更新签名密钥。
+
+六项资产保存到 `.tmp/packages/<标签>-<后缀>/`，校验通过后直接上传到 GitHub Release 草稿。上传中断时，用原产物目录补传。加上 `--publish` 后，脚本在核对远端资产的 SHA-256 后公开草稿。
+
+```bash
+npm run package -- "$release_tag" --upload-only /path/to/package-directory --publish
+```
+
+复用以前的普通标签运行时，等 Actions 发布作业结束或取消后再接管同一草稿。用本机 `gh` 登录的账号执行 `--publish` 后，GitHub 的 Release 发布事件会启动 `Release follow-up`，回写 main 版本和更新日志，并通过现有频道和个人会话发送 TG 公告。可以在该次 Actions 运行中分别查看回写状态与消息 ID。 [打包入口](scripts/package-release.mjs) · [上传脚本](scripts/upload-local-release.mjs) · [发布后工作流](.github/workflows/release-follow-up.yml)
 
 
 - 本次发布流程：按用户确认采用免费 ad-hoc App 签名，不依赖 Developer ID 或 Apple 公证，保留 runtime 完整性校验与独立 Tauri 更新验签。`.github/workflows/release-macos.yml` 仅响应本 Fork 的 `v*-fork` 标签并核实版本、main 祖先关系；构建通用 App、验证打包 CLI、生成 DMG 与更新资产，资产上传完成后发布。公钥来自 Actions Variable，私钥来自 Secret。用户安装说明：中英文 README、`docs/fork-capabilities.md` 和更新日志；发布配置维护于本节；验证：`actionlint .github/workflows/release-macos.yml`、现有发布元数据和验签检查、实际 Actions 构建。来源定位：`git log -S'Ad-hoc sign and verify App' -- .github/workflows/release-macos.yml`。合并时不得恢复上游付费签名、公证和 Beta 版本前置条件；获得证书后按新的明确要求调整。

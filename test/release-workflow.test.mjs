@@ -73,28 +73,35 @@ test("tag releases try the enabled physical Mac before selecting a hosted runner
   assert.equal(macosWorkflow.on.workflow_call.inputs.runner.required, true);
   assert.equal(physicalMacos.uses, "./.github/workflows/build-release-macos.yml");
   assert.equal(hostedMacos.uses, physicalMacos.uses);
-  assert.equal(hostedMacos.needs, "macos-physical");
+  assert.equal(physicalMacos.needs, "release-mode");
+  assert.deepEqual(hostedMacos.needs, ["release-mode", "macos-physical"]);
   assert.equal(buildWindows.needs, undefined);
 
-  const tryPhysical = (enabled, attempt = "1") => expressionValue(physicalMacos.if, {
+  const tryPhysical = (enabled, attempt = "1", buildMacos = "true") => expressionValue(physicalMacos.if, {
     github: { repository, run_attempt: attempt },
     vars: { CODEX_PANEL_SELF_HOSTED_MACOS: enabled },
+    needs: { "release-mode": { outputs: { build_macos: buildMacos } } },
   });
   assert.equal(tryPhysical("true"), true);
   assert.equal(tryPhysical(""), false);
   assert.equal(tryPhysical("false"), false);
   assert.equal(tryPhysical("true", "2"), false);
+  assert.equal(tryPhysical("true", "1", "false"), false);
 
-  const tryHosted = (result, artifactId = "", canceled = false) => expressionValue(hostedMacos.if, {
+  const tryHosted = (result, artifactId = "", canceled = false, buildMacos = "true") => expressionValue(hostedMacos.if, {
     cancelled: () => canceled,
     github: { repository },
-    needs: { "macos-physical": { result, outputs: { artifact_id: artifactId } } },
+    needs: {
+      "release-mode": { outputs: { build_macos: buildMacos } },
+      "macos-physical": { result, outputs: { artifact_id: artifactId } },
+    },
   });
   assert.equal(tryHosted("skipped"), true);
   assert.equal(tryHosted("failure"), true);
   assert.equal(tryHosted("success"), true, "a tolerated physical failure can report success without an artifact");
   assert.equal(tryHosted("success", "101"), false);
   assert.equal(tryHosted("cancelled", "", true), false);
+  assert.equal(tryHosted("skipped", "", false, "false"), false);
 
   assert.equal(physicalMacos.with.runner, "codex-panel-release");
   for (const [attempt, runner] of [["1", "macos-15"], ["2", "macos-15-intel"], ["3", "macos-15-intel"]]) {
