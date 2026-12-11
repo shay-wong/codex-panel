@@ -144,6 +144,8 @@ jobs:
               status = error.message.replace('TG 频道', 'TG 个人通知');
               process.exitCode = 1;
             }
+          } else {
+            process.exitCode = 1;
           }
           console.log(status);
           await appendFile(process.env.GITHUB_STEP_SUMMARY, `${status}\n`);

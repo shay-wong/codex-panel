@@ -498,33 +498,28 @@ macOS 文件预览的「打开」按钮在 Finder 图标请求失败时，使用
 
 #### 本地打包上传
 
-在 macOS 上运行 `npm run package`。使用仓库支持的 Node.js、完整 Xcode，并为当前 Rust 工具链安装两个构建目标。
+在 macOS 的仓库目录运行一条命令，即可发布当前 Git 提交。
 
 ```bash
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run package
 ```
 
-`gh` 需要登录有权读取仓库 Actions 变量并写入 Release 的 GitHub 账号。在环境中提供 Fork 更新签名私钥 `TAURI_SIGNING_PRIVATE_KEY` 或私钥文件路径 `TAURI_SIGNING_PRIVATE_KEY_PATH`。加密的私钥同时需要 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。脚本从仓库变量取得更新公钥。
+首次配置使用仓库支持的 Node.js、Rustup 和完整 Xcode。用 `gh` 登录有权推送 `main` 和标签、读取 Actions 变量及写入 Release 的 GitHub 账号。通过 `TAURI_SIGNING_PRIVATE_KEY` 或 `TAURI_SIGNING_PRIVATE_KEY_PATH` 提供现有 Fork 更新签名私钥。加密私钥还需配置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。脚本会读取仓库的更新公钥并为构建所用的 Rust 工具链安装两个 macOS 目标。
 
-计划在本机构建 macOS 时，在创建新标签时添加 `Codex-Panel-Packaging: local` 附注。推送后，标签工作流只构建 Windows x64 并上传已验签的安装包和 `.sig`。
+脚本递增 Fork 补丁版本，给当前提交打上带 `Codex-Panel-Packaging: local` 附注的标签，并把标签和需要快进的 `main` 一并推送到 GitHub。标签触发 Actions 构建 Windows x64。脚本按标签和提交查找并等待该次运行的 `.exe` 与 `.sig`，沿用同一个 Build 号，在本机临时检出中编译 macOS 通用包。安装包与更新资产验签通过后，脚本上传六项资产，核对远端文件的 SHA-256，再公开 Release。
 
-```bash
-git tag -a "$release_tag" -m "Codex Panel $release_tag" -m 'Codex-Panel-Packaging: local'
-```
+脚本会等待 `release-follow-up.yml` 回写版本和运行 TG 通知，显示对应 Actions 链接及作业状态。个人和频道消息 ID 记录在该次运行中。仍停在发布提交上的干净分支会自动快进到本次回写提交。
 
-```bash
-npm run package -- "$release_tag" --windows-run "$windows_run_id"
-```
+产物保存在 `.tmp/packages/<标签>-<后缀>/`。从同一提交重跑 `npm run package` 可以继续该标签的发布，已生成且校验通过的资产可直接用于补传。
 
-`release_tag` 填已推送且待发布的标签，`windows_run_id` 填该标签的发布运行 ID。Windows 安装包上传到 Actions 后即可使用。脚本在临时检出中构建该标签的 macOS 通用 App，沿用 Windows 作业的 Build 号，再生成 DMG 和已签名的更新包。有同版本的本地 Windows 安装包和相邻的 `.sig` 文件时，可以用 `--windows-installer /path/to/setup.exe --build-number 69`。在 Windows 上运行 `app:build:windows` 时，先准备与标签一致的版本，设置 `CODEX_PANEL_CREATE_UPDATER_ARTIFACTS=1`，并使用同一 Build 号和 Fork 更新签名密钥。
-
-六项资产保存到 `.tmp/packages/<标签>-<后缀>/`，校验通过后直接上传到 GitHub Release 草稿。上传中断时，用原产物目录补传。加上 `--publish` 后，脚本在核对远端资产的 SHA-256 后公开草稿。
+接管已有标签的发布时，仍可显式传入标签以及 Windows 运行 ID、本地已签名的 Windows 安装器或待上传目录。
 
 ```bash
+npm run package -- "$release_tag" --windows-run "$windows_run_id" --publish
 npm run package -- "$release_tag" --upload-only /path/to/package-directory --publish
 ```
 
-复用以前的普通标签运行时，等 Actions 发布作业结束或取消后再接管同一草稿。用本机 `gh` 登录的账号执行 `--publish` 后，GitHub 的 Release 发布事件会启动 `Release follow-up`，回写 main 版本和更新日志，并通过现有频道和个人会话发送 TG 公告。可以在该次 Actions 运行中分别查看回写状态与消息 ID。 [打包入口](scripts/package-release.mjs) · [上传脚本](scripts/upload-local-release.mjs) · [发布后工作流](.github/workflows/release-follow-up.yml)
+显式指定标签时，省略 `--publish` 会把资产留在 Release 草稿。有同版本的本地 Windows 安装器和相邻的 `.sig` 时，使用 `--windows-installer /path/to/setup.exe --build-number <编号>`。复用普通标签的 Actions 产物时，等 Actions 的发布作业结束或取消后再接管同一草稿。 [打包入口](scripts/package-release.mjs) · [Actions 运行查询](scripts/package-release-actions.mjs) · [上传脚本](scripts/upload-local-release.mjs) · [发布后工作流](.github/workflows/release-follow-up.yml)
 
 
 - 本次发布流程：按用户确认采用免费 ad-hoc App 签名，不依赖 Developer ID 或 Apple 公证，保留 runtime 完整性校验与独立 Tauri 更新验签。`.github/workflows/release-macos.yml` 仅响应本 Fork 的 `v*-fork` 标签并核实版本、main 祖先关系；构建通用 App、验证打包 CLI、生成 DMG 与更新资产，资产上传完成后发布。公钥来自 Actions Variable，私钥来自 Secret。用户安装说明：中英文 README、`docs/fork-capabilities.md` 和更新日志；发布配置维护于本节；验证：`actionlint .github/workflows/release-macos.yml`、现有发布元数据和验签检查、实际 Actions 构建。来源定位：`git log -S'Ad-hoc sign and verify App' -- .github/workflows/release-macos.yml`。合并时不得恢复上游付费签名、公证和 Beta 版本前置条件；获得证书后按新的明确要求调整。

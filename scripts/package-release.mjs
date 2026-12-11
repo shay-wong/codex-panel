@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { waitForReleaseFollowUp, waitForWindowsArtifact } from "./package-release-actions.mjs";
 import { releaseMetadata, windowsReleaseMetadata } from "./release-metadata.mjs";
 import { runTauri } from "./run-tauri.mjs";
 import { gh, listForkReleases, releaseRepository, releaseTagCommit, uploadLocalRelease } from "./upload-local-release.mjs";
@@ -13,7 +14,15 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const repo = `github.com/${releaseRepository}`;
 const repositoryUrl = `https://${repo}.git`;
 const target = "universal-apple-darwin";
+const mainRef = "refs/heads/main";
+const localPackaging = "Codex-Panel-Packaging: local";
+const forkTag = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/;
+const versionSyncFiles = new Set([
+  "CHANGELOG.md", "package.json", "package-lock.json", "runtime/Cargo.toml", "runtime/Cargo.lock",
+  "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
+]);
 const usage = [
+  "npm run package  # push the release commit and tag, build both platforms, and publish on GitHub",
   "npm run package -- <vX.Y.Z-fork> --windows-run <actions-run-id> [--publish]",
   "npm run package -- <vX.Y.Z-fork> --windows-installer <signed-exe> --build-number <number> [--publish]",
   "npm run package -- <vX.Y.Z-fork> --upload-only <package-directory> [--publish]",
@@ -31,6 +40,129 @@ function run(command, args, { cwd = root, env: childEnv = env, capture = false }
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} ${args[0]} failed (${result.signal ?? result.status})`);
   return result.stdout?.trim();
+}
+
+function git(...args) {
+  return run("git", args, { capture: true });
+}
+
+function newestForkTag(tags) {
+  return tags.filter(tag => forkTag.test(tag)).sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+}
+
+function versionSyncSource(commit) {
+  const [parent, subject] = git("show", "-s", "--format=%P%n%s", commit).split("\n");
+  const tag = /^chore: (?:sync published version |同步已发布版本 )(\S+) \[skip ci\]$/.exec(subject)?.[1];
+  if (!tag || !forkTag.test(tag) || !/^[a-f0-9]{40}$/.test(parent)) return;
+  const files = git("diff", "--name-only", "-z", parent, commit).split("\0").filter(Boolean);
+  if (files.length && files.every(file => versionSyncFiles.has(file))) return { tag, commit: parent };
+}
+
+function tagUsesLocalPackaging(ref) {
+  return git("for-each-ref", "--format=%(objecttype) %(trailers:key=Codex-Panel-Packaging,valueonly)", ref) === "tag local";
+}
+
+function automaticSource(releases) {
+  const commit = git("rev-parse", "HEAD^{commit}");
+  const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  const remoteRefs = new Map(git("ls-remote", repositoryUrl, "refs/tags/v*-fork", "refs/tags/v*-fork^{}")
+    .split("\n").filter(Boolean).map(line => {
+      const [sha, ref] = line.split("\t");
+      return [ref, sha];
+    }));
+  const stable = releases.filter(release => !release.draft && !release.prerelease);
+  const synced = versionSyncSource(commit);
+  const published = stable.find(release => {
+    const ref = `refs/tags/${release.tag_name}`;
+    const releasedCommit = remoteRefs.get(ref + "^{}") ?? remoteRefs.get(ref);
+    return forkTag.test(release.tag_name) && (releasedCommit === commit
+      || (synced?.tag === release.tag_name && releasedCommit === synced.commit));
+  });
+  if (published) {
+    const tag = published.tag_name;
+    const ref = `refs/tags/${tag}`;
+    const releasedCommit = remoteRefs.get(ref + "^{}") ?? remoteRefs.get(ref);
+    return { tag, commit: releasedCommit, branch, published, localTag: tagUsesLocalPackaging(ref) };
+  }
+
+  const localTags = git("tag", "--sort=-version:refname", "--list", "v*-fork").split("\n");
+  const latestRelease = newestForkTag(stable.map(release => release.tag_name));
+  const tagsAtCommit = git("tag", "--points-at", commit, "--sort=-version:refname", "--list", "v*-fork").split("\n");
+  const releaseAlreadyStarted = tagsAtCommit.filter(tag => forkTag.test(tag)).find(tag => {
+    if (latestRelease && newestForkTag([latestRelease, tag]) !== tag) return false;
+    const ref = `refs/tags/${tag}`;
+    return tagUsesLocalPackaging(ref) && (!remoteRefs.has(ref) || remoteRefs.get(ref) === git("rev-parse", ref));
+  });
+  const remoteTags = [...remoteRefs.keys()].filter(ref => ref.startsWith("refs/tags/")).map(ref => ref.slice("refs/tags/".length));
+  const latestTag = newestForkTag([...remoteTags, ...localTags, ...releases.map(release => release.tag_name)]) ?? "v0.0.0-fork";
+  const tag = releaseAlreadyStarted ?? latestTag.replace(/\d+(?=-fork$)/, patch => String(BigInt(patch) + 1n));
+  return { tag, commit, branch, localTag: Boolean(releaseAlreadyStarted), remoteTag: remoteRefs.has(`refs/tags/${tag}`) };
+}
+
+function pushReleaseSource({ tag, commit, localTag, remoteTag }) {
+  const ref = `refs/tags/${tag}`;
+  const workflow = git("show", `${commit}:.github/workflows/release-macos.yml`);
+  if (!workflow.includes("Codex-Panel-Packaging") || !workflow.includes("release-follow-up.yml")) {
+    throw new Error("The release commit must include the Windows-only packaging mode and the release follow-up workflow");
+  }
+  git("cat-file", "-e", `${commit}:.github/workflows/release-follow-up.yml`);
+  git("fetch", "--no-tags", repositoryUrl, mainRef);
+  const remoteMain = git("rev-parse", "FETCH_HEAD");
+  const canAdvanceMain = git("merge-base", remoteMain, commit) === remoteMain;
+  if (!canAdvanceMain && !(remoteTag && git("merge-base", remoteMain, commit) === commit)) {
+    throw new Error(`The release commit cannot fast-forward ${releaseRepository}/main. Integrate the latest main and rerun npm run package.`);
+  }
+  console.log(`Release ${tag} from ${commit.slice(0, 12)}`);
+  if (!localTag) run("git", ["tag", "-a", tag, commit, "-m", `Codex Panel ${tag}`, "-m", localPackaging]);
+  if (!remoteTag || (canAdvanceMain && remoteMain !== commit)) {
+    const refs = canAdvanceMain && remoteMain !== commit ? [`${commit}:${mainRef}`, `${ref}:${ref}`] : [`${ref}:${ref}`];
+    run("git", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+      "push", "--atomic", "--no-follow-tags", repositoryUrl, ...refs]);
+  }
+  if (releaseTagCommit(tag) !== commit) throw new Error(`GitHub tag ${tag} does not match the release commit`);
+}
+
+async function finishRelease({ tag, commit, branch }) {
+  const result = await waitForReleaseFollowUp(tag, commit);
+  console.log(`Version sync: ${result.sync}. Telegram steps: personal ${result.personal}, channel ${result.channel}. ${result.url}`);
+  if (result.sync !== "success") throw new Error(`Release ${tag} is public. Version sync: ${result.sync}. See ${result.url}`);
+
+  if (branch === "HEAD" || git("rev-parse", "--abbrev-ref", "HEAD") !== branch
+    || git("rev-parse", "HEAD") !== commit || git("status", "--porcelain")) return;
+  git("fetch", "--no-tags", repositoryUrl, mainRef);
+  const remoteMain = git("rev-parse", "FETCH_HEAD");
+  const synced = versionSyncSource(remoteMain);
+  if (synced?.tag === tag && synced.commit === commit) run("git", ["merge", "--ff-only", remoteMain]);
+}
+
+function savedPackage(root, tag, commit) {
+  if (!existsSync(root)) return;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(`${tag}-`)) continue;
+    const directory = path.join(root, entry.name);
+    const sourceFile = path.join(directory, "release-source.json");
+    if (existsSync(sourceFile)) {
+      const source = JSON.parse(readFileSync(sourceFile, "utf8"));
+      if (source.tag === tag && source.commit === commit) return directory;
+    }
+  }
+}
+
+function signingKey() {
+  const key = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim()
+    || (process.env.TAURI_SIGNING_PRIVATE_KEY_PATH
+      ? readFileSync(process.env.TAURI_SIGNING_PRIVATE_KEY_PATH, "utf8").trim()
+      : "");
+  if (!key) throw new Error("Set TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH to the Fork updater signing key");
+  return key;
+}
+
+function prepareRustToolchain() {
+  const [toolchain] = run("rustup", ["show", "active-toolchain"], { capture: true }).split(/\s+/, 1);
+  const cargo = run("rustup", ["which", "--toolchain", toolchain, "cargo"], { capture: true });
+  run("rustup", ["target", "add", "--toolchain", toolchain, "aarch64-apple-darwin", "x86_64-apple-darwin"]);
+  // Tauri and the resource builder both resolve Cargo through PATH.
+  return { RUSTUP_TOOLCHAIN: toolchain, PATH: [path.dirname(cargo), env.PATH].join(path.delimiter) };
 }
 
 function script(checkout, filename, args, extraEnv = {}) {
@@ -68,12 +200,7 @@ async function verifyWindowsInstaller(installer, version, publicKey, signature) 
   }
 }
 
-async function preparePackage({ values, tag, commit, mac, windows, output, releases, publicKey }) {
-  const privateKey = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim()
-    || (process.env.TAURI_SIGNING_PRIVATE_KEY_PATH
-      ? readFileSync(process.env.TAURI_SIGNING_PRIVATE_KEY_PATH, "utf8").trim()
-      : "");
-  if (!privateKey) throw new Error("Set TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH to the Fork updater signing key");
+async function preparePackage({ values, tag, commit, mac, windows, output, releases, publicKey, privateKey, rustEnvironment }) {
   const installer = path.join(output, windows.archive);
   const buildNumber = windowsSource({ values, tag, commit, output, installer });
   if (!/^[1-9]\d*$/.test(buildNumber ?? "")) throw new Error("Expected a positive release build number");
@@ -101,6 +228,7 @@ async function preparePackage({ values, tag, commit, mac, windows, output, relea
 
     const buildEnv = {
       ...env,
+      ...rustEnvironment,
       CI: "true",
       CODEX_PANEL_CODESIGN_IDENTITY: "-",
       CODEX_PANEL_UPDATER_PUBLIC_KEY: publicKey,
@@ -180,25 +308,41 @@ async function main() {
     return;
   }
   const sources = [values["windows-run"], values["windows-installer"], values["upload-only"]].filter(Boolean);
-  if (positionals.length !== 1 || sources.length !== 1
-    || Boolean(values["build-number"]) !== Boolean(values["windows-installer"])) throw new Error(usage);
+  const automatic = positionals.length === 0 && Object.keys(values).length === 0;
+  if (!automatic && (positionals.length !== 1 || sources.length !== 1
+    || Boolean(values["build-number"]) !== Boolean(values["windows-installer"]))) throw new Error(usage);
   if (process.platform !== "darwin") throw new Error("Run Codex Panel packaging on macOS");
-  const [tag] = positionals;
+  const releases = listForkReleases();
+  const source = automatic ? automaticSource(releases) : { tag: positionals[0] };
+  if (source.published) {
+    console.log(`Already published ${source.published.tag_name}: ${source.published.html_url}`);
+    if (source.localTag) await finishRelease(source);
+    return;
+  }
+  const { tag } = source;
   const version = tag.slice(1);
   const mac = releaseMetadata(version, tag, ["arm64", "x86_64"]);
   const windows = windowsReleaseMetadata(version, tag);
-  const commit = releaseTagCommit(tag);
-  const releases = listForkReleases();
+  const commit = source.commit ?? releaseTagCommit(tag);
   if (releases.some(release => release.tag_name === tag && !release.draft)) {
     throw new Error(`GitHub Release ${tag} is already published`);
   }
   const publicKey = gh(["variable", "get", "CODEX_PANEL_UPDATER_PUBLIC_KEY", "--repo", repo], true).trim();
   if (!publicKey) throw new Error("The repository must have CODEX_PANEL_UPDATER_PUBLIC_KEY configured");
   const outputRoot = path.join(root, ".tmp", "packages");
+  if (automatic) values["upload-only"] = savedPackage(outputRoot, tag, commit);
+  const privateKey = values["upload-only"] ? undefined : signingKey();
+  const rustEnvironment = automatic && !values["upload-only"] ? prepareRustToolchain() : undefined;
+  if (automatic) {
+    if (git("status", "--porcelain")) console.log(`Packaging committed source at ${commit.slice(0, 12)}. There are local changes in this checkout.`);
+    pushReleaseSource(source);
+    values.publish = true;
+    if (!values["upload-only"]) values["windows-run"] = await waitForWindowsArtifact(tag, commit);
+  }
   if (!values["upload-only"]) mkdirSync(outputRoot, { recursive: true });
   const output = values["upload-only"] ? path.resolve(values["upload-only"]) : mkdtempSync(path.join(outputRoot, `${tag}-`));
   const sourceFile = path.join(output, "release-source.json");
-  const context = { values, tag, commit, mac, windows, output, releases, publicKey };
+  const context = { values, tag, commit, mac, windows, output, releases, publicKey, privateKey, rustEnvironment };
   console.log(`Release files: ${output}`);
   if (values["upload-only"]) {
     const source = JSON.parse(readFileSync(sourceFile, "utf8"));
@@ -212,6 +356,7 @@ async function main() {
   const assets = [...mac.assetNames, windows.archive, windows.signature].map(name => path.join(output, name));
   const url = await uploadLocalRelease({ tag, commit, assets, notesPath: path.join(output, "release-notes.md"), publish: values.publish });
   console.log(`${values.publish ? "Published release" : "Uploaded release draft"}: ${url}`);
+  if (automatic) await finishRelease(source);
 }
 
 main().catch(error => {
