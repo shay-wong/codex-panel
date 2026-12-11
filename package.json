@@ -1,6 +1,6 @@
 {
   "name": "codex-panel",
-  "version": "0.8.0-fork",
+  "version": "0.9.2-fork",
   "private": true,
   "type": "module",
   "engines": {
