@@ -43,5 +43,64 @@ function attachUltrafastCatalog(runtime) {
     const prepared = { ...request, config: { ...config, model_catalog_json: catalogPath } };
     return wrapped ? { ...params, request: prepared } : prepared;
   };
+  runtime.RequestSpeedPicker ??= function RequestSpeedPicker({
+    panelPicker: Picker, panelReact: React, panelSpeedScope: [conversationId, hostId, cwd], ...props
+  }) {
+    const enabled = React.useSyncExternalStore(runtime.subscribe, runtime.getSnapshot);
+    const threadId = conversationId?.replace(/^local:/, "") || null;
+    const { model, open } = props;
+    const bridge = globalThis.__codexPanelInjection__?.requestSpeed;
+    const eligible = enabled && hostId === "local" && !!bridge && !props.serviceTierOptionsLoading
+      && props.serviceTierOptions?.length === 0;
+    const key = JSON.stringify([threadId, hostId, cwd, model]);
+    const version = React.useRef(0);
+    const [choice, setChoice] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    React.useEffect(() => {
+      const current = ++version.current;
+      if (eligible) {
+        bridge({ threadId, cwd, model }).then(result => {
+          if (version.current === current) setChoice(result?.scope ? { ...result, key } : null);
+        }).catch(() => { if (version.current === current) setChoice(null); });
+      }
+      return () => { ++version.current; };
+    }, [bridge, eligible, key, open]);
+    if (!eligible || choice?.key !== key) return React.createElement(Picker, props);
+
+    // 控件、图标、快捷键和勾号都由 Codex 绘制。自定义 API 的档位说明以服务商实际响应为准。
+    const chinese = /^zh(?:-|$)/i.test(globalThis.document?.documentElement?.lang ?? "");
+    const options = [
+      { value: null, iconKind: null, label: { id: "serviceTier.standard.label", defaultMessage: "Standard" },
+        description: { id: "serviceTier.standard.description", defaultMessage: "Default speed" } },
+      { value: "priority", iconKind: null, label: { id: "serviceTier.fast.label", defaultMessage: "Fast" },
+        description: chinese ? "向服务商请求快速档位" : "Request the fast tier from your provider" },
+      { value: "ultrafast", iconKind: "ultrafast", label: { id: "serviceTier.ultrafast.label", defaultMessage: "Ultrafast" },
+        description: chinese ? "向服务商请求超快档位" : "Request the ultrafast tier from your provider" },
+    ];
+    const select = async tier => {
+      if (choice.saving) return;
+      const current = ++version.current;
+      setError(null);
+      setChoice({ ...choice, saving: true });
+      try {
+        const saved = await bridge({ threadId, cwd, model, scope: choice.scope, tier });
+        if (saved?.scope !== choice.scope || saved.tier !== tier) throw new Error("Request speed changed");
+        if (version.current === current) setChoice({ ...saved, key });
+      } catch {
+        if (version.current === current) {
+          setChoice({ ...choice, saving: false });
+          setError(key);
+        }
+      }
+    };
+    const icon = choice.tier === "priority" ? "fast" : choice.tier;
+    const picker = React.createElement(Picker, {
+      ...props, serviceTierOptions: options, serviceTierOptionsLoading: choice.saving === true,
+      selectedServiceTier: choice.tier, onSelectServiceTier: select,
+      modelPickerTriggerConfig: props.modelPickerTriggerConfig && { ...props.modelPickerTriggerConfig, selectedServiceTierIconKind: icon },
+    });
+    return error === key ? React.createElement(React.Fragment, null, picker,
+      React.createElement("span", { role: "alert" }, chinese ? "请求速度保存失败，请重试。" : "Could not save the request speed. Try again.")) : picker;
+  };
   return runtime;
 }
