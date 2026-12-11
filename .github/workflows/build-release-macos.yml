@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      checkpoint_id: ${{ steps['local-checkpoint'].outputs.id }}
     permissions:
       contents: read
     env:
@@ -67,7 +68,22 @@ jobs:
         env:
           RELEASE_RUST_TOOLCHAIN: ${{ steps.rust.outputs.name }}
         run: printf 'RUSTUP_TOOLCHAIN=%s\n' "$RELEASE_RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Reuse local Rust targets on the physical Mac
+        if: inputs.runner == 'codex-panel-release'
+        run: |
+          set -euo pipefail
+          cache_root="$(dirname "$GITHUB_WORKSPACE")/.codex-panel-rust-targets"
+          for crate in runtime src-tauri; do
+            target="$GITHUB_WORKSPACE/$crate/target"
+            test ! -e "$target" && test ! -L "$target" || {
+              printf 'Expected a clean Cargo target path: %s\n' "$target" >&2
+              exit 1
+            }
+            mkdir -p "$cache_root/$crate"
+            ln -s "$cache_root/$crate" "$target"
+          done
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: inputs.runner != 'codex-panel-release'
         with:
           workspaces: |
             src-tauri -> target
@@ -85,30 +101,33 @@ jobs:
           mkdir -p "$RUNNER_TEMP/macos-build"
           tar -czf "$RUNNER_TEMP/macos-build/unsigned-app.tar.gz" -C src-tauri/target/universal-apple-darwin/release/bundle/macos "Codex Panel.app"
           cp "$RUNNER_TEMP/release-notes.md" "$RUNNER_TEMP/macos-build/release-notes.md"
+      - name: Keep checkpoint on the physical Mac
+        id: local-checkpoint
+        if: inputs.runner == 'codex-panel-release'
+        run: |
+          set -euo pipefail
+          # Independent jobs on this runner share the directory outside the checkout and job temp.
+          checkpoint_root="$(dirname "$GITHUB_WORKSPACE")/.codex-panel-release-checkpoints"
+          checkpoint_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$checkpoint_root"
+          find "$checkpoint_root" -mindepth 1 -maxdepth 1 -type d -name 'artifact-*' -mtime +30 -exec rm -rf {} +
+          mv "$RUNNER_TEMP/macos-build" "$checkpoint_root/artifact-$checkpoint_id"
+          printf 'id=%s\n' "$checkpoint_id" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         id: upload
+        if: inputs.runner != 'codex-panel-release'
         with:
           name: macos-build-${{ github.sha }}
           path: ${{ runner.temp }}/macos-build
           compression-level: 0
           overwrite: true
           if-no-files-found: error
-      - name: Keep checkpoint on the physical Mac
-        if: inputs.runner == 'codex-panel-release'
-        continue-on-error: true
-        env:
-          MACOS_BUILD_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-        run: |
-          test -n "$MACOS_BUILD_ARTIFACT_ID"
-          # Keep the uploaded checkpoint outside the job temp directory and checkout.
-          checkpoint_root="$(dirname "$GITHUB_WORKSPACE")/.codex-panel-release-checkpoints"
-          mkdir -p "$checkpoint_root"
-          find "$checkpoint_root" -mindepth 1 -maxdepth 1 -type d -name 'artifact-*' -mtime +1 -exec rm -rf {} +
-          mv "$RUNNER_TEMP/macos-build" "$checkpoint_root/artifact-$MACOS_BUILD_ARTIFACT_ID"
 
   package-macos:
     needs: build-macos
-    if: ${{ !cancelled() && needs['build-macos'].outputs.artifact_id != '' }}
+    if: >-
+      !cancelled() &&
+      (needs['build-macos'].outputs.checkpoint_id != '' || needs['build-macos'].outputs.artifact_id != '')
     runs-on: ${{ inputs.runner }}
     continue-on-error: ${{ inputs.runner == 'codex-panel-release' }}
     timeout-minutes: 30
@@ -129,29 +148,23 @@ jobs:
           node-version: 22
       - name: Install updater signer
         run: npm install --prefix "$RUNNER_TEMP/release-tools" --no-audit --no-fund --ignore-scripts --package-lock=false "@tauri-apps/cli@$(node -p 'require("./package.json").devDependencies["@tauri-apps/cli"]')"
-      - name: Restore checkpoint from the physical Mac
-        id: local-checkpoint
-        if: inputs.runner == 'codex-panel-release'
-        continue-on-error: true
-        env:
-          MACOS_BUILD_ARTIFACT_ID: ${{ needs['build-macos'].outputs.artifact_id }}
-        run: |
-          checkpoint="$(dirname "$GITHUB_WORKSPACE")/.codex-panel-release-checkpoints/artifact-$MACOS_BUILD_ARTIFACT_ID"
-          if [[ -s "$checkpoint/unsigned-app.tar.gz" && -f "$checkpoint/release-notes.md" ]]; then
-            cp -R "$checkpoint" "$RUNNER_TEMP/macos-build.local"
-            mv "$RUNNER_TEMP/macos-build.local" "$RUNNER_TEMP/macos-build"
-            printf 'restored=true\n' >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: steps['local-checkpoint'].outputs.restored != 'true'
+        if: inputs.runner != 'codex-panel-release'
         with:
           name: macos-build-${{ github.sha }}
           path: ${{ runner.temp }}/macos-build
       - name: Restore unsigned App and release notes
+        env:
+          MACOS_BUILD_CHECKPOINT_ID: ${{ needs['build-macos'].outputs.checkpoint_id }}
         run: |
+          set -euo pipefail
+          checkpoint="$RUNNER_TEMP/macos-build"
+          if [[ -n "$MACOS_BUILD_CHECKPOINT_ID" ]]; then
+            checkpoint="$(dirname "$GITHUB_WORKSPACE")/.codex-panel-release-checkpoints/artifact-$MACOS_BUILD_CHECKPOINT_ID"
+          fi
           mkdir -p "$RUNNER_TEMP/dmg-content" "$RUNNER_TEMP/release-assets"
-          tar -xzf "$RUNNER_TEMP/macos-build/unsigned-app.tar.gz" -C "$RUNNER_TEMP/dmg-content"
-          cp "$RUNNER_TEMP/macos-build/release-notes.md" "$RUNNER_TEMP/release-assets/release-notes.md"
+          tar -xzf "$checkpoint/unsigned-app.tar.gz" -C "$RUNNER_TEMP/dmg-content"
+          cp "$checkpoint/release-notes.md" "$RUNNER_TEMP/release-assets/release-notes.md"
       - name: Ad-hoc sign and verify App
         run: |
           APP="$RUNNER_TEMP/dmg-content/Codex Panel.app"

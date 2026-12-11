@@ -258,13 +258,14 @@ node() {
 
 test("macOS packaging restores the build checkpoint without installing or compiling the app again", () => {
   assert.equal(packageMacos.needs, "build-macos");
-  const shouldPackage = (artifactId, canceled = false) => expressionValue(packageMacos.if, {
+  const shouldPackage = (artifactId, checkpointId, canceled = false) => expressionValue(packageMacos.if, {
     cancelled: () => canceled,
-    needs: { "build-macos": { outputs: { artifact_id: artifactId } } },
+    needs: { "build-macos": { outputs: { artifact_id: artifactId, checkpoint_id: checkpointId } } },
   });
-  assert.equal(shouldPackage("201"), true);
-  assert.equal(shouldPackage(""), false);
-  assert.equal(shouldPackage("201", true), false);
+  assert.equal(shouldPackage("201", ""), true);
+  assert.equal(shouldPackage("", "123-1"), true);
+  assert.equal(shouldPackage("", ""), false);
+  assert.equal(shouldPackage("", "123-1", true), false);
 
   const buildUpload = buildMacos.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   const packageDownload = packageMacos.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
@@ -272,20 +273,20 @@ test("macOS packaging restores the build checkpoint without installing or compil
   assert.equal(buildUpload.with.path, "${{ runner.temp }}/macos-build");
   assert.deepEqual(packageDownload.with, { name: buildUpload.with.name, path: buildUpload.with.path });
   const keepLocal = buildMacos.steps.find(step => step.name === "Keep checkpoint on the physical Mac");
-  const restoreLocal = packageMacos.steps.find(step => step.name === "Restore checkpoint from the physical Mac");
-  assert.ok(buildMacos.steps.indexOf(keepLocal) > buildMacos.steps.indexOf(buildUpload));
-  assert.ok(packageMacos.steps.indexOf(restoreLocal) < packageMacos.steps.indexOf(packageDownload));
-  assert.equal(keepLocal.env.MACOS_BUILD_ARTIFACT_ID, "${{ steps.upload.outputs.artifact-id }}");
-  assert.equal(restoreLocal.env.MACOS_BUILD_ARTIFACT_ID, "${{ needs['build-macos'].outputs.artifact_id }}");
+  const restore = packageMacos.steps.find(step => step.name === "Restore unsigned App and release notes");
+  const rustCache = buildMacos.steps.find(step => step.uses?.startsWith("Swatinem/rust-cache@"));
+  const localRustTargets = buildMacos.steps.find(step => step.name === "Reuse local Rust targets on the physical Mac");
+  assert.ok(packageMacos.steps.indexOf(restore) > packageMacos.steps.indexOf(packageDownload));
+  assert.equal(restore.env.MACOS_BUILD_CHECKPOINT_ID, "${{ needs['build-macos'].outputs.checkpoint_id }}");
   for (const runner of ["codex-panel-release", "macos-15", "macos-15-intel"]) {
-    assert.equal(expressionValue(keepLocal.if, { inputs: { runner } }), runner === "codex-panel-release");
-    assert.equal(expressionValue(restoreLocal.if, { inputs: { runner } }), runner === "codex-panel-release");
+    const physical = runner === "codex-panel-release";
+    const context = { inputs: { runner } };
+    assert.equal(expressionValue(keepLocal.if, context), physical);
+    assert.equal(expressionValue(localRustTargets.if, context), physical);
+    assert.equal(expressionValue(buildUpload.if, context), !physical);
+    assert.equal(expressionValue(packageDownload.if, context), !physical);
+    assert.equal(expressionValue(rustCache.if, context), !physical);
   }
-  const downloads = (restored = "") => expressionValue(packageDownload.if, {
-    steps: { [restoreLocal.id]: { outputs: { restored } } },
-  });
-  assert.equal(downloads("true"), false);
-  assert.equal(downloads(), true);
   assert.equal(buildUpload.with["compression-level"], 0);
   const buildScripts = buildMacos.steps.map(step => step.run ?? "").join("\n");
   assert.equal(buildScripts.match(/\bnpm run tauri -- build\b/g)?.length, 1);
@@ -299,6 +300,7 @@ test("macOS packaging restores the build checkpoint without installing or compil
   assert.equal(packageUpload.with.name, "macos-release-${{ github.sha }}");
   assert.equal(packageUpload.with["compression-level"], 0);
   assert.equal(buildMacos.outputs.artifact_id, `\${{ steps.${buildUpload.id}.outputs.artifact-id }}`);
+  assert.equal(buildMacos.outputs.checkpoint_id, "${{ steps['local-checkpoint'].outputs.id }}");
   assert.equal(packageMacos.outputs.artifact_id, `\${{ steps.${packageUpload.id}.outputs.artifact-id }}`);
   assert.equal(macosWorkflow.on.workflow_call.outputs.artifact_id.value, "${{ jobs['package-macos'].outputs.artifact_id }}");
 });
@@ -324,27 +326,36 @@ test("macOS packaging restores the same App locally and from the checkpoint on r
     const checkpoint = run(preserve, workspace, { RUNNER_TEMP: buildTemp });
     assert.equal(checkpoint.status, 0, checkpoint.stderr);
     await cp(path.join(buildTemp, "macos-build"), uploaded, { recursive: true });
-    const artifact = { MACOS_BUILD_ARTIFACT_ID: "201" };
     const keepLocal = buildMacos.steps.find(step => step.name === "Keep checkpoint on the physical Mac").run;
-    const kept = run(keepLocal, workspace, { RUNNER_TEMP: buildTemp, GITHUB_WORKSPACE: workspace, ...artifact });
+    const githubOutput = path.join(buildTemp, "github-output");
+    const kept = run(keepLocal, workspace, {
+      RUNNER_TEMP: buildTemp, GITHUB_WORKSPACE: workspace, GITHUB_OUTPUT: githubOutput,
+      GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1",
+    });
     assert.equal(kept.status, 0, kept.stderr);
+    const checkpointOutput = await readFile(githubOutput, "utf8");
+    assert.equal(checkpointOutput, "id=123-1\n");
+    const checkpointId = checkpointOutput.trim().slice("id=".length);
     await rm(workspace, { recursive: true });
     await rm(buildTemp, { recursive: true });
     await mkdir(packageTemp);
-    const restoreLocal = packageMacos.steps.find(step => step.name === "Restore checkpoint from the physical Mac").run;
     const restore = packageMacos.steps.find(step => step.name === "Restore unsigned App and release notes").run;
-    const githubOutput = path.join(packageTemp, "github-output");
-    const otherWorkspace = path.join(directory, "other-runner", "workspace");
-    for (const packageWorkspace of [workspace, workspace, otherWorkspace]) {
-      await writeFile(githubOutput, "");
-      const local = run(restoreLocal, packageTemp, { GITHUB_WORKSPACE: packageWorkspace, GITHUB_OUTPUT: githubOutput, ...artifact });
-      assert.equal(local.status, 0, local.stderr);
-      const reused = (await readFile(githubOutput, "utf8")) === "restored=true\n";
-      assert.equal(reused, packageWorkspace === workspace);
-      if (!reused) {
+    const hostedWorkspace = path.join(directory, "hosted-runner", "workspace");
+    const missingLocal = run(restore, packageTemp, {
+      GITHUB_WORKSPACE: hostedWorkspace, MACOS_BUILD_CHECKPOINT_ID: checkpointId,
+    });
+    assert.notEqual(missingLocal.status, 0);
+    for (const [packageWorkspace, localId, attempt] of [
+      [workspace, checkpointId, "1"],
+      [workspace, checkpointId, "2"],
+      [hostedWorkspace, "", "1"],
+    ]) {
+      if (!localId) {
         await cp(uploaded, path.join(packageTemp, "macos-build"), { recursive: true });
       }
-      const restored = run(restore, packageTemp);
+      const restored = run(restore, packageTemp, {
+        GITHUB_WORKSPACE: packageWorkspace, MACOS_BUILD_CHECKPOINT_ID: localId, GITHUB_RUN_ATTEMPT: attempt,
+      });
       assert.equal(restored.status, 0, restored.stderr);
       const restoredExecutable = path.join(packageTemp, "dmg-content/Codex Panel.app/Contents/MacOS/panel");
       assert.equal(await readFile(restoredExecutable, "utf8"), "fixture executable\n");
@@ -353,7 +364,7 @@ test("macOS packaging restores the same App locally and from the checkpoint on r
       assert.equal(await readFile(path.join(packageTemp, "release-assets/release-notes.md"), "utf8"), "Fixture release notes\n");
       await rm(path.join(packageTemp, "dmg-content"), { recursive: true });
       await rm(path.join(packageTemp, "release-assets"), { recursive: true });
-      await rm(path.join(packageTemp, "macos-build"), { recursive: true });
+      await rm(path.join(packageTemp, "macos-build"), { recursive: true, force: true });
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
