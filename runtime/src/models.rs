@@ -28,7 +28,7 @@ pub(crate) async fn read_json(path: &Path, default: Value) -> Result<Value, ApiE
         Err(e) => Err(e.into()),
     }
 }
-async fn atomic_json(path: &Path, value: &Value) -> Result<(), ApiError> {
+pub(super) async fn atomic_json(path: &Path, value: &Value) -> Result<(), ApiError> {
     atomic_bytes(path, &serde_json::to_vec(value)?).await
 }
 async fn atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
@@ -74,16 +74,21 @@ fn writable(origin: &Value, layer: &Value) -> bool {
             && origin["file"] == layer["name"]["file"])
 }
 
+pub(super) fn panel_speed_model(slug: &str) -> bool {
+    static SUPPORTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:gpt-6[- ]astra|gpt-6\.1[- ]sol|gpt-6\.2[- ](?:astra|sol))$")
+            .unwrap()
+    });
+    SUPPORTED.is_match(slug)
+}
+
 pub fn ultrafast_catalog(catalog: &Value) -> Result<Value, ApiError> {
     let mut result = catalog.clone();
     let models = result["models"]
         .as_array_mut()
         .ok_or_else(|| invalid("Invalid Codex model catalog"))?;
-    let supported =
-        regex::Regex::new(r"(?i)^(?:gpt-6[- ]astra|gpt-6\.1[- ]sol|gpt-6\.2[- ](?:astra|sol))$")
-            .unwrap();
     for model in models {
-        if supported.is_match(model["slug"].as_str().unwrap_or("")) {
+        if panel_speed_model(model["slug"].as_str().unwrap_or("")) {
             let mut tiers = list(&model["service_tiers"]);
             for (id, name) in [("priority", "Fast"), ("ultrafast", "Ultrafast")] {
                 if !tiers.iter().any(|v| v["id"] == id) {

@@ -115,6 +115,8 @@
   let usageAnimationMode = "smooth";
   let usageAnimationMinSpeed = 5;
   let usageAnimationMaxSpeed = 40;
+  let customRequestSpeedEnabled = false;
+  let requestSpeedMenu = null;
   let quickPhrasesPanel = null;
   let quickPhrasesDialog = null;
   let quickPhrasesRepositoryPicker = null;
@@ -263,6 +265,14 @@
     style.id = STYLE_ID;
     style.setAttribute(OWNED_ATTRIBUTE, "true");
     style.textContent = `
+      .codex-panel-request-speed { padding: 6px 8px 8px; border-bottom: 1px solid var(--color-border-overlay, color-mix(in srgb,currentColor 12%,transparent)); }
+      .codex-panel-request-speed-label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--color-token-text-secondary, GrayText); }
+      .codex-panel-request-speed-options { display: flex; gap: 4px; }
+      .codex-panel-request-speed button { flex: 1; padding: 4px 8px; border-radius: 6px; font: inherit; font-size: 13px; color: inherit; }
+      .codex-panel-request-speed button:hover, .codex-panel-request-speed button[aria-checked="true"] { background: var(--color-token-bg-tertiary, color-mix(in srgb,currentColor 12%,transparent)); }
+      .codex-panel-request-speed button[aria-checked="true"] { font-weight: 600; box-shadow: inset 0 0 0 1px currentColor; }
+      .codex-panel-request-speed button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+      .codex-panel-request-speed [role="status"]:empty { display: none; }
       #${QUICK_PHRASES_ID}, .codex-panel-phrases-dialog {
         color: var(--color-token-foreground, CanvasText); font: inherit; font-size: 14px; line-height: 1.5;
       }
@@ -2749,6 +2759,10 @@
       setThreadUsageVisible(message.showThreadUsage !== false);
       window.__codexPanelProviderQuotaV1__?.setEnabled(message.customProviderQuotaFix === true);
       window.__codexPanelProviderUltrafastV1__?.setEnabled(message.customProviderUltrafast === true);
+      if (customRequestSpeedEnabled !== (message.customProviderUltrafast === true)) {
+        customRequestSpeedEnabled = message.customProviderUltrafast === true;
+        syncRequestSpeedMenu();
+      }
       window.__codexPanelDotEntryV1__?.setEnabled(message.showCustomProviderDot === true);
       window.__codexPanelProjectlessChatV1__?.setEnabled(message.defaultProjectlessChat === true);
       window.__codexPanelForceReloadSkillsV1__?.setEnabled(message.showForceReloadSkills === true);
@@ -3053,6 +3067,7 @@
 
   function scheduleRefresh() {
     if (destroyed) return;
+    syncRequestSpeedMenu();
     syncUsageBannerVisibility();
     syncQuickPhrases();
     if (reattachTimer !== null) return;
@@ -3342,7 +3357,7 @@
     return null;
   }
 
-  function requestQuickPhraseRpc(hostId, method, params, timeout = 10_000) {
+  function requestComposerRpc(hostId, method, params, timeout = 10_000) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const finish = (error, result) => {
@@ -3366,6 +3381,134 @@
     });
   }
 
+  function requestSpeedContext(menu) {
+    const trigger = document.getElementById(menu.getAttribute("aria-labelledby"));
+    if (!trigger?.closest("[data-codex-composer-root]")) return null;
+    const key = Object.keys(menu).find(name => name.startsWith("__reactFiber$"));
+    let owner = menu[key];
+    // 宿主可能已提交另一棵 React 树，按当前菜单读取模型和目标主机。
+    let root = owner;
+    while (root?.return) root = root.return;
+    if (root?.alternate && root.stateNode?.current === root.alternate) owner = owner.alternate;
+    let picker, host, executionHost, threadId, cwd;
+    for (let fiber = owner; fiber; fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (!props) continue;
+      if (typeof props.model === "string" && Array.isArray(props.serviceTierOptions)) picker ??= props;
+      executionHost ??= props.executionTargetHostId;
+      host ??= props.permissionsHostId ?? props.hostId;
+      threadId ??= props.conversationId;
+      cwd ??= props.permissionsCwdOverride ?? props.defaultCwd;
+    }
+    if ((executionHost ?? host) !== "local" || !picker || picker.serviceTierOptionsLoading || picker.serviceTierOptions.length) return null;
+    return { model: picker.model, cwd: cwd ?? null, threadId: normalizeThreadId(threadId) || null };
+  }
+
+  function clearRequestSpeedMenu() {
+    requestSpeedMenu?.events.abort();
+    requestSpeedMenu?.group?.remove();
+    requestSpeedMenu = null;
+  }
+
+  async function mountRequestSpeedMenu(state, context) {
+    const call = extra => requestComposerRpc("local", "codexPanel/requestSpeed", { ...context, ...extra });
+    const selection = await call({});
+    if (!selection?.scope || requestSpeedMenu !== state || !state.menu.isConnected) return;
+    installStyles();
+    const group = document.createElement("div");
+    state.group = group;
+    group.className = "codex-panel-request-speed";
+    group.setAttribute(OWNED_ATTRIBUTE, "true");
+    group.setAttribute("role", "group");
+    const label = hostText("自定义 API 请求速度", "Custom API request speed");
+    group.setAttribute("aria-label", label);
+    group.title = hostText("应用于此服务和模型。实际档位由服务商决定。", "Applies to this provider and model. The provider determines the actual tier.");
+    const heading = document.createElement("span");
+    heading.className = "codex-panel-request-speed-label";
+    heading.textContent = label;
+    const choices = document.createElement("div");
+    choices.className = "codex-panel-request-speed-options";
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    group.append(heading, choices, status);
+    const buttons = [];
+    let saving = false;
+    for (const [tier, name] of [[null, hostText("默认", "Default")], ["priority", "Fast"], ["ultrafast", "Ultrafast"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.tabIndex = -1;
+      button.className = "cursor-interaction";
+      button.setAttribute("role", "menuitemradio");
+      button.setAttribute("aria-checked", String(selection.tier === tier));
+      button.textContent = name;
+      button.addEventListener("click", async event => {
+        event.stopPropagation();
+        if (saving) return;
+        saving = true;
+        group.setAttribute("aria-busy", "true");
+        status.textContent = "";
+        try {
+          const saved = await call({ tier, scope: selection.scope });
+          if (saved?.scope !== selection.scope || saved.tier !== tier) throw new Error("Selection changed");
+          for (const item of buttons) item.setAttribute("aria-checked", String(item === button));
+        } catch {
+          status.textContent = hostText("保存失败，请重新打开菜单后重试。", "Could not save. Reopen the menu and try again.");
+        } finally {
+          saving = false;
+          group.removeAttribute("aria-busy");
+        }
+      });
+      buttons.push(button);
+      choices.append(button);
+    }
+    state.menu.prepend(group);
+    // Codex 在菜单上层捕获方向键。只处理本菜单的焦点交接，其余按键交给宿主。
+    window.addEventListener("keydown", event => {
+      if (!state.menu.contains(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
+      const index = buttons.indexOf(document.activeElement);
+      if (index >= 0 && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        event.stopPropagation();
+        buttons[index].click();
+        return;
+      }
+      if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+      const native = Array.from(state.menu.querySelectorAll('[role^="menuitem"]'))
+        .filter(item => !group.contains(item) && item.getClientRects().length && item.getAttribute("aria-disabled") !== "true");
+      let next;
+      if (index >= 0) {
+        if (event.key === "ArrowDown") next = native[0];
+        else if (event.key === "ArrowUp") next = native.at(-1);
+        else next = buttons[(index + (event.key === "ArrowRight" ? 1 : buttons.length - 1)) % buttons.length];
+      } else if ((event.key === "ArrowUp" && document.activeElement === native[0])
+        || (event.key === "ArrowDown" && (document.activeElement === native.at(-1) || document.activeElement === state.menu))) {
+        next = buttons.find(item => item.getAttribute("aria-checked") === "true");
+      }
+      if (!next) return;
+      event.preventDefault();
+      event.stopPropagation();
+      next.focus();
+    }, { capture: true, signal: state.events.signal });
+  }
+
+  function syncRequestSpeedMenu() {
+    let menu, context;
+    if (customRequestSpeedEnabled) {
+      for (const candidate of document.querySelectorAll('[role="menu"][data-state="open"][aria-labelledby]')) {
+        context = requestSpeedContext(candidate);
+        if (context) { menu = candidate; break; }
+      }
+    }
+    const key = context && JSON.stringify(context);
+    if (requestSpeedMenu?.menu === menu && requestSpeedMenu?.key === key) return;
+    clearRequestSpeedMenu();
+    if (!menu) return;
+    const state = { menu, key, events: new AbortController(), group: null };
+    requestSpeedMenu = state;
+    // 老版核心或未通过 Panel 启动时不会提供这个命令；重新打开菜单会重新检测。
+    void mountRequestSpeedMenu(state, context).catch(() => {});
+  }
+
   async function quickPhraseSkills(composer, projectId, workspaceLookup) {
     let client, hostId, cwd;
     for (const props of quickPhraseComposerProps(composer)) {
@@ -3386,7 +3529,7 @@
     });
     let result = query?.state.data;
     if (!result?.data?.some(entry => entry.skills?.length)) {
-      result = query ? await query.fetch() : await requestQuickPhraseRpc(host, "skills/list", cwds.length ? { cwds } : {});
+      result = query ? await query.fetch() : await requestComposerRpc(host, "skills/list", cwds.length ? { cwds } : {});
     }
     const skills = new Map();
     for (const entry of result?.data ?? []) {
@@ -3988,7 +4131,7 @@
   }
 
   function quickPhraseThreadWorkspace(lookup, hostId) {
-    return lookup.workspace ??= requestQuickPhraseRpc(hostId, "thread/read", { threadId: lookup.threadId, includeTurns: false }, 3_000)
+    return lookup.workspace ??= requestComposerRpc(hostId, "thread/read", { threadId: lookup.threadId, includeTurns: false }, 3_000)
       .then(({ thread }) => thread?.id === lookup.threadId && typeof thread.cwd === "string" ? thread.cwd : "")
       .catch(() => "");
   }
@@ -4867,6 +5010,7 @@
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    clearRequestSpeedMenu();
     disposeQuickPhraseLabels?.();
     disposeQuickPhraseLabels = null;
     quickPhraseLabelsController = null;

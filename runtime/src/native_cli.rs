@@ -1,5 +1,6 @@
-use crate::{models_adapter, ApiError};
+use crate::{models, models_adapter, ApiError};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -181,30 +182,35 @@ impl Proxy {
         Ok(())
     }
 
-    async fn query_thread(&self, thread: &str) -> Result<Value, ApiError> {
+    async fn query(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ApiError> {
         let id = format!("{}{}", self.private_prefix, uuid::Uuid::new_v4());
         let (send, receive) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), Some(send));
-        let request = json!({"id":id,"method":"thread/read","params":{"threadId":thread,"includeTurns":false}});
+        let request = json!({"id":id,"method":method,"params":params});
         if let Err(error) = self.send(&line(&request)?).await {
             self.pending.lock().await.remove(&id);
             return Err(error);
         }
         let result = async {
-            let response = tokio::time::timeout(Duration::from_secs(30), receive)
+            let response = tokio::time::timeout(timeout, receive)
                 .await
                 .map_err(|_| {
                     ApiError::new(
                         504,
                         "NATIVE_CLI_THREAD",
-                        "Timed out reading the resumed thread",
+                        format!("Timed out waiting for {method}"),
                     )
                 })?
                 .map_err(|_| {
                     ApiError::new(
                         502,
                         "NATIVE_CLI_THREAD",
-                        "Native CLI exited while reading the thread",
+                        format!("Native CLI exited during {method}"),
                     )
                 })?;
             if response.get("error").is_some() {
@@ -213,10 +219,10 @@ impl Proxy {
                     "NATIVE_CLI_THREAD",
                     response["error"]["message"]
                         .as_str()
-                        .unwrap_or("Unable to read the resumed thread"),
+                        .unwrap_or("Native CLI request failed"),
                 ));
             }
-            Ok(response["result"]["thread"].clone())
+            Ok(response["result"].clone())
         }
         .await;
         // 已发出的内部 ID 保留到连接结束，超时或重复响应也不能泄漏到原生客户端。
@@ -226,13 +232,147 @@ impl Proxy {
         result
     }
 
-    async fn prepare(&self, message: &mut Value) -> Result<bool, ApiError> {
-        let bytes = match tokio::fs::read(&self.settings.preferences).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
+    async fn speed_enabled(&self) -> Result<bool, ApiError> {
+        let prefs = models::read_json(&self.settings.preferences, Value::Null).await?;
+        Ok(prefs["customProviderUltrafast"] == true)
+    }
+
+    async fn request_speed_scope(&self, params: &Value) -> Result<Option<String>, ApiError> {
+        if !self.speed_enabled().await? {
+            return Ok(None);
+        }
+        // 预热会话也能通过 thread/read 取得实际模型和服务商。协作模式显式指定的模型优先。
+        let thread = if let Some(id) = params["threadId"].as_str() {
+            self.query(
+                "thread/read",
+                json!({"threadId":id,"includeTurns":false}),
+                Duration::from_secs(3),
+            )
+            .await?["thread"]
+                .clone()
+        } else {
+            Value::Null
         };
-        if serde_json::from_slice::<Value>(&bytes)?["customProviderUltrafast"] != true {
+        let Some(model) = params["collaborationMode"]["settings"]["model"]
+            .as_str()
+            .or(params["model"].as_str())
+            .or(thread["model"].as_str())
+            .filter(|model| models::panel_speed_model(model))
+        else {
+            return Ok(None);
+        };
+        let cwd = params["cwd"].as_str().or(thread["cwd"].as_str());
+        let response = self
+            .query(
+                "config/read",
+                json!({"cwd":cwd,"includeLayers":false}),
+                Duration::from_secs(3),
+            )
+            .await?;
+        let config = &response["config"];
+        let provider = thread["modelProvider"]
+            .as_str()
+            .or(config["model_provider"].as_str());
+        let Some(provider) = provider.filter(|name| *name != "openai") else {
+            return Ok(None);
+        };
+        let Some(url) = config["model_providers"][provider]["base_url"]
+            .as_str()
+            .and_then(|address| reqwest::Url::parse(address).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+        else {
+            return Ok(None);
+        };
+        let Some(host) = url.host_str() else {
+            return Ok(None);
+        };
+        let host = host.trim_end_matches('.');
+        if ["openai.com", "chatgpt.com"]
+            .iter()
+            .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        {
+            return Ok(None);
+        }
+        // 同名服务商换端点后重新选档。目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
+        Ok(Some(hex::encode(Sha256::digest(serde_json::to_vec(&(
+            provider,
+            url.as_str(),
+            model,
+        ))?))))
+    }
+
+    async fn request_speed(&self, params: &Value) -> Result<Value, ApiError> {
+        let scope = self.request_speed_scope(params).await?;
+        if params.get("tier").is_some()
+            && (scope.is_none() || scope.as_deref() != params["scope"].as_str())
+        {
+            return Err(ApiError::new(
+                409,
+                "REQUEST_SPEED",
+                "Provider or model changed",
+            ));
+        }
+        let Some(scope) = scope else {
+            return Ok(Value::Null);
+        };
+        let directory = self.settings.data.join("request-speed");
+        let path = directory.join(format!("{scope}.json"));
+        let tier = if let Some(tier) = params.get("tier") {
+            if tier.is_null() {
+                match tokio::fs::remove_file(&path).await {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
+            } else if matches!(tier.as_str(), Some("priority" | "ultrafast")) {
+                tokio::fs::create_dir_all(&directory).await?;
+                models::atomic_json(&path, tier).await?;
+            } else {
+                return Err(ApiError::new(400, "REQUEST_SPEED", "Unknown request speed"));
+            }
+            tier.clone()
+        } else {
+            models::read_json(&path, Value::Null).await?
+        };
+        Ok(json!({"scope":scope,"tier":tier}))
+    }
+
+    async fn has_request_speeds(&self) -> bool {
+        // 选回默认后目录可能为空，此时发送不需要向核心查询会话和配置。
+        match tokio::fs::read_dir(self.settings.data.join("request-speed")).await {
+            Ok(mut entries) => matches!(entries.next_entry().await, Ok(Some(_))),
+            Err(_) => false,
+        }
+    }
+
+    async fn forward_turn(&self, raw: Vec<u8>, mut message: Value) -> Result<(), ApiError> {
+        let params = &message["params"];
+        // 当前轮次已有原生选择时沿用它。逐轮覆盖也适用于先预热、后在草稿中选档的情况。
+        if params["serviceTierForTurn"].is_null()
+            && params["serviceTier"].is_null()
+            && params["threadId"].is_string()
+            && self.has_request_speeds().await
+        {
+            let selection = json!({"threadId":params["threadId"],"model":params["model"],
+                "collaborationMode":params["collaborationMode"],"cwd":params["cwd"]});
+            match self.request_speed(&selection).await {
+                Ok(choice) if matches!(choice["tier"].as_str(), Some("priority" | "ultrafast")) => {
+                    message["params"]["serviceTierForTurn"] = choice["tier"].clone();
+                    self.send(&line(&message)?).await?;
+                    self.record(&message, false).await;
+                    return Ok(());
+                }
+                Err(error) => eprintln!("Unable to resolve custom request speed: {error}"),
+                _ => (),
+            }
+        }
+        self.send(&raw).await?;
+        self.record(&message, false).await;
+        Ok(())
+    }
+
+    async fn prepare(&self, message: &mut Value) -> Result<bool, ApiError> {
+        if !self.speed_enabled().await? {
             return Ok(false);
         }
         let params = &message["params"];
@@ -251,7 +391,14 @@ impl Proxy {
             let id = params["threadId"].as_str().ok_or_else(|| {
                 ApiError::new(400, "NATIVE_CLI_THREAD", "Missing resumed thread ID")
             })?;
-            let thread = self.query_thread(id).await?;
+            let response = self
+                .query(
+                    "thread/read",
+                    json!({"threadId":id,"includeTurns":false}),
+                    Duration::from_secs(30),
+                )
+                .await?;
+            let thread = &response["thread"];
             cwd = cwd.or_else(|| thread["cwd"].as_str().map(PathBuf::from));
             provider = provider.or_else(|| thread["modelProvider"].as_str().map(str::to_owned));
         }
@@ -294,8 +441,9 @@ impl Proxy {
             status["catalogApplications"] =
                 json!(status["catalogApplications"].as_u64().unwrap_or(0) + 1);
         }
-        status["serviceTier"] = message["params"]["serviceTier"]
+        status["serviceTier"] = message["params"]["serviceTierForTurn"]
             .as_str()
+            .or(message["params"]["serviceTier"].as_str())
             .filter(|tier| {
                 matches!(
                     *tier,
@@ -408,7 +556,17 @@ async fn run_stdio(
                 break;
             }
             let message = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
-            if message.get("id").is_some()
+            if message.get("id").is_some() && message["method"] == "codexPanel/requestSpeed" {
+                let response = match writer.request_speed(&message["params"]).await {
+                    Ok(choice) => json!({"id":message["id"],"result":choice}),
+                    Err(error) => {
+                        json!({"id":message["id"],"error":{"code":-32000,"message":error.message}})
+                    }
+                };
+                writer.publish(&line(&response)?).await?;
+            } else if message.get("id").is_some() && message["method"] == "turn/start" {
+                writer.forward_turn(raw, message).await?;
+            } else if message.get("id").is_some()
                 && matches!(
                     message["method"].as_str(),
                     Some("thread/start" | "thread/resume")
@@ -522,8 +680,11 @@ for raw in sys.stdin.buffer:
  try: message=json.loads(raw)
  except: message={}
  if message.get('method') == 'thread/read':
-  print(json.dumps({'id':message['id']+'-unmatched','result':'unmatched-private-prefix'}),flush=True)
-  print(json.dumps({'id':message['id'],'result':{'thread':{'cwd':os.getcwd(),'modelProvider':'fixture'}}}),flush=True)
+  if message['params']['threadId']=='fixture-thread':
+   print(json.dumps({'id':message['id']+'-unmatched','result':'unmatched-private-prefix'}),flush=True)
+  print(json.dumps({'id':message['id'],'result':{'thread':{'cwd':os.getcwd(),'modelProvider':'fixture','model':'gpt-6.1-sol'}}}),flush=True)
+ elif message.get('method') == 'config/read':
+  print(json.dumps({'id':message['id'],'result':{'config':{'model_provider':'fixture','model_providers':{'fixture':{'base_url':'http://127.0.0.1:1/v1'}}}}}),flush=True)
  else:
   sys.stdout.buffer.write(raw)
   sys.stdout.buffer.flush()
@@ -589,6 +750,34 @@ for raw in sys.stdin.buffer:
             if method == "thread/start" {
                 assert_eq!(actual["params"]["config"]["model_reasoning_effort"], "high");
             }
+        }
+        // 先预热、再从草稿选档时，最终轮次仍须收到所选速度；重开菜单读回同一值。
+        let mut exchange = async |method: &str, params: Value| {
+            let message = json!({"id":"speed-check","method":method,"params":params});
+            output.write_all(&line(&message).unwrap()).await.unwrap();
+            let mut received = String::new();
+            input.read_line(&mut received).await.unwrap();
+            let reply: Value = serde_json::from_str(&received).unwrap();
+            assert_eq!(reply["id"], "speed-check");
+            reply
+        };
+        let draft = json!({"model":"gpt-6.1-sol"});
+        let method = "codexPanel/requestSpeed";
+        let initial = exchange(method, draft.clone()).await;
+        assert!(initial["result"]["tier"].is_null());
+        let scope = &initial["result"]["scope"];
+        assert!(scope.is_string());
+        for tier in [json!("priority"), json!("ultrafast"), Value::Null] {
+            let mut select = draft.clone();
+            select["scope"] = scope.clone();
+            select["tier"] = tier.clone();
+            assert_eq!(exchange(method, select).await["result"]["tier"], tier);
+            assert_eq!(
+                exchange(method, draft.clone()).await["result"]["tier"],
+                tier
+            );
+            let turn = exchange("turn/start", json!({"threadId":"prewarmed-thread"})).await;
+            assert_eq!(turn["params"]["serviceTierForTurn"], tier);
         }
         let explicit = " { \"id\": null, \"method\": \"thread/start\", \"params\": { \"config\": { \"model_catalog_json\": null } } }\n";
         output.write_all(explicit.as_bytes()).await.unwrap();
