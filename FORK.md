@@ -788,6 +788,7 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ## 底部终端布局（本次恢复，等待上游吸收）
 
+- Build 36969 的新版工作区已移除 `MainContentLayout`。终端适配通过原生布局标记、根组件和右侧标签渲染器识别工作区。注入点复用外层组件中由同一原生 hook 和路由键取得的作用域。整包副本的 26,965 个模块通过适配准备。隔离 Chromium 使用该包的改写结果，核对打开、收起、复用会话及右侧面板状态。安装版终端和真实 PTY 另行核验。
 - 目的与入口：「偏好设置 → 常用 → 终端布局」复用相邻原生设置展示项的下拉控件，提供「跟随 Codex」（`system`）、「底部」（`bottom`，默认）与「右侧」（`right`）；通过 `set_terminal_layout` 保存 `terminalLayout` 枚举，连接且终端适配就绪后经现有心跳即时切换，通常在两秒内；不标记需重启，不刷新界面或重建适配缓存。新版仅有原生右侧终端时，跟随 Codex 和右侧均用原生右侧布局；旧版保留原生双布局实现、默认位置及能力限制。新旧路径都迁移已有终端标签，保留会话 ID、内容标识与标签状态，不重新创建或关闭会话。
 - 不变量：独立底部 controller 与右侧文件标签并存；复用原生终端会话、标签渲染和上边缘缩放，不重建 PTY。收起保留会话，关闭单标签仍走原生关闭与撤销路径；底部操作不得修改右侧活动文件或全宽状态。完全保留原生及用户配置的终端快捷键，不额外拦截或添加按键，不写用户的 keybindings 文件。
 - 代码与打包：`launcher/src/App.tsx` → `src-tauri/src/main.rs` 保存 `terminalLayout` → `runtime/src/injector/bridge.rs` 心跳 → `inject/codex-panel.user.js` 调用终端运行时 `setLayout`；`runtime/src/injector/adapters.rs` 注册 `terminal`，`runtime/src/injector/terminal.rs` 改写原生工厂并提供响应式布局读取。新版通过原生 detach、signals 及 replace 重绑目标渲染闭包，旧版使用原生 `moveTabTo`；`runtime/src/injector/assets/terminal_runtime.js` 编译嵌入 Rust runtime，图谱入口保留在 `launcher/src/NativeAdapterGraph.tsx`。`scripts/prepare-rust-app.mjs` 打包原生 runtime，不再携带 Node 或主机 `.mjs`；原 `scripts/codex-rspack-terminal.mjs`、`scripts/codex-terminal-runtime.mjs` 与 injector 保留作开发和差分验证参考。定位仍遵循原生语法绑定、导出与调用关系，不按模块 ID 或代码位置匹配。

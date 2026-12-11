@@ -482,6 +482,9 @@ impl Ast {
             return Some(*binding);
         }
         let name = self.field(id, "name").as_str()?;
+        self.binding_at(id, name)
+    }
+    pub fn binding_at(&self, id: Id, name: &str) -> Option<usize> {
         let mut scope = Some(self.nodes[id].scope);
         while let Some(index) = scope {
             if let Some(binding) = self.scopes[index].names.get(name) {

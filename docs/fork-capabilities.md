@@ -50,6 +50,10 @@ Open the **Preferences → General → 终端布局** (Terminal layout) dropdown
 
 The bottom terminal can remain open while you view files in the right sidebar. It uses native terminal sessions and tab controls: open and close terminal tabs as usual, and drag the upper edge to adjust the panel height. Hiding the panel keeps its sessions; closing a tab follows Codex's native close behavior.
 
+On macOS arm64 Codex Build 36969, the bottom terminal mounts in the updated workspace. An isolated browser replay of the patched workspace and toggle from that build verified opening, hiding, and reopening the same session.
+
+在 macOS arm64 版 Codex Build 36969 中，底部终端挂载到新版工作区。用该版本的工作区和终端操作模块做了隔离浏览器复放，验证了打开、收起和重新显示同一会话。
+
 Packaged builds retain the connection when the main window briefly disappears during an adaptation reload, preventing the terminal from staying on the right despite choosing Bottom.
 
 The **底部终端** (Bottom terminal) node shows its state in the adaptation graph and shares the per-module cache contract below. Packaged builds use the Rust adapter and embedded renderer resources; Node sources remain for development checks. Isolated replays of native build 30866 and build 27194 factories retain terminal sessions and tab state through layout switches without closing sessions. Installed-App behavior, real PTYs, cross-platform device checks and session restoration after restarting Codex remain separate verification steps.

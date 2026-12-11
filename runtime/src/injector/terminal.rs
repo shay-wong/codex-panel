@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const RUNTIME: &str = "globalThis.__codexPanelBottomTerminalV1__";
 const MARKER: &str = "/* codex-panel-bottom-terminal */";
+const WORKSPACE_LAYOUT: &str = "data-app-shell-workspace-layout";
 
 fn failure(message: &str) -> ApiError {
     ApiError::new(422, "NATIVE_TERMINAL", message)
@@ -59,6 +60,16 @@ fn member(ast: &Ast, node: Id, name: &str) -> bool {
 }
 fn has_property(ast: &Ast, node: Id, names: &[&str]) -> bool {
     names.iter().all(|name| ast.property(node, name).is_some())
+}
+fn same_reference(ast: &Ast, left: Id, right: Id) -> bool {
+    let left = ast.unwrap(left);
+    let right = ast.unwrap(right);
+    ast.same_binding(left, right)
+        || (ast.kind(left) == "MemberExpression"
+            && ast.kind(right) == "MemberExpression"
+            && ast.name(left) == ast.name(right)
+            && ast.child(left, "object").zip(ast.child(right, "object"))
+                .is_some_and(|(left, right)| ast.same_binding(left, right)))
 }
 fn replace(ast: &Ast, node: Id, text: String) -> Edit {
     Edit {
@@ -996,10 +1007,47 @@ fn renderer(ast: &Ast) -> Result<Option<String>, ApiError> {
     )?))
 }
 
+fn workspace_scope(ast: &Ast, root: Id, container: Id, observed_scope: Id) -> Result<Id, ApiError> {
+    let message = "Native workspace scope is unavailable";
+    let visible = |node| {
+        ast.binding(node).is_some_and(|binding| {
+            ast.name(node)
+                .is_some_and(|name| ast.binding_at(container, &name) == Some(binding))
+        })
+    };
+    if visible(observed_scope) {
+        return Ok(observed_scope);
+    }
+
+    // The layout calculation can use its own binding for the same route scope as the root.
+    let binding = need(ast.binding(observed_scope), message)?;
+    let scope_call = need(ast.binding_init(binding), message)?;
+    let hook = need(callee(ast, ast.unwrap(scope_call)), message)?;
+    let route = need(argument(ast, ast.unwrap(scope_call), 0), message)?;
+    let mut scopes = Vec::new();
+    for declaration in ast.all(root, |node| {
+        ast.kind(node) == "VariableDeclarator" && function(ast, node) == Some(root)
+    }) {
+        let Some(init) = ast.child(declaration, "init").map(|node| ast.unwrap(node)) else {
+            continue;
+        };
+        let matches_scope = ast.kind(init) == "CallExpression"
+            && callee(ast, init).is_some_and(|node| same_reference(ast, node, hook))
+            && argument(ast, init, 0).is_some_and(|node| same_reference(ast, node, route));
+        if matches_scope {
+            scopes.extend(ast.child(declaration, "id").filter(|node| visible(*node)));
+        }
+    }
+    unique(scopes, message)
+}
+
 fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, ApiError> {
+    if !ast.source.contains(WORKSPACE_LAYOUT) {
+        return Ok(None);
+    }
     let shells = ast.all(ast.root, |node| {
         ast.kind(node) == "ObjectExpression"
-            && has_property(ast, node, &["Root", "MainContentLayout", "RightPanelTabs"])
+            && has_property(ast, node, &["Root", "RightPanelTabs"])
     });
     if shells.is_empty() {
         return Ok(None);
@@ -1019,7 +1067,7 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
     let workspace_prop = unique(
         ast.all(root, |node| {
             ast.kind(node) == "Property"
-                && ast.name(node).as_deref() == Some("data-app-shell-workspace-layout")
+                && ast.name(node).as_deref() == Some(WORKSPACE_LAYOUT)
         }),
         "Native workspace layout is unavailable",
     )?;
@@ -1097,7 +1145,7 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
                     member(ast, node, "activeTab$")
                         && ast
                             .child(ast.unwrap(node), "object")
-                            .is_some_and(|node| ast.text(node) == ast.text(native_controller))
+                            .is_some_and(|node| same_reference(ast, node, native_controller))
                 })
         })
         .collect::<Vec<_>>();
@@ -1106,10 +1154,11 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
         .filter_map(|read| ast.child(callee(ast, read)?, "object"))
         .map(|scope| (ast.binding(scope), scope))
         .collect::<BTreeMap<_, _>>();
-    let scope = unique(
+    let observed_scope = unique(
         scopes.into_values().collect(),
         "Native workspace scope is unavailable",
     )?;
+    let scope = workspace_scope(ast, root, container, observed_scope)?;
     let signal_read = unique(
         calls(ast, ast.root)
             .into_iter()
@@ -1217,6 +1266,17 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
     )?))
 }
 
+pub fn candidate(source: &str) -> bool {
+    [
+        "toggleTerminal",
+        "panelId",
+        WORKSPACE_LAYOUT,
+        "data-app-shell-tab-panel-controller",
+    ]
+    .iter()
+    .any(|term| source.contains(term))
+}
+
 pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<String>, ApiError> {
     if source.contains(MARKER) {
         return Ok(None);
@@ -1228,15 +1288,7 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         let ast = context.ast(module)?;
         return Ok(legacy_terminal(&ast)?.map(|source| format!("{source}{MARKER}")));
     }
-    if ![
-        "toggleTerminalPanel",
-        "panelId",
-        "MainContentLayout",
-        "data-app-shell-tab-panel-controller",
-    ]
-    .iter()
-    .any(|term| source.contains(term))
-    {
+    if !candidate(source) {
         return Ok(None);
     }
     let ast = context.ast(module)?;

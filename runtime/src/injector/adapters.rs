@@ -839,14 +839,7 @@ fn candidate(feature: &str, source: &str) -> bool {
         }
         "forceReloadSkills" => source.contains("providePlanCommand"),
         "recommendedModelTiers" => super::recommendations::candidate(source),
-        "terminal" => [
-            "toggleTerminal",
-            "panelId",
-            "MainContentLayout",
-            "data-app-shell-tab-panel-controller",
-        ]
-        .iter()
-        .any(|term| source.contains(term)),
+        "terminal" => super::terminal::candidate(source),
         _ => false,
     }
 }
