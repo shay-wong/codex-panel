@@ -23,9 +23,12 @@ const versionSyncFiles = new Set([
 ]);
 const usage = [
   "npm run package  # push the release commit and tag, build both platforms, and publish on GitHub",
-  "npm run package -- <vX.Y.Z-fork> --windows-run <actions-run-id> [--publish]",
-  "npm run package -- <vX.Y.Z-fork> --windows-installer <signed-exe> --build-number <number> [--publish]",
-  "npm run package -- <vX.Y.Z-fork> --upload-only <package-directory> [--publish]",
+  "npm run package -- <X.Y.Z-fork>  # run the same release with a specified version",
+  "npm run package -- <X.Y.Z-fork> --windows-run <actions-run-id> [--publish]",
+  "npm run package -- <X.Y.Z-fork> --windows-installer <signed-exe> --build-number <number> [--publish]",
+  "npm run package -- <X.Y.Z-fork> --upload-only <package-directory> [--publish]",
+  "",
+  "The version may start with v.",
 ].join("\n");
 
 const env = { ...process.env };
@@ -62,7 +65,7 @@ function tagUsesLocalPackaging(ref) {
   return git("for-each-ref", "--format=%(objecttype) %(trailers:key=Codex-Panel-Packaging,valueonly)", ref) === "tag local";
 }
 
-function automaticSource(releases) {
+function automaticSource(releases, requestedTag) {
   const commit = git("rev-parse", "HEAD^{commit}");
   const branch = git("rev-parse", "--abbrev-ref", "HEAD");
   const remoteRefs = new Map(git("ls-remote", repositoryUrl, "refs/tags/v*-fork", "refs/tags/v*-fork^{}")
@@ -73,6 +76,7 @@ function automaticSource(releases) {
   const stable = releases.filter(release => !release.draft && !release.prerelease);
   const synced = versionSyncSource(commit);
   const published = stable.find(release => {
+    if (requestedTag && release.tag_name !== requestedTag) return false;
     const ref = `refs/tags/${release.tag_name}`;
     const releasedCommit = remoteRefs.get(ref + "^{}") ?? remoteRefs.get(ref);
     return forkTag.test(release.tag_name) && (releasedCommit === commit
@@ -87,15 +91,23 @@ function automaticSource(releases) {
 
   const localTags = git("tag", "--sort=-version:refname", "--list", "v*-fork").split("\n");
   const latestRelease = newestForkTag(stable.map(release => release.tag_name));
+  if (requestedTag && latestRelease && newestForkTag([latestRelease, requestedTag]) === latestRelease) {
+    throw new Error(`The requested version ${requestedTag} must be higher than the latest published version ${latestRelease}`);
+  }
   const tagsAtCommit = git("tag", "--points-at", commit, "--sort=-version:refname", "--list", "v*-fork").split("\n");
-  const releaseAlreadyStarted = tagsAtCommit.filter(tag => forkTag.test(tag)).find(tag => {
+  const releaseAlreadyStarted = tagsAtCommit.find(tag => {
+    if (!forkTag.test(tag) || (requestedTag && tag !== requestedTag)) return false;
     if (latestRelease && newestForkTag([latestRelease, tag]) !== tag) return false;
     const ref = `refs/tags/${tag}`;
     return tagUsesLocalPackaging(ref) && (!remoteRefs.has(ref) || remoteRefs.get(ref) === git("rev-parse", ref));
   });
   const remoteTags = [...remoteRefs.keys()].filter(ref => ref.startsWith("refs/tags/")).map(ref => ref.slice("refs/tags/".length));
-  const latestTag = newestForkTag([...remoteTags, ...localTags, ...releases.map(release => release.tag_name)]) ?? "v0.0.0-fork";
-  const tag = releaseAlreadyStarted ?? latestTag.replace(/\d+(?=-fork$)/, patch => String(BigInt(patch) + 1n));
+  const knownTags = [...remoteTags, ...localTags, ...releases.map(release => release.tag_name)];
+  if (requestedTag && !releaseAlreadyStarted && knownTags.includes(requestedTag)) {
+    throw new Error(`Release tag ${requestedTag} is already in use`);
+  }
+  const latestTag = newestForkTag(knownTags) ?? "v0.0.0-fork";
+  const tag = releaseAlreadyStarted ?? requestedTag ?? latestTag.replace(/\d+(?=-fork$)/, patch => String(BigInt(patch) + 1n));
   return { tag, commit, branch, localTag: Boolean(releaseAlreadyStarted), remoteTag: remoteRefs.has(`refs/tags/${tag}`) };
 }
 
@@ -319,12 +331,15 @@ async function main() {
     return;
   }
   const sources = [values["windows-run"], values["windows-installer"], values["upload-only"]].filter(Boolean);
-  const automatic = positionals.length === 0 && Object.keys(values).length === 0;
+  const automatic = positionals.length <= 1 && Object.keys(values).length === 0;
   if (!automatic && (positionals.length !== 1 || sources.length !== 1
     || Boolean(values["build-number"]) !== Boolean(values["windows-installer"]))) throw new Error(usage);
+  const [requestedVersion] = positionals;
+  const requestedTag = requestedVersion === undefined ? undefined : `v${requestedVersion.replace(/^v/, "")}`;
+  if (requestedTag !== undefined && !forkTag.test(requestedTag)) throw new Error("Expected a release version in the form X.Y.Z-fork with an optional v prefix");
   if (process.platform !== "darwin") throw new Error("Run Codex Panel packaging on macOS");
   const releases = listForkReleases();
-  const source = automatic ? automaticSource(releases) : { tag: positionals[0] };
+  const source = automatic ? automaticSource(releases, requestedTag) : { tag: requestedTag };
   if (source.published) {
     console.log(`Already published ${source.published.tag_name}: ${source.published.html_url}`);
     if (source.localTag) await finishRelease(source);
