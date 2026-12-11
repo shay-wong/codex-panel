@@ -125,6 +125,8 @@ Hover over a card to reveal **删除皮肤** (Delete skin) in its upper-left cor
 
 The **背景底色不透明度** (Background tint opacity), **浮层不透明度** (Overlay opacity), **输入框不透明度** (Composer opacity), and **消息背景不透明度** (Message background opacity) sliders update the active skin as you drag and save for each skin. At 0% the fill is transparent, and at 100% it is opaque. Sent messages, work in progress, expanded execution details, in-chat system errors, and completed replies share the message opacity and blur settings. In-chat errors keep their native banner dimensions. Message backgrounds default to 46% opacity. Menus, tooltips, dialogs, floating previews, and selection controls share the overlay setting, which defaults to 85%. The bottom terminal and right-hand file preview follow the background tint setting. The file preview uses a single tint layer. The composer keeps its current opacity when you adjust the background. Resetting composer opacity takes the current background value once.
 
+When switching conversations, the reply card background and border appear with the reply text. Mermaid diagrams and their controls fit inside the themed reply card. Use the expand button to view a larger diagram.
+
 Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and **消息模糊** (Message blur) independently from opacity. Each slider ranges from 0% (off) to 100% (strongest). The built-in skin displays 83% for overlay and message blur and 0% for composer blur. **皮肤默认** (Skin default) follows the imported skin until you set a value. The queued message bar uses the composer’s opacity and blur. The comment editor for selected text uses the overlay blur.
 
 The accent, background, panel, text, border, and other color controls appear together. The swatches for the active skin show the colors reported by the connected Codex window. The built-in skin also shows its preset colors before you apply it. A thin neutral outline makes colors close to the background easier to distinguish. **强调色** (Accent) sets the color for the selected conversation highlight and the send and stop buttons. Use **恢复默认** (Reset) beside a color to restore its default. A picture skin’s accent defaults to Codex’s primary color. The alternate accent colors sidebar hover, the secondary color styles message links, and the highlight color styles selected text. Changes are saved per skin and apply immediately to the active skin. A theme package’s Safe CSS can take precedence where it specifies a fixed color. **恢复默认配色** (Restore default palette) clears all custom colors on the selected skin.
@@ -138,6 +140,8 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 鼠标悬停在卡片上时，左上角会显示 **删除皮肤** 按钮。点击后选择 **删除**。删除当前应用的皮肤会暂停换肤并恢复 Codex 原有外观。删除导入的皮肤会清除库中的副本。删除内置皮肤只会移除主题库中的条目，Gothic Void Crusade 图像由应用打包分发。删除最后一套后，主题库显示 **暂无皮肤**，重启后也会保持空库，直到导入新皮肤。
 
 **背景底色不透明度**、**浮层不透明度**、**输入框不透明度**和**消息背景不透明度**按皮肤保存，拖动时即时更新正在应用的皮肤。0% 底色全透，100% 为实色。已发送消息、工作进度、展开的执行详情、会话中的系统错误和最终回复共用消息不透明度和模糊设置。报错底色随原生横幅的尺寸绘制。消息背景不透明度默认 46%。菜单、提示、弹窗、悬浮预览和选区工具栏等共用浮层不透明度，默认 85%。底部终端和右侧文件预览随背景底色不透明度调整，右侧文件预览只绘制一层底色。调整背景时，输入框保留当前不透明度。点输入框不透明度下方的「恢复默认」时取一次当前背景值。
+
+切换会话时，回复卡片的底色和边框随正文一起显示。Mermaid 图表和操作按钮显示在皮肤的回复卡片内。点右上角的展开按钮可以放大查看。
 
 **浮层模糊**、**输入框模糊**和**消息模糊**可独立于不透明度调整。0% 关闭模糊，100% 为最强。内置皮肤的浮层和消息模糊默认显示 83%，输入框模糊默认 0%。导入的皮肤在选定数值前显示「皮肤默认」，沿用皮肤本身的样式。排队消息栏使用输入框的不透明度和模糊。选中文字后打开的批注输入框使用浮层模糊。
 

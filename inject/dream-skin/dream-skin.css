@@ -1448,10 +1448,10 @@ html[data-dream-skin="active"] main:is(.main-surface, [data-app-shell-main-surfa
   background-image: none !important;
 }
 
-/* Native wide blocks escape the prose column with negative inline margins.
-   Keep tables inside the themed message and delegate width overflow to the
-   existing horizontal scroller. */
-html[data-dream-skin="active"] [data-markdown-text-style] [data-markdown-table="true"] {
+/* Keep wide tables and inline diagrams inside the themed message. */
+html[data-dream-skin="active"] [data-markdown-text-style] [data-markdown-table="true"],
+html[data-dream-skin="active"] :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"])
+  [data-wide-markdown-block="true"][data-wide-markdown-block-kind="mermaid"]:not([data-app-shell-active-page="false"] *) {
   box-sizing: border-box;
   width: 100% !important;
   max-width: 100% !important;
@@ -1475,18 +1475,25 @@ html[data-dream-skin="active"] [data-ds-part="message"].bg-user-message {
   backdrop-filter: var(--ds-message-blur) !important;
 }
 
-html[data-dream-skin="active"] [data-ds-part="message"] {
+html[data-dream-skin="active"] :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
+  [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
+) {
   --ds-user-surface-alpha: initial;
 }
 
-html[data-dream-skin="active"][style*="--ds-message-alpha:"] [data-ds-part="message"] {
+html[data-dream-skin="active"][style*="--ds-message-alpha:"]
+  :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
+    [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
+  ) {
   --ds-user-surface-alpha: var(--ds-message-alpha);
 }
 
-/* Paint progress messages and completed replies with the same card style. */
+/* Paint completed replies as soon as Codex mounts their native marker. */
 html[data-dream-skin="active"] .thread-scroll-container
   [data-response-annotation-conversation][data-response-annotation-target],
-html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"][data-ds-part="message"] {
+html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"]:not(
+  [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
+) {
   box-sizing: border-box;
   min-width: 0;
   padding: 14px 16px !important;
@@ -1739,9 +1746,10 @@ html[data-dream-skin="active"] [data-ds-part="message"] { border-radius: 16px; }
 
 @layer dreamskin-accessibility {
   /* An explicit local setting takes precedence over community CSS. */
-  html[data-dream-skin="active"][style*="--ds-message-blur:"] [data-ds-part="message"]:is(
-    .bg-user-message, [data-local-conversation-final-assistant="true"]
-  ) {
+  html[data-dream-skin="active"][style*="--ds-message-blur:"]
+    :is([data-ds-part="message"].bg-user-message, [data-local-conversation-final-assistant="true"]):not(
+      [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
+    ) {
     backdrop-filter: var(--ds-message-blur) !important;
   }
   html[data-dream-skin="active"][style*="--ds-composer-blur:"] [data-ds-part="composer"] {
