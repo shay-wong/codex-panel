@@ -3342,7 +3342,7 @@
     return null;
   }
 
-  function requestQuickPhraseRpc(hostId, method, params, timeout = 10_000) {
+  function requestComposerRpc(hostId, method, params, timeout = 10_000) {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID();
       const finish = (error, result) => {
@@ -3386,7 +3386,7 @@
     });
     let result = query?.state.data;
     if (!result?.data?.some(entry => entry.skills?.length)) {
-      result = query ? await query.fetch() : await requestQuickPhraseRpc(host, "skills/list", cwds.length ? { cwds } : {});
+      result = query ? await query.fetch() : await requestComposerRpc(host, "skills/list", cwds.length ? { cwds } : {});
     }
     const skills = new Map();
     for (const entry of result?.data ?? []) {
@@ -3988,7 +3988,7 @@
   }
 
   function quickPhraseThreadWorkspace(lookup, hostId) {
-    return lookup.workspace ??= requestQuickPhraseRpc(hostId, "thread/read", { threadId: lookup.threadId, includeTurns: false }, 3_000)
+    return lookup.workspace ??= requestComposerRpc(hostId, "thread/read", { threadId: lookup.threadId, includeTurns: false }, 3_000)
       .then(({ thread }) => thread?.id === lookup.threadId && typeof thread.cwd === "string" ? thread.cwd : "")
       .catch(() => "");
   }
@@ -4941,6 +4941,7 @@
     open: openPanel,
     close: leavePanel,
     destroy,
+    requestSpeed: params => requestComposerRpc("local", "codexPanel/requestSpeed", params),
     prepareUltrafastCatalog: ({ cwd, modelProvider }) => requestHost("prepare-ultrafast-catalog", {
       cwd, ...(typeof modelProvider === "string" ? { modelProvider } : {}),
     }, 35_000),

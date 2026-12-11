@@ -126,14 +126,42 @@ function rewriteModelMenu(ast) {
   return edits;
 }
 
+function customRequestPicker(ast) {
+  const candidates = ast.all(node => node.type === 'ObjectExpression'
+    && ['modelPickerTriggerConfig', 'onSelectModel', 'selectedServiceTier', 'onSelectServiceTier', 'serviceTierOptions', 'powerSelections']
+      .every(name => property(node, name)));
+  for (const props of candidates) {
+    const call = ast.parent(props);
+    if (call?.type !== 'CallExpression' || call.arguments.length !== 2 || call.arguments[1] !== props) continue;
+    const anchors = ast.all(node => node.type === 'Property' && propertyName(node) === 'resetContextKey');
+    const matches = anchors.flatMap(anchor => {
+      const owner = enclosingFunction(ast, anchor);
+      const value = anchor.value;
+      const scope = value?.arguments?.[0];
+      return owner?.start <= props.start && props.end <= owner.end && member(value.callee, 'stringify')
+        && scope?.type === 'ArrayExpression' && scope.elements.length === 3 ? [{ owner, scope }] : [];
+    });
+    if (matches.length !== 1) continue;
+    const [{ owner, scope }] = matches;
+    // Node 适配与正式包按相同的原生参数定位组件。
+    const picker = call.arguments[0];
+    return [
+      { start: picker.start, end: picker.end, text: 'globalThis.__codexPanelProviderUltrafastV1__.RequestSpeedPicker' },
+      { start: props.start + 1, end: props.start + 1, text: 'panelPicker:' + ast.text(picker) + ',panelReact:'
+        + reactNamespace(ast, owner) + ',panelSpeedScope:' + ast.text(scope) + ',' },
+    ];
+  }
+  return [];
+}
+
 export function rewriteRspackUltrafast(source, context) {
   const requests = rewriteUltrafastCatalogRequests(source, { factory: true });
   if (requests) return requests;
-  if (!source.includes('serviceTierSettings') || source.includes('panelSpeedEnabled') || source.includes('panelServiceTierAccess')) return null;
+  if (!source.includes('serviceTierSettings') || source.includes('panelSpeedEnabled') || source.includes('panelServiceTierAccess') || source.includes('.RequestSpeedPicker')) return null;
   const ast = factoryAst(source, context);
   const settings = nativeSettings(ast);
   if (!settings.length) {
-    const menu = rewriteModelMenu(ast);
+    const menu = [...rewriteModelMenu(ast), ...customRequestPicker(ast)];
     if (menu.length) return applyEdits(source, menu);
     if (ast.all(node => node.type === 'ObjectExpression' && property(node, 'hasManagedNewThreadSettings')
       && property(node, 'serviceTierSettings') && property(node, 'serviceTierAccess')).length) throw new Error('Unsupported Rspack Ultrafast settings structure');

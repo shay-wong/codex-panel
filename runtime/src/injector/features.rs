@@ -1448,6 +1448,65 @@ fn result_access_edits(ast: &Ast) -> Vec<Edit> {
     changes
 }
 
+fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
+    // 普通聊天的模型菜单已实现速度子菜单，此处只连接选项和选择回调。
+    for props in ast.all(ast.root, |id| {
+        ast.kind(id) == "ObjectExpression"
+            && [
+                "modelPickerTriggerConfig",
+                "onSelectModel",
+                "selectedServiceTier",
+                "onSelectServiceTier",
+                "serviceTierOptions",
+                "powerSelections",
+            ]
+            .iter()
+            .all(|name| ast.property(id, name).is_some())
+    }) {
+        let Some(call) = ast
+            .parent(props)
+            .filter(|id| ast.kind(*id) == "CallExpression")
+        else {
+            continue;
+        };
+        let args = ast.array(call, "arguments");
+        if args.len() != 2 || args[1] != props {
+            continue;
+        }
+        // 菜单可以由嵌套回调渲染；强度选择器的上下文属于外层聊天组件。
+        let matches: Vec<_> = ast.all(ast.root, |id| {
+            ast.kind(id) == "Property" && ast.name(id).as_deref() == Some("resetContextKey")
+        }).into_iter().filter_map(|anchor| {
+            let owner = function(ast, anchor)?;
+            if ast.start(owner) > ast.start(props) || ast.end(owner) < ast.end(props) { return None; }
+            let value = ast.child(anchor, "value")?;
+            let callee = ast.child(value, "callee")?;
+            let scope = *ast.array(value, "arguments").first()?;
+            (ast.name(ast.unwrap(callee)).as_deref() == Some("stringify") && ast.kind(scope) == "ArrayExpression"
+                && ast.array(scope, "elements").len() == 3).then_some((owner, scope))
+        }).collect();
+        let [(owner, scope)] = matches.as_slice() else { continue };
+        let react = react(ast, *owner)?;
+        return Ok(vec![
+            Edit {
+                start: ast.start(args[0]),
+                end: ast.end(args[0]),
+                text: "globalThis.__codexPanelProviderUltrafastV1__.RequestSpeedPicker".into(),
+            },
+            Edit {
+                start: ast.start(props) + 1,
+                end: ast.start(props) + 1,
+                text: format!(
+                    "panelPicker:{},panelReact:{react},panelSpeedScope:{},",
+                    ast.text(args[0]),
+                    ast.text(*scope)
+                ),
+            },
+        ]);
+    }
+    Ok(Vec::new())
+}
+
 fn model_menu(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
     let candidates = ast.all(ast.root, |node| {
         ast.kind(node) == "VariableDeclarator"
@@ -1665,6 +1724,7 @@ pub fn ultrafast(
     if !source.contains("serviceTierSettings")
         || source.contains("panelSpeedEnabled")
         || source.contains("panelServiceTierAccess")
+        || source.contains(".RequestSpeedPicker")
     {
         return Ok(None);
     }
@@ -1743,7 +1803,8 @@ pub fn ultrafast(
         }
     }
     if candidates.is_empty() {
-        let changes = model_menu(&ast)?;
+        let mut changes = model_menu(&ast)?;
+        changes.extend(custom_request_picker(&ast)?);
         if !changes.is_empty() {
             return Ok(Some(edits(source, changes)?));
         }
