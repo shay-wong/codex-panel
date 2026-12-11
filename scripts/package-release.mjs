@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, parseEnv } from "node:util";
 import { waitForReleaseFollowUp, waitForWindowsArtifact } from "./package-release-actions.mjs";
 import { releaseMetadata, windowsReleaseMetadata } from "./release-metadata.mjs";
 import { runTauri } from "./run-tauri.mjs";
@@ -148,13 +148,25 @@ function savedPackage(root, tag, commit) {
   }
 }
 
-function signingKey() {
-  const key = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim()
-    || (process.env.TAURI_SIGNING_PRIVATE_KEY_PATH
-      ? readFileSync(process.env.TAURI_SIGNING_PRIVATE_KEY_PATH, "utf8").trim()
-      : "");
-  if (!key) throw new Error("Set TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH to the Fork updater signing key");
-  return key;
+function updaterSigningEnvironment() {
+  const envKey = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim();
+  const envKeyPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH;
+  const envFile = path.join(root, ".env");
+  const config = !envKey && !envKeyPath && existsSync(envFile)
+    ? parseEnv(readFileSync(envFile, "utf8"))
+    : {};
+  const configKeyPath = config.TAURI_SIGNING_PRIVATE_KEY_PATH;
+  const keyPath = envKeyPath || (configKeyPath && path.resolve(root, configKeyPath));
+  const privateKey = envKey || (keyPath && readFileSync(keyPath, "utf8").trim());
+  if (!privateKey) {
+    throw new Error("Set TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH in the environment, or set TAURI_SIGNING_PRIVATE_KEY_PATH in the repository .env");
+  }
+
+  const passwordPath = config.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH;
+  const password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? (passwordPath
+    ? readFileSync(path.resolve(root, passwordPath), "utf8").replace(/\r?\n$/, "")
+    : "");
+  return { TAURI_SIGNING_PRIVATE_KEY: privateKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password };
 }
 
 function prepareRustToolchain() {
@@ -200,7 +212,7 @@ async function verifyWindowsInstaller(installer, version, publicKey, signature) 
   }
 }
 
-async function preparePackage({ values, tag, commit, mac, windows, output, releases, publicKey, privateKey, rustEnvironment }) {
+async function preparePackage({ values, tag, commit, mac, windows, output, releases, publicKey, signingEnvironment, rustEnvironment }) {
   const installer = path.join(output, windows.archive);
   const buildNumber = windowsSource({ values, tag, commit, output, installer });
   if (!/^[1-9]\d*$/.test(buildNumber ?? "")) throw new Error("Expected a positive release build number");
@@ -248,8 +260,7 @@ async function preparePackage({ values, tag, commit, mac, windows, output, relea
     script(checkout, "verify-packaged-taskctl.mjs", [app]);
     script(checkout, "create-macos-updater.mjs", [app, output, tag], {
       ...buildEnv,
-      TAURI_SIGNING_PRIVATE_KEY: privateKey,
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "",
+      ...signingEnvironment,
     });
     symlinkSync("/Applications", path.join(dmgContents, "Applications"));
     run("/usr/bin/hdiutil", ["create", "-volname", "Codex Panel", "-srcfolder", dmgContents,
@@ -331,7 +342,7 @@ async function main() {
   if (!publicKey) throw new Error("The repository must have CODEX_PANEL_UPDATER_PUBLIC_KEY configured");
   const outputRoot = path.join(root, ".tmp", "packages");
   if (automatic) values["upload-only"] = savedPackage(outputRoot, tag, commit);
-  const privateKey = values["upload-only"] ? undefined : signingKey();
+  const signingEnvironment = values["upload-only"] ? undefined : updaterSigningEnvironment();
   const rustEnvironment = automatic && !values["upload-only"] ? prepareRustToolchain() : undefined;
   if (automatic) {
     if (git("status", "--porcelain")) console.log(`Packaging committed source at ${commit.slice(0, 12)}. There are local changes in this checkout.`);
@@ -342,7 +353,7 @@ async function main() {
   if (!values["upload-only"]) mkdirSync(outputRoot, { recursive: true });
   const output = values["upload-only"] ? path.resolve(values["upload-only"]) : mkdtempSync(path.join(outputRoot, `${tag}-`));
   const sourceFile = path.join(output, "release-source.json");
-  const context = { values, tag, commit, mac, windows, output, releases, publicKey, privateKey, rustEnvironment };
+  const context = { values, tag, commit, mac, windows, output, releases, publicKey, signingEnvironment, rustEnvironment };
   console.log(`Release files: ${output}`);
   if (values["upload-only"]) {
     const source = JSON.parse(readFileSync(sourceFile, "utf8"));
