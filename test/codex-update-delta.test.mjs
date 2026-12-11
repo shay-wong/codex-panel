@@ -62,6 +62,20 @@ test('official BinaryDelta creates and applies a patch without modifying the sou
   assert.equal(await readFile(path.join(appPath, 'large.txt'), 'utf8'), 'base changed');
 });
 
+test('preparation retries a Sparkle connection timeout and still checks the downloaded archive', { skip: process.platform !== 'darwin' }, async t => {
+  const root = await fixture(t);
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++requests === 1) {
+      const cause = Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' });
+      throw new TypeError('fetch failed', { cause });
+    }
+    return new Response('invalid archive');
+  });
+  await assert.rejects(ensureCodexDeltaTool({ cacheDirectory: path.join(root, 'cache') }), /校验失败/);
+  assert.equal(requests, 2);
+});
+
 test('preparation verifies and extracts the pinned official tool and license offline', { skip: !archive || process.platform !== 'darwin' }, async t => {
   const root = await fixture(t);
   const result = await ensureCodexDeltaTool({ cacheDirectory: path.join(root, 'cache'), archivePath: archive });

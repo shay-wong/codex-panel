@@ -15,6 +15,23 @@ const hashes = {
 };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
+async function downloadArchive() {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(archiveUrl, { signal: AbortSignal.timeout(60_000) });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`下载 Sparkle 增量工具失败：HTTP ${response.status}`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      const networkFailure = error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError';
+      if (!networkFailure || attempt === 3) throw error;
+      console.warn(`下载 Sparkle 增量工具失败（${attempt}/3），正在重试：${error.cause?.code ?? error.message}`);
+    }
+  }
+}
+
 export async function ensureCodexDeltaTool({ projectRoot = projectDirectory, cacheDirectory, archivePath } = {}) {
   if (process.platform !== 'darwin') throw new Error('Codex 增量更新工具仅支持 macOS');
   const cache = cacheDirectory ?? path.join(projectRoot, '.tmp/codex-delta/2.9.1');
@@ -25,13 +42,7 @@ export async function ensureCodexDeltaTool({ projectRoot = projectDirectory, cac
   const temporary = `${cache}.${randomUUID()}.tmp`;
   await mkdir(temporary, { recursive: true });
   try {
-    let archive;
-    if (archivePath) archive = await readFile(archivePath);
-    else {
-      const response = await fetch(archiveUrl, { signal: AbortSignal.timeout(60_000) });
-      if (!response.ok) throw new Error(`下载 Sparkle 增量工具失败：HTTP ${response.status}`);
-      archive = Buffer.from(await response.arrayBuffer());
-    }
+    const archive = archivePath ? await readFile(archivePath) : await downloadArchive();
     if (hash(archive) !== hashes.archive) throw new Error('Sparkle 增量工具下载校验失败');
     const archiveFile = path.join(temporary, 'Sparkle.tar.xz');
     await writeFile(archiveFile, archive);
