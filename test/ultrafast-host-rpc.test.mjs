@@ -14,13 +14,13 @@ function fixture(resolveCatalog) {
     removeEventListener: (_, listener) => listeners.delete(listener),
     state: { getSnapshot: () => true, resolveCatalog },
     electronBridge: { sendMessageFromView(message) {
-      sent.push(message.request);
-      const result = message.request.method === "thread/read"
+      sent.push({ method: new URL(message.url).pathname.slice(1), params: JSON.parse(message.body) });
+      const result = sent.at(-1).method === "thread/read"
         ? { thread: { cwd: "/fixture/project", modelProvider: "custom" } }
         : { accepted: true };
       queueMicrotask(() => {
         for (const listener of listeners) listener({
-          data: { type: "mcp-response", hostId: "local", message: { id: message.request.id, result } },
+          data: { type: "fetch-response", requestId: message.requestId, status: 200, bodyJsonString: JSON.stringify({ result }) },
           stopImmediatePropagation() {},
         });
       });
@@ -46,7 +46,7 @@ test("direct Panel RPC prepares the original thread scope before resuming", asyn
   assert.equal(resolved[0].cwd, "/fixture/project");
   assert.equal(resolved[0].modelProvider, "custom");
   assert.deepEqual(sent.map(item => item.method), ["thread/read", "thread/resume"]);
-  assert.notEqual(sent[0].id, sent[1].id);
+  assert.notDeepEqual(sent[0].params, sent[1].params);
   assert.equal(sent[1].params.config.model_catalog_json, "/fixture/session.json");
   assert.equal(sent[1].params.config.model_reasoning_effort, "high");
   assert.equal(original.config.model_catalog_json, undefined);

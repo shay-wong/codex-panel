@@ -119,7 +119,8 @@ test("App Server diagnostics distinguish unmatched responses from successful rep
       };
       const pending = vm.runInNewContext(expression, { window, document: { readyState: "complete" } });
       await Promise.resolve();
-      listener({ data: { type: "mcp-response", hostId: mode === "wrong-host" ? "other" : "local", message: { id: sent.request.id, result: { secret: "response-content" } } }, stopImmediatePropagation() {} });
+      await Promise.resolve();
+      listener({ data: { type: "fetch-response", requestId: mode === "wrong-host" ? "other" : sent.requestId, status: 200, bodyJsonString: JSON.stringify({ result: { secret: "response-content" } }) }, stopImmediatePropagation() {} });
       if (mode === "wrong-host") timeout();
       const value = await pending;
       assert.equal(listener, null);
@@ -133,8 +134,7 @@ test("App Server diagnostics distinguish unmatched responses from successful rep
     assert.equal(logs[1].timeoutMs, 3000);
     assert.equal(logs[1].outcome, mode === "wrong-host" ? "timeout" : mode);
     if (mode === "wrong-host") {
-      assert.equal(logs[1].matchingId, 1);
-      assert.equal(logs[1].matchingHost, 0);
+      assert.equal(logs[1].matchingId, 0);
       assert.equal(logs[1].sent, true);
     }
     assert.doesNotMatch(JSON.stringify(logs), /private-prompt|response-content/);

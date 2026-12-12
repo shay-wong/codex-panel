@@ -20,28 +20,40 @@
         };
         const onMessage = (event) => {
           const message = event.data;
-          if (message?.type === "mcp-response") {
+          if (message?.type === "fetch-response") {
             observed.responses++;
-            if (message.message?.id === requestId) observed.matchingId++;
-            if (message.hostId === __JSON_hostId__) observed.matchingHost++;
+            if (message.requestId === requestId) observed.matchingId++;
           }
           if (
             !message
             || typeof message !== "object"
-            || message.type !== "mcp-response"
-            || message.hostId !== __JSON_hostId__
-            || message.message?.id !== requestId
+            || message.type !== "fetch-response"
+            || message.requestId !== requestId
           ) return;
           event.stopImmediatePropagation();
-          if (message.message.error) {
+          if (!Number.isInteger(message.status) || message.status < 200 || message.status >= 300) {
             finish({
               ok: false,
-              error: message.message.error.message || "Codex App Server request failed",
-              rpcError: message.message.error,
+              error: "Codex App Server request returned HTTP " + message.status,
             });
             return;
           }
-          finish({ ok: true, result: message.message.result });
+          let result;
+          try {
+            result = JSON.parse(message.bodyJsonString || "null");
+          } catch {
+            finish({ ok: false, error: "Codex App Server request returned invalid JSON" });
+            return;
+          }
+          if (result?.error) {
+            finish({
+              ok: false,
+              error: result.error.message || "Codex App Server request failed",
+              rpcError: result.error,
+            });
+            return;
+          }
+          finish({ ok: true, result: result?.result ?? result });
         };
         const timeout = window.setTimeout(
           () => finish({ ok: false, error: "Codex App Server request timed out", failure: "timeout" }),
@@ -49,17 +61,12 @@
         );
         window.addEventListener("message", onMessage, true);
         Promise.resolve(bridge.sendMessageFromView({
-          type: "mcp-request",
-          hostId: __JSON_hostId__,
-          request: {
-            id: requestId,
-            method,
-            params,
-          },
-          priority: "interactive",
+          type: "fetch",
+          requestId,
+          method: "POST",
+          url: `vscode://codex/${method}`,
+          body: JSON.stringify(params),
           source: "panel_thread_create",
-          timeoutMs: __JSON_timeoutMs__,
-          expiresAtMs: Date.now() + __JSON_timeoutMs__,
         })).then(() => { sent = true; }).catch((error) => {
           finish({
             ok: false,
