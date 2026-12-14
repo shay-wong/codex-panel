@@ -97,12 +97,13 @@ fn provider_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         .filter(|node| ast.kind(*node) == "CallExpression")
         .ok_or_else(contract)?;
     let get = ast.child(read_account, "callee").ok_or_else(contract)?;
-    let scope = ast
-        .array(function, "params")
-        .first()
-        .copied()
-        .filter(|node| ast.kind(*node) == "ObjectPattern")
-        .ok_or_else(contract)?;
+    // 部分版本将读取放入 derived$ 回调，主机参数由外层信号工厂捕获。
+    let scope = std::iter::successors(Some(function), |owner| {
+        ast.enclosing(*owner, |node| ast.is_function(node))
+    })
+    .flat_map(|owner| ast.array(owner, "params"))
+    .find(|node| ast.kind(*node) == "ObjectPattern" && ast.property(*node, "hostId").is_some())
+    .ok_or_else(contract)?;
     let host = ast.property_value(scope, "hostId").ok_or_else(contract)?;
     let test = ast.child(choice, "test").ok_or_else(contract)?;
     let reserve = unique(
@@ -164,7 +165,20 @@ fn picker_edits(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
                 && ast.child(node, "test").is_some_and(|test| {
                     !ast.all(test, |node| comparison(ast, node, "chatgpt").is_some())
                         .is_empty()
-                        && !ast.all(test, |node| member(ast, node, "isAeon")).is_empty()
+                        // 新版在渲染器中先把 isAeon === true 保存为局部布尔值。
+                        && !ast.all(test, |node| {
+                            if member(ast, node, "isAeon") {
+                                return true;
+                            }
+                            let value = ast.value(node);
+                            ast.kind(node) == "Identifier"
+                                && ast.kind(value) == "BinaryExpression"
+                                && ast.field(value, "operator") == "==="
+                                && ast.child(value, "left").is_some_and(|left| member(ast, left, "isAeon"))
+                                && ast.child(value, "right").is_some_and(|right| {
+                                    ast.field(right, "value") == true || ast.text(right) == "!0"
+                                })
+                        }).is_empty()
                 })
         }),
         "Native local model picker signal is ambiguous",
@@ -319,6 +333,35 @@ pub(super) fn rewrite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_uses_host_from_enclosing_signal() {
+        let source = r#"function(scope,{conversationId,hostId,cwd},{get}){
+            return scope.derived$(null,()=>{
+                if(hostId==="local"){
+                    let config=get(settings,{hostId,cwd}).data;
+                    if(!config||(get(thread,conversationId)??config.model_provider??"openai")!=="openai")return null;
+                }else if(hostId!=="managed")return null;
+                return get(reserve,hostId)?null:get(accountSignal);
+            });
+        }"#;
+        let ast = Ast::parse(source, true).unwrap();
+        let output = edits(source, provider_edits(&ast).unwrap()).unwrap();
+        assert!(output.contains("{panelHostWithoutChatGpt,conversationId,hostId,cwd}"));
+        Ast::parse(&output, true).unwrap();
+    }
+
+    #[test]
+    fn picker_respects_cached_aeon_flag() {
+        let source = r#"function(state,scope) {
+            let auth=state.authMethod, aeon=state?.isAeon===!0;
+            return read(state.cloud || "chatgpt"!==auth || aeon ? null : signal,scope);
+        }"#;
+        let ast = Ast::parse(source, true).unwrap();
+        let output = edits(source, picker_edits(&ast).unwrap()).unwrap();
+        assert!(output.contains("state.cloud || false || aeon"));
+        assert!(output.contains("panelHostWithoutChatGpt:true"));
+    }
 
     #[test]
     fn local_picker_reads_configured_or_account_tiers() {

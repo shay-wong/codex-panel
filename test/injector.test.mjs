@@ -100,11 +100,50 @@ test("Windows Store cache includes companion executables and refreshes changed f
   assert.equal(path.win32.basename(copies.at(-1)), "codex-code-mode-host.exe");
 });
 
+const appServerSource = source.slice(source.indexOf("async function requestCodexAppServerViaCdp("), source.indexOf("async function applyPanelAutomationPolicy("));
+
+test("both injectors read the account through the native service on Build 40556", async () => {
+  const renderer = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
+  const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
+  const serviceSource = renderer.slice(renderer.indexOf("  let nativeDesktopServicesPromise;"), renderer.indexOf("  async function requestNativeFetch("));
+  const requests = [], listeners = new Set();
+  const appServices = {
+    projectCatalog: { readSelection() {}, readLocalProjects() {}, readRemoteProjects() {} },
+    appServer: { async request({ hostId, request }) {
+      requests.push(request);
+      // 模拟同一窗口收到其他主机回包，再收到当前请求的原生响应。
+      for (const host of ["remote", hostId]) {
+        const message = { id: request.id, result: { account: { type: host === hostId ? "apiKey" : "other" } } };
+        for (const receive of listeners) receive({
+          data: { type: "mcp-response", hostId: host, message },
+          stopImmediatePropagation() { assert.equal(host, hostId); },
+        });
+      }
+    } },
+  };
+  const window = {
+    __codexPanelRspack__: { require: { c: { desktop: { exports: { appServices } } } } },
+    setTimeout, clearTimeout,
+    addEventListener: (_, fn) => listeners.add(fn),
+    removeEventListener: (_, fn) => listeners.delete(fn),
+    electronBridge: { sendMessageFromView() { assert.fail("旧通道不会返回账号信息"); } },
+  };
+  const context = vm.createContext({ window, document: { readyState: "complete" } });
+  window.__codexPanelInjection__ = vm.runInContext(`(() => { ${serviceSource}; return { requestNativeAppServer }; })()`, context);
+  const input = { requestId: "fixture", hostId: "local", method: "account/read", params: { refreshToken: false }, timeoutMs: 1000 };
+  const rustRequest = bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(input[key]));
+  const nodeRequest = vm.runInNewContext(`let codexAppServerRequestSequence = 0; ${appServerSource}; requestCodexAppServerViaCdp`, { process: { pid: 1 } });
+  const cdp = { send: async (_, { expression }) => ({ result: { value: await vm.runInContext(expression, context) } }) };
+  assert.equal((await vm.runInContext(rustRequest, context)).result.account.type, "apiKey");
+  assert.equal((await nodeRequest(cdp, input.hostId, input.method, input.params, input.timeoutMs)).account.type, "apiKey");
+  assert.deepEqual(requests.map(r => [r.method, r.params.refreshToken]), [["account/read", false], ["account/read", false]]);
+  assert.equal(listeners.size, 0);
+});
+
 test("App Server diagnostics distinguish unmatched responses from successful replies without logging content", async () => {
-  const functionSource = source.slice(source.indexOf("async function requestCodexAppServerViaCdp("), source.indexOf("async function applyPanelAutomationPolicy("));
   for (const mode of ["success", "wrong-host", "transport-error"]) {
     const logs = [];
-    const request = vm.runInNewContext(`let codexAppServerRequestSequence = 0; const taskConversationAppServerTimeoutMs = 30000; ${functionSource}; requestCodexAppServerViaCdp`, {
+    const request = vm.runInNewContext(`let codexAppServerRequestSequence = 0; const taskConversationAppServerTimeoutMs = 30000; ${appServerSource}; requestCodexAppServerViaCdp`, {
       process: { pid: 1 }, console: { error: (line) => logs.push(JSON.parse(line)) },
     });
     const cdp = { async send(method, { expression }) {

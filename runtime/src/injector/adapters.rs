@@ -813,9 +813,7 @@ fn candidate(feature: &str, source: &str) -> bool {
         "quota" => source.contains("data-codex-composer-root"),
         "ultrafast" => source.contains("serviceTierSettings") || source.contains("serviceTier.ultrafast.description") || source.contains("mcp_request_enqueued"),
         "dot" => source.contains("isCapable"),
-        "tabs" => ["paneItems", "dataAttributes", "navigationState"]
-            .iter()
-            .any(|term| source.contains(term)),
+        "tabs" => super::tabs::candidate(source),
         "queue" => source.contains("queuedMessages") || source.contains("QueuedMessageList"),
         "pets" => [
             "The original Codex companion.",
@@ -1966,6 +1964,19 @@ mod tests {
                 .is_some_and(|errors| errors.is_empty()),
             "原生整包能力未全部准备就绪"
         );
+        // 单独命中会话导航也会产出补丁，实际就绪还要求菜单与侧栏都已接入。
+        for kind in ["menu", "sidebar"] {
+            let marker = format!("panelThreadTabs.mark({})", json!(kind));
+            assert!(
+                plan["patches"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .flat_map(|variants| variants.as_array().unwrap())
+                    .any(|patch| patch["after"].as_str().unwrap().contains(&marker)),
+                "缺少会话适配入口 {kind}"
+            );
+        }
     }
     #[test]
     fn reads_factory_variants_without_executing_source() {

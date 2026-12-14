@@ -809,6 +809,44 @@
     return nativeDesktopServicesPromise;
   }
 
+  async function requestNativeAppServer(hostId, request, timeoutMs) {
+    // 新版桌面端会接收旧 fetch 消息却不再回包。只有发送前确认缺少原生服务，才交还旧通道。
+    const server = (await nativeDesktopServices())?.appServer;
+    if (typeof server?.request !== "function") return null;
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = result => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        window.removeEventListener("message", receive, true);
+        resolve(result);
+      };
+      // 共享窗口中的其他请求也会广播到这里，只消费当前主机和请求编号都相符的响应。
+      const accept = (reply, event) => {
+        if (reply?.type !== "mcp-response" || reply.hostId !== hostId || reply.message?.id !== request.id) return;
+        event?.stopImmediatePropagation();
+        const { error, result } = reply.message;
+        finish(error
+          ? { ok: false, error: error.message || "Codex App Server request failed", rpcError: error }
+          : { ok: true, result });
+      };
+      const receive = event => accept(event.data, event);
+      const timer = window.setTimeout(() => finish({
+        ok: false, error: "Codex App Server request timed out", failure: "timeout",
+      }), timeoutMs);
+      window.addEventListener("message", receive, true);
+      // 原生服务可能直接返回响应，也可能通过窗口事件异步交付。超时和异常都不能重发写请求。
+      Promise.resolve().then(async () => {
+        const reply = await server.request({
+          hostId, request, priority: "interactive", source: "panel_thread_create",
+          timeoutMs, expiresAtMs: Date.now() + timeoutMs,
+        });
+        try { accept(reply); } finally { reply?.[Symbol.dispose]?.(); }
+      }).catch(error => finish({ ok: false, error: error?.message || String(error) }));
+    });
+  }
+
   async function requestNativeFetch(path, body) {
     // 新版已移除项目 fetch handler，直接复用原生目录服务并实时读取选择结果。
     if (path === "get-global-state") {
@@ -4941,6 +4979,7 @@
     open: openPanel,
     close: leavePanel,
     destroy,
+    requestNativeAppServer,
     requestSpeed: params => requestComposerRpc("local", "codexPanel/requestSpeed", params),
     prepareUltrafastCatalog: ({ cwd, modelProvider }) => requestHost("prepare-ultrafast-catalog", {
       cwd, ...(typeof modelProvider === "string" ? { modelProvider } : {}),

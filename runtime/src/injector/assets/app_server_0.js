@@ -1,8 +1,15 @@
 // 保留原生页面执行的 JavaScript；主机协议及调度由 Rust 负责。
 (async () => {
       let sequence = 0;
-      const call = (method, params) => new Promise((resolve) => {
+      const call = async (method, params) => {
         const requestId = `${__JSON_requestId__}-${sequence++}`;
+        const reply = await window.__codexPanelInjection__?.requestNativeAppServer?.(
+          __JSON_hostId__, { id: requestId, method, params }, __JSON_timeoutMs__,
+        );
+        // 只有宿主未提供原生服务才使用原有通道，避免重复创建会话。
+        return reply ?? fetchRequest(requestId, method, params);
+      };
+      const fetchRequest = (requestId, method, params) => new Promise((resolve) => {
         const bridge = window.electronBridge;
         if (!bridge || typeof bridge.sendMessageFromView !== "function") {
           resolve({ ok: false, error: "Codex App Server bridge is unavailable" });

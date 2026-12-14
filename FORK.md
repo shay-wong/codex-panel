@@ -1,5 +1,17 @@
 # Fork 维护说明
 
+### Codex Build 40556 的五项原生适配（等待上游吸收）
+
+本次修复兼容 macOS 版 Codex 26.1209.41427，保留原有偏好和原生菜单样式。 [Rust 注入器](runtime/src/injector) 中的 `adapters.rs` 和 `tabs.rs` 识别同步读取、异步更新的菜单。侧栏在原生窗口分组加入新标签页和并排打开操作，标题菜单保持原样。侧栏导航显式指定其他目标时继续交给 Codex。 `pets.rs` 识别带方向的动画序列并保留减少动态效果设置。 `features.rs` 跟随合并后的布局信号，访问权限仍由宿主判断。 `recommendations.rs` 从外层信号读取主机，识别选择器缓存的会话类型。 `terminal.rs` 接入激活标签后的展开操作和关闭最后一个标签后的收起操作。
+
+合并时用 `git log -S'deferred_menu_edits' -- runtime/src/injector/tabs.rs` 定位，逐项核对原生调用和旧版路径。上游覆盖同一行为后可移除对应差异。用独立的 `webview.asar` 副本运行 `adapters.rs` 中的整包与缓存测试。整包检查分别核对菜单和侧栏，单独识别到会话导航无法证明菜单已接入。该构建共读取 27,561 个模块，安装后启动器确认 14 项已启用，当前会话页的侧栏菜单返回两项操作。另用隔离数据复放宠物动画、侧栏布局、推荐档位和终端开合。[更新日志](CHANGELOG.md#未发布)
+
+### Codex Build 40556 的账号读取（等待上游吸收）
+
+内部兼容性修复。Build 40556 接收旧版 `fetch` 消息后没有返回账号信息，导致任务面板在打开前超时。 `inject/codex-panel.user.js` 复用桌面服务中的 `appServer.request`，仅接收主机和请求编号均匹配的响应。 `runtime/src/injector/assets/app_server_0.js` 和 `scripts/codex-injector.mjs` 共用此入口。只有发送前找不到原生服务时才走旧通道，避免超时后重复创建会话。
+
+合并时用 `git log -S'requestNativeAppServer' -- inject/codex-panel.user.js` 定位。上游能在同一版本正常读取账号且不重复发送请求后，可移除对应差异。用 `test/injector.test.mjs` 验证两条注入路径，并在已安装的 Panel 中核对账号响应和任务面板加载状态。
+
 Codex 侧边栏布局（长期保留）。Launcher 在「偏好设置 → 常用」保存 `nativeSidebarLayout`，默认跟随 Codex，也可切换到经典侧边栏或图标栏与侧边栏。入口为 `launcher/src/App.tsx` 与 `src-tauri/src/main.rs`。连接心跳经 `runtime/src/injector/bridge.rs` 将偏好交给原生布局适配。Build 36969 的图标栏选择器和外壳共用同一个布局信号，宿主负责访问条件、上下文侧栏以及活动和 Dot 的位置。实包模块复放对照了原生布局在三种选择下的行为。合并时保留原生布局分支与实时生效，待上游提供等价偏好后可移除。可用 `git log -S'nativeSidebarLayout' -- launcher/src/App.tsx` 定位。[用户说明](docs/fork-capabilities.md#native-sidebar-layout) · [更新日志](CHANGELOG.md#未发布)
 
 Codex 26.1204.51411（macOS arm64，Build 36969）宿主适配（等待上游吸收）。注入脚本从当前活动页寻找新版原生主内容区域。任务面板在图标栏模式下挂到工作区，在经典模式下挂到主内容区。隔离 Chromium 测试覆盖两种布局的入口点击、面板加载和原生导航恢复。发送限制适配通过新版带键的信号读取额度和 Provider。Dot 偏好订阅接入原生作用域信号。会话菜单为新版组装函数传入 Panel 菜单项，打开会话时调用原生布局接口。排队消息标记随新版包装组件传递到原生队列。终端改用所选布局的控制器创建原生终端标签。检查更新从原生作用域信号读取当前频道。实包副本读取了 26,965 个模块并完成全部 14 项适配。合并时按实际原生调用核对上述路径。[源码适配](runtime/src/injector) · [用户说明](docs/fork-capabilities.md#rspack-based-codex-builds) · [更新日志](CHANGELOG.md#未发布)

@@ -240,14 +240,56 @@ fn renderer_edits(ast: &Ast, props: Id) -> Result<Vec<Edit>, ApiError> {
         .collect::<Vec<_>>();
     sequences.sort();
     sequences.dedup();
-    let sequence = unique(sequences, "Native pet animation sequence is unsupported")?;
-    let reduced = unique(
-        ast.array(sequence, "arguments")
+    let reduced = if sequences.is_empty() {
+        // 新版按方向选择帧序列，普通分支的参数依次是状态、减少动态效果、循环和精灵表行数。
+        // 只认解构帧与循环起点的序列，避开同一回调中的单帧读取和计时函数。
+        let inputs = ast
+            .all(callback, |node| ast.kind(node) == "VariableDeclarator")
             .into_iter()
-            .filter(|node| !same(ast, *node, state) && ast.text(*node) != looping)
-            .collect(),
-        "Native pet reduced-motion input is unsupported",
-    )?;
+            .filter_map(|decl| {
+                let pattern = ast.child(decl, "id")?;
+                ast.property(pattern, "frames")?;
+                ast.property(pattern, "loopStartIndex")?;
+                let init = ast.child(decl, "init")?;
+                let branch = ast.child(init, "consequent")?;
+                let args = ast.array(branch, "arguments");
+                let [motion, paused, repeat, rows] = args.as_slice() else {
+                    return None;
+                };
+                let direction = ast.value(*motion);
+                let loops = ast.value(*repeat);
+                if ast.kind(init) != "ConditionalExpression"
+                    || ast.kind(branch) != "CallExpression"
+                    || ast.kind(direction) != "ConditionalExpression"
+                    || !ast
+                        .child(direction, "consequent")
+                        .is_some_and(|value| same(ast, value, state))
+                    || ast.field(loops, "operator") != "||"
+                    || !ast
+                        .child(loops, "right")
+                        .is_some_and(|value| ast.text(value) == looping)
+                    || ![*paused, *rows].iter().all(|input| {
+                        ast.array(dependencies, "elements")
+                            .iter()
+                            .any(|item| ast.same_binding(*item, *input))
+                    })
+                {
+                    return None;
+                }
+                Some(*paused)
+            })
+            .collect();
+        unique(inputs, "Native pet animation sequence is unsupported")?
+    } else {
+        let sequence = unique(sequences, "Native pet animation sequence is unsupported")?;
+        unique(
+            ast.array(sequence, "arguments")
+                .into_iter()
+                .filter(|node| !same(ast, *node, state) && ast.text(*node) != looping)
+                .collect(),
+            "Native pet reduced-motion input is unsupported",
+        )?
+    };
     let hooks = ast
         .child(effect, "callee")
         .map(|node| ast.unwrap(node))

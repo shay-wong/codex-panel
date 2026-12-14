@@ -115,11 +115,19 @@ struct RouteChain {
     thread_scope: Id,
 }
 
+pub fn candidate(source: &str) -> bool {
+    [
+        "paneItems",
+        "primaryWindowItem",
+        "dataAttributes",
+        "navigationState",
+    ]
+    .iter()
+    .any(|term| source.contains(term))
+}
+
 pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<String>, ApiError> {
-    if !["paneItems", "dataAttributes", "navigationState"]
-        .iter()
-        .any(|term| source.contains(term))
-    {
+    if !candidate(source) {
         return Ok(None);
     }
     let ast = context.ast(module)?;
@@ -238,7 +246,8 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
                 .iter()
                 .all(|name| ast.property(node, name).is_some())
     });
-    if menus.is_empty() && sidebars.is_empty() {
+    let deferred = menus.is_empty() && source.contains("primaryWindowItem");
+    if menus.is_empty() && sidebars.is_empty() && !deferred {
         return Ok(None);
     }
     let menu = match menus.as_slice() {
@@ -268,8 +277,19 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         .child(ast.root, "body")
         .map(|node| ast.start(node) + 1)
         .ok_or_else(|| error("factory body"))?;
-    let mut changes=vec![Edit{start,end:start,text:format!("const panelThreadTabs=globalThis.__codexPanelRspackTabsV1__;panelThreadTabs.configure({bindings});panelThreadTabs.mark({});",json!(if menu.is_some(){"menu"}else{"sidebar"}))}];
-    if let Some((_, Some(options))) = menu {
+    let kind = if menu.is_some() || deferred {
+        "menu"
+    } else {
+        "sidebar"
+    };
+    let mut changes = vec![Edit {
+        start,
+        end: start,
+        text: format!("const panelThreadTabs=globalThis.__codexPanelRspackTabsV1__;panelThreadTabs.configure({bindings});panelThreadTabs.mark({});",json!(kind)),
+    }];
+    if deferred {
+        deferred_menu_edits(&ast, &mut changes)?;
+    } else if let Some((_, Some(options))) = menu {
         let options_text = ast.text(options);
         changes.push(Edit {
             start: ast.start(options),
@@ -323,6 +343,70 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
         )?;
     }
     Ok(Some(edits(source, changes)?))
+}
+
+// Build 40556 的行菜单先同步 read，再随 updates 中的 Promise 逐次重读。
+// 右键菜单也会等待同一批更新，不能将 read 本身变成异步函数。
+fn deferred_menu_edits(ast: &Ast, changes: &mut Vec<Edit>) -> Result<(), ApiError> {
+    let result = unique(
+        ast.all(ast.root, |node| {
+            object(ast, node, &["read", "updates"])
+                && ast
+                    .parent(node)
+                    .is_some_and(|parent| ast.kind(parent) == "ReturnStatement")
+        }),
+        "Native thread menu updates changed",
+    )?;
+    let read = ast.property_value(result, "read").unwrap();
+    let updates = ast.property_value(result, "updates").unwrap();
+    let owner = function(ast, result).ok_or_else(|| error("thread menu owner"))?;
+    let options = unique(
+        ast.all(owner, |node| {
+            ast.kind(node) == "ObjectPattern"
+                && function(ast, node) == Some(owner)
+                && ["scope", "target", "surface"]
+                    .iter()
+                    .all(|key| ast.property(node, key).is_some())
+        }),
+        "Native thread menu options changed",
+    )?;
+    let group = unique(
+        ast.all(read, |node| {
+            object(ast, node, &["organization", "window", "lifecycle"])
+        }),
+        "Native thread menu window group changed",
+    )?;
+    let window = ast.property_value(group, "window").unwrap();
+    if ast.kind(updates) != "Identifier"
+        || ast
+            .all(read, |node| {
+                ast.kind(node) == "ObjectPattern"
+                    && ast.property(node, "primaryWindowItem").is_some()
+                    && ast
+                        .property_value(node, "windowItems")
+                        .is_some_and(|items| ast.same_binding(items, window))
+            })
+            .is_empty()
+    {
+        return Err(error("thread menu window items"));
+    }
+    let option = |key| ast.text(ast.property_value(options, key).unwrap());
+    let start = ast.start(ast.parent(result).unwrap());
+    // 每次打开只取一次，复用原生窗口分组与图标处理。标题菜单不请求侧栏标签。
+    changes.push(Edit {
+        start,
+        end: start,
+        text: format!(
+            r#"let panelWindowItems=[];if({0}==="sidebar"){1}.push(panelThreadTabs.menu({2},{3},{0}).then(items=>{{panelWindowItems=items}},console.error));"#,
+            option("surface"), ast.text(updates), option("scope"), option("target")
+        ),
+    });
+    changes.push(Edit {
+        start: ast.start(window),
+        end: ast.end(window),
+        text: format!("[...panelWindowItems,...{}]", ast.text(window)),
+    });
+    Ok(())
 }
 
 fn nested_menu_options(ast: &Ast, pattern: Id, helper: Id) -> Option<Id> {
@@ -1529,25 +1613,45 @@ fn sidebar_edits(
     let mut native_calls = Vec::new();
     for call in calls(ast, owner) {
         let args = ast.array(call, "arguments");
-        if args.len() > 1
-            && same(
+        if args.len() < 2
+            || !same(
                 context,
                 &reference(module, ast.child(call, "callee").unwrap()),
                 navigate,
             )?
-            && same(
-                context,
-                &reference(module, args[1]),
-                &reference(module, conversation),
-            )?
         {
-            native_calls.push(call);
+            continue;
+        }
+        // 新版在导航时可指定另一个目标。只有走当前行的分支才能聚焦已打开的标签。
+        let target = ast.unwrap(args[1]);
+        let (id, guard) = if ast.kind(target) == "ConditionalExpression" {
+            let test = ast.child(target, "test").unwrap();
+            if ast.kind(test) != "Identifier" {
+                continue;
+            }
+            (
+                ast.child(target, "alternate").unwrap(),
+                format!("!{}&&", ast.text(test)),
+            )
+        } else {
+            (target, String::new())
+        };
+        if same(
+            context,
+            &reference(module, id),
+            &reference(module, conversation),
+        )? {
+            native_calls.push((call, guard));
         }
     }
-    let native = unique(
-        native_calls,
-        "Native sidebar conversation navigation changed",
-    )?;
+    let [(native, guard)] = native_calls.as_slice() else {
+        return Err(ApiError::new(
+            422,
+            "NATIVE_CONTRACT",
+            "Native sidebar conversation navigation changed",
+        ));
+    };
+    let native = *native;
     let row_root = ast.array(native, "arguments")[0];
     let statements = [row_root, host, active, conversation]
         .iter()
@@ -1627,7 +1731,7 @@ fn sidebar_edits(
         start: ast.start(native),
         end: ast.end(native),
         text: format!(
-            "(panelThreadTabs.focusExisting({},{{conversationId:{},hostId:{}??\"local\"}})||{})",
+            "({guard}panelThreadTabs.focusExisting({},{{conversationId:{},hostId:{}??\"local\"}})||{})",
             ast.text(row_root),
             ast.text(conversation),
             ast.text(host),
@@ -1711,6 +1815,55 @@ mod tests {
             assert!(sidebar.contains("isActive:panelThreadRowActive"));
             Ast::parse(&sidebar, true).unwrap();
         }
+    }
+    #[test]
+    fn sidebar_menu_updates_preserve_native_window_items() {
+        let mut sources = fixtures();
+        let source = r#"function(module,exports,load){
+            exports.menu=function(options){
+                let {scope:root,target:thread,surface:where}=options,pending=[];
+                return {read:()=>{
+                    let {windowItems:items,primaryWindowItem:first}=options;
+                    return {organization:[],window:items,lifecycle:[]};
+                },updates:pending}
+            }
+        }"#;
+        sources.insert("menu".into(), source.into());
+        let catalog = catalog(&sources);
+        let context = Context::new(&catalog);
+        let menu = rewrite(source, "menu", &context).unwrap().unwrap();
+        // 复放同一份菜单的首读和更新后重读，检查标题菜单没有收到侧栏动作。
+        let script = r#"
+            const assert=require('node:assert/strict'),api={},options={
+                scope:{},target:{},surface:'sidebar',windowItems:['native']
+            };
+            globalThis.__codexPanelRspackTabsV1__={
+                configure(){},mark(kind){assert.equal(kind,'menu')},
+                async menu(scope,target,surface){
+                    assert.equal(scope,options.scope);assert.equal(target,options.target);
+                    assert.equal(surface,'sidebar');return ['tab','split'];
+                }
+            };
+            (FACTORY)({},api);
+            (async()=>{
+                const sidebar=api.menu(options);
+                assert.deepEqual(sidebar.read().window,['native']);
+                await Promise.all(sidebar.updates);
+                assert.deepEqual(sidebar.read().window,['tab','split','native']);
+                const header=api.menu({...options,surface:'header'});
+                assert.equal(header.updates.length,0);
+                assert.deepEqual(header.read().window,['native']);
+            })().catch(e=>{console.error(e);process.exitCode=1});
+        "#.replace("FACTORY", &menu);
+        let output = std::process::Command::new("node")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     #[test]
     fn resolves_route_descriptor_and_non_adjacent_scope() {

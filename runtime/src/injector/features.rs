@@ -516,6 +516,26 @@ fn sidebar_layout_selector(
         .and_then(|family| declaration(ast, family))
         .and_then(|binding| ast.child(binding, "id"))
         .ok_or_else(|| failure("Native sidebar layout gate is unavailable"))?;
+    // 新版先把侧栏能力和灰度开关合成一个信号，再由布局选择器读取。
+    // 从同一条或表达式取出能力读取，避免把后面的工作区模式当成布局权限。
+    let combined = ast.all(ast.root, |node| {
+        ast.kind(node) == "LogicalExpression"
+            && ast.field(node, "operator") == "||"
+            && ast.child(node, "right").is_some_and(|right| {
+                call(ast, right)
+                    && matches!(ast.array(right, "arguments").as_slice(),
+                    [input] if ast.same_binding(*input, gate))
+            })
+    });
+    let (selector_gate, combined_read) = match combined.as_slice() {
+        [node] => {
+            let signal = declaration(ast, *node)
+                .and_then(|decl| ast.child(decl, "id"))
+                .ok_or_else(|| failure("Native sidebar layout gate is unavailable"))?;
+            (signal, ast.child(*node, "left"))
+        }
+        _ => (gate, None),
+    };
     let condition = unique(
         ast.all(ast.root, |node| {
             ast.kind(node) == "IfStatement"
@@ -525,27 +545,41 @@ fn sidebar_layout_selector(
                             .child(statement, "argument")
                             .is_some_and(|value| ast.field(value, "value") == "legacy")
                 })
-                && ast
-                    .child(node, "test")
-                    .is_some_and(|test| !ast.all(test, |id| ast.same_binding(id, gate)).is_empty())
+                && ast.child(node, "test").is_some_and(|test| {
+                    !ast.all(test, |id| ast.same_binding(id, selector_gate))
+                        .is_empty()
+                })
         }),
         "Native sidebar layout selector is unavailable",
     )?;
     let selector = function(ast, condition).unwrap();
-    let reader = ast.array(selector, "params")[1];
-    let capability_read = unique(
-        ast.all(selector, |node| {
-            ast.kind(node) == "CallExpression"
-                && ast.start(node) < ast.start(condition)
-                && ast
-                    .child(node, "callee")
-                    .is_some_and(|callee| ast.same_binding(callee, reader))
-                && matches!(ast.array(node, "arguments").as_slice(), [arg]
+    let reader = ast
+        .array(selector, "params")
+        .get(1)
+        .copied()
+        .ok_or_else(|| failure("Native sidebar layout reader is unavailable"))?;
+    let capability_read = if let Some(read) = combined_read {
+        read
+    } else {
+        unique(
+            ast.all(selector, |node| {
+                ast.kind(node) == "CallExpression"
+                    && ast.start(node) < ast.start(condition)
+                    && ast
+                        .child(node, "callee")
+                        .is_some_and(|callee| ast.same_binding(callee, reader))
+                    && matches!(ast.array(node, "arguments").as_slice(), [arg]
                     if ast.kind(*arg) == "MemberExpression")
-        }),
-        "Native sidebar layout capability is unavailable",
-    )?;
-    let capability = ast.array(capability_read, "arguments")[0];
+            }),
+            "Native sidebar layout capability is unavailable",
+        )?
+    };
+    let capability = ast
+        .array(capability_read, "arguments")
+        .first()
+        .copied()
+        .filter(|arg| ast.kind(*arg) == "MemberExpression")
+        .ok_or_else(|| failure("Native sidebar layout capability is unavailable"))?;
     let dependency = context.resolve(module, capability)?;
     if dependency.module == module || !sidebar_layout_candidate(&dependency.ast.source) {
         return Err(failure("Native sidebar layout capability is unavailable"));

@@ -805,12 +805,34 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
     }) {
         changes.push(replace(ast, node, format!("{RUNTIME}.open$")));
     }
+    // 新版在激活标签后调用单参数的展开动作，最后一个标签关闭后调用同一模块的收起动作。
     let show_calls = calls
         .iter()
         .copied()
         .filter(|call| {
-            ast.array(*call, "arguments").len() == 2
-                && argument(ast, *call, 1).is_some_and(|node| literal(ast, node, &json!("right")))
+            let args = ast.array(*call, "arguments");
+            if args.len() == 2 {
+                return literal(ast, args[1], &json!("right"));
+            }
+            args.len() == 1
+                && callee(ast, *call).is_some_and(|node| ast.kind(node) == "MemberExpression")
+                && ast.parent(*call).is_some_and(|parent| {
+                    if ast.kind(parent) == "SequenceExpression" {
+                        let seq = ast.array(parent, "expressions");
+                        return seq.last() == Some(call)
+                            && seq.first().is_some_and(|first| {
+                                call_name(ast, *first).as_deref() == Some("activateTab")
+                                    && argument(ast, *first, 0)
+                                        .is_some_and(|scope| ast.same_binding(scope, args[0]))
+                            });
+                    }
+                    ast.kind(parent) == "LogicalExpression"
+                        && ast.child(parent, "right") == Some(*call)
+                        && ast.child(parent, "left").is_some_and(|left| {
+                            !ast.all(left, |node| member(ast, node, "tabs$")).is_empty()
+                                && !ast.all(left, |node| member(ast, node, "length")).is_empty()
+                        })
+                })
         })
         .collect::<Vec<_>>();
     let show = unique(
@@ -838,7 +860,9 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
         ast.child(show, "callee").unwrap(),
         format!("{RUNTIME}.show"),
     ));
-    changes.push(replace(ast, argument(ast, show, 1).unwrap(), "true".into()));
+    if let Some(target) = argument(ast, show, 1) {
+        changes.push(replace(ast, target, "true".into()));
+    }
     for call in show_calls.into_iter().filter(|call| *call != show) {
         if callee(ast, call)
             .and_then(|callee| ast.child(callee, "object"))
@@ -849,15 +873,24 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
                 ast.child(call, "callee").unwrap(),
                 format!("{RUNTIME}.setOpen"),
             ));
-            changes.push(replace(
-                ast,
-                argument(ast, call, 1).unwrap(),
-                "false".into(),
-            ));
+            if let Some(target) = argument(ast, call, 1) {
+                changes.push(replace(ast, target, "false".into()));
+            } else {
+                let end = ast.end(argument(ast, call, 0).unwrap());
+                changes.push(Edit {
+                    start: end,
+                    end,
+                    text: ",false".into(),
+                });
+            }
         }
     }
     for node in ast.all(ast.root, |node| literal(ast, node, &json!("right-panel"))) {
-        changes.push(replace(ast, node, format!("({RUNTIME}.panelId+\"-panel\")")));
+        changes.push(replace(
+            ast,
+            node,
+            format!("({RUNTIME}.panelId+\"-panel\")"),
+        ));
     }
     for template in ast.all(ast.root, |node| {
         ast.kind(node) == "TemplateLiteral"

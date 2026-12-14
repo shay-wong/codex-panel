@@ -1266,8 +1266,15 @@ async function requestCodexAppServerViaCdp(
   console.error(JSON.stringify({ event: "panel.app-server.request", phase: "start", at: new Date().toISOString(), ...diagnostic }));
   try {
     const evaluation = await cdp.send("Runtime.evaluate", {
-      expression: `(() => new Promise((resolve) => {
-        const requestId = ${JSON.stringify(requestId)};
+      expression: `(async () => {
+      const requestId = ${JSON.stringify(requestId)};
+      // 与 Rust 注入器复用同一入口，原生请求一旦发出就不再回退。
+      const reply = await window.__codexPanelInjection__?.requestNativeAppServer?.(
+        ${JSON.stringify(hostId)},
+        { id: requestId, method: ${JSON.stringify(method)}, params: ${JSON.stringify(params)} },
+        ${JSON.stringify(timeoutMs)},
+      );
+      return reply ?? new Promise((resolve) => {
         const bridge = window.electronBridge;
         if (!bridge || typeof bridge.sendMessageFromView !== "function") {
           resolve({ ok: false, error: "Codex App Server bridge is unavailable" });
@@ -1338,7 +1345,8 @@ async function requestCodexAppServerViaCdp(
             error: error instanceof Error ? error.message : String(error),
           });
         });
-      }))()`,
+      });
+    })()`,
       awaitPromise: true,
       returnByValue: true,
     });
