@@ -669,6 +669,10 @@ Local Codex composers show response-text receive rate and cache hit rate through
 
 ## Codex updates through Panel
 
+On macOS with Codex Build 36969, the update check uses Codex's native account service to read the current plan before requesting the official feed.
+
+macOS 上，Codex Build 36969 的更新检查通过原生账号服务读取当前套餐，再请求官方更新清单。
+
 Connection notifications keep the most recent update result visible. Only a full update-status query replaces that result; a real disconnect still resets the update controls. The connection heartbeat does not trigger additional update checks.
 
 连接通知保留最近的更新结果，由完整更新状态查询替换；真实断连仍重置更新控件。连接心跳不会额外触发更新检查。

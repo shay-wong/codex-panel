@@ -787,6 +787,8 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ### 通过 Panel 完成 Codex 更新重启
 
+- Build 36969 的检查更新适配（等待上游吸收）。`runtime/src/injector.rs` 请求 `account/read` 取得官方清单所需的账号套餐。宿主提供原生账号管理器时，`inject/codex-panel.user.js` 的 `requestNativeAppServer` 可通过 `appServerManagers.openAccount().getAccount()` 完成只读账号查询，用后释放请求和客户端引用。`test/inject.test.mjs` 复现此构建的旧通道报错并验证原生账号响应。来源定位 `git log -S'accountClient.getAccount' -- inject/codex-panel.user.js`。维护说明见中英文 README、中文 `CHANGELOG.md` 和 `docs/fork-capabilities.md#codex-updates-through-panel`。
+
 - 网络错误提示：`scripts/codex-update-transport.mjs` 将 macOS `NSURLErrorDomain` 原始诊断写入现有运行日志，对检查和下载入口只返回简短的网络重试提示；官方地址、增量包和验签等业务错误继续保留原有原因。`test/codex-update-transport.test.mjs` 用子进程错误验证提示与日志，用户说明见中英文 README、中文 `CHANGELOG.md` 及 `docs/fork-capabilities.md#codex-updates-through-panel`。沿用本节生命周期，变更定位 `git log -S'Network request failed:' -- scripts/codex-update-transport.mjs`。
 
 - 长期保留：macOS Codex 更新卡片常驻，由 `createCodexUpdateDownload.check` 直接读取官方 appcast，按数字构建号、架构和最低 macOS 要求判断可用版本，不再以原生 `checkForUpdateInformation` 的跳过版本结果判定最新版。`readCodexUpdateChannel` 从当前原生 AppScope 读取稳定/测试版设置（包含组织策略），检查请求保留账号 plan type；不改原生跳过记录或更新频道。连接后及每 15 分钟异步查询，手动检查绕过已完成缓存；无效清单或读取失败显示错误，35 秒未完成则允许重试，迟到响应不覆盖新结果。原生更新订阅只提供已下载与下载中状态。发现新版后的下载按钮沿用官方精确目标版本和 deltaFrom、长度、Ed25519 及 App/CLI 签名验证。用户报告的“跳过版本后误报最新版”与手动刷新已由隔离清单、原生频道和下载测试覆盖；日常 App 尚未应用此次修改。定位 `git log -S'selectCodexUpdateVersion' -- scripts/codex-update-download.mjs`。

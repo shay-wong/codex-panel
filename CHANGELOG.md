@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- 修复 macOS 上 Codex Build 36969 在 Panel 中检查更新时出现 `HTTP fetch service` 错误的问题。
+
 ## 0.9.6-fork
 
 - 修复 Codex Build 40556 中会话菜单、宠物动画、设置里的侧边栏布局、推荐模型档位和底部终端适配失败的问题。

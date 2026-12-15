@@ -810,9 +810,27 @@
   }
 
   async function requestNativeAppServer(hostId, request, timeoutMs) {
-    // 新版桌面端会接收旧 fetch 消息却不再回包。只有发送前确认缺少原生服务，才交还旧通道。
-    const server = (await nativeDesktopServices())?.appServer;
-    if (typeof server?.request !== "function") return null;
+    const services = await nativeDesktopServices();
+    const server = services?.appServer;
+    if (typeof server?.request !== "function") {
+      const managerService = services?.appServerManagers;
+      // 原生账号客户端固定以 refreshToken:false 读取账号。
+      if (request.method !== "account/read" || request.params?.refreshToken !== false
+        || typeof managerService?.openAccount !== "function") return null;
+      let managers, accountClient, pending;
+      try {
+        managers = managerService.dup();
+        accountClient = managers.openAccount(hostId);
+        pending = accountClient.getAccount({ priority: "interactive", timeoutMs });
+        return { ok: true, result: await pending };
+      } catch (error) {
+        return { ok: false, error: error?.message || String(error) };
+      } finally {
+        pending?.[Symbol.dispose]?.();
+        accountClient?.[Symbol.dispose]?.();
+        managers?.[Symbol.dispose]?.();
+      }
+    }
     return new Promise(resolve => {
       let settled = false;
       const finish = result => {
