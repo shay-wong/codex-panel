@@ -102,7 +102,7 @@ test("Windows Store cache includes companion executables and refreshes changed f
 
 const appServerSource = source.slice(source.indexOf("async function requestCodexAppServerViaCdp("), source.indexOf("async function applyPanelAutomationPolicy("));
 
-test("both injectors read the account through the native service on Build 40556", async () => {
+test("account and speed requests use the native service on Build 40556", async () => {
   const renderer = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
   const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
   const serviceSource = renderer.slice(renderer.indexOf("  let nativeDesktopServicesPromise;"), renderer.indexOf("  async function requestNativeFetch("));
@@ -128,7 +128,7 @@ test("both injectors read the account through the native service on Build 40556"
     removeEventListener: (_, fn) => listeners.delete(fn),
     electronBridge: { sendMessageFromView() { assert.fail("旧通道不会返回账号信息"); } },
   };
-  const context = vm.createContext({ window, document: { readyState: "complete" } });
+  const context = vm.createContext({ window, document: { readyState: "complete" }, crypto });
   window.__codexPanelInjection__ = vm.runInContext(`(() => { ${serviceSource}; return { requestNativeAppServer }; })()`, context);
   const input = { requestId: "fixture", hostId: "local", method: "account/read", params: { refreshToken: false }, timeoutMs: 1000 };
   const rustRequest = bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(input[key]));
@@ -137,6 +137,16 @@ test("both injectors read the account through the native service on Build 40556"
   assert.equal((await vm.runInContext(rustRequest, context)).result.account.type, "apiKey");
   assert.equal((await nodeRequest(cdp, input.hostId, input.method, input.params, input.timeoutMs)).account.type, "apiKey");
   assert.deepEqual(requests.map(r => [r.method, r.params.refreshToken]), [["account/read", false], ["account/read", false]]);
+  const pickerSource = renderer.slice(renderer.indexOf("  function requestComposerRpc("), renderer.indexOf("  async function quickPhraseSkills("));
+  const requestSpeed = vm.runInContext(`(() => { ${serviceSource} ${pickerSource}; return requestSpeed; })()`, context);
+  const speed = { scope: "fixture", tier: "priority", fastOnly: true };
+  appServices.appServer.request = async ({ hostId, request }) => {
+    assert.equal(hostId, "local");
+    assert.equal(request.method, "codexPanel/requestSpeed");
+    assert.equal(request.params.model, "gpt-6.3-astra");
+    return { type: "mcp-response", hostId, message: { id: request.id, result: speed } };
+  };
+  assert.deepEqual(await requestSpeed({ model: "gpt-6.3-astra" }), speed);
   assert.equal(listeners.size, 0);
 });
 

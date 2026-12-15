@@ -3422,6 +3422,14 @@
     });
   }
 
+  async function requestSpeed(params) {
+    const method = "codexPanel/requestSpeed";
+    const reply = await requestNativeAppServer("local", { id: crypto.randomUUID(), method, params }, 10_000);
+    if (reply === null) return requestComposerRpc("local", method, params);
+    if (!reply.ok) throw new Error(reply.error || "读取或保存请求速度失败");
+    return reply.result;
+  }
+
   async function quickPhraseSkills(composer, projectId, workspaceLookup) {
     let client, hostId, cwd;
     for (const props of quickPhraseComposerProps(composer)) {
@@ -4998,7 +5006,7 @@
     close: leavePanel,
     destroy,
     requestNativeAppServer,
-    requestSpeed: params => requestComposerRpc("local", "codexPanel/requestSpeed", params),
+    requestSpeed,
     prepareUltrafastCatalog: ({ cwd, modelProvider }) => requestHost("prepare-ultrafast-catalog", {
       cwd, ...(typeof modelProvider === "string" ? { modelProvider } : {}),
     }, 35_000),

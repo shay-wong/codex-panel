@@ -72,11 +72,13 @@ function attachUltrafastCatalog(runtime) {
     const options = [
       { value: null, iconKind: null, label: { id: "serviceTier.standard.label", defaultMessage: "Standard" },
         description: { id: "serviceTier.standard.description", defaultMessage: "Default speed" } },
-      { value: "priority", iconKind: null, label: { id: "serviceTier.fast.label", defaultMessage: "Fast" },
+      { value: "priority", iconKind: choice.fastOnly ? "fast" : null, label: { id: "serviceTier.fast.label", defaultMessage: "Fast" },
         description: chinese ? "向服务商请求快速档位" : "Request the fast tier from your provider" },
-      { value: "ultrafast", iconKind: "ultrafast", label: { id: "serviceTier.ultrafast.label", defaultMessage: "Ultrafast" },
-        description: chinese ? "向服务商请求超快档位" : "Request the ultrafast tier from your provider" },
     ];
+    if (!choice.fastOnly) {
+      options.push({ value: "ultrafast", iconKind: "ultrafast", label: { id: "serviceTier.ultrafast.label", defaultMessage: "Ultrafast" },
+        description: chinese ? "向服务商请求超快档位" : "Request the ultrafast tier from your provider" });
+    }
     const select = async tier => {
       if (choice.saving) return;
       const current = ++version.current;
