@@ -237,7 +237,11 @@ impl Proxy {
         Ok(prefs["customProviderUltrafast"] == true)
     }
 
-    async fn request_speed_scope(&self, params: &Value) -> Result<Option<String>, ApiError> {
+    async fn request_speed_scope(
+        &self,
+        params: &Value,
+        check_catalog: bool,
+    ) -> Result<Option<(String, bool)>, ApiError> {
         if !self.speed_enabled().await? {
             return Ok(None);
         }
@@ -257,10 +261,13 @@ impl Proxy {
             .as_str()
             .or(params["model"].as_str())
             .or(thread["model"].as_str())
-            .filter(|model| models::panel_speed_model(model))
         else {
             return Ok(None);
         };
+        let fast_only = model == "gpt-6.3-astra";
+        if !fast_only && !models::panel_speed_model(model) {
+            return Ok(None);
+        }
         let cwd = params["cwd"].as_str().or(thread["cwd"].as_str());
         let response = self
             .query(
@@ -293,18 +300,40 @@ impl Proxy {
         {
             return Ok(None);
         }
+        // 打开菜单和保存时核对目录，发送消息时只读取同服务商、端点和模型的已选档位。
+        if fast_only && check_catalog {
+            let workspace = match cwd {
+                Some(path) => PathBuf::from(path),
+                None => std::env::current_dir()?,
+            };
+            let catalog =
+                models::native_catalog(&self.settings.real, &workspace, Some(provider)).await?;
+            let supports_fast = catalog["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["slug"] == model)
+                .and_then(|entry| entry["service_tiers"].as_array())
+                .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"));
+            if !supports_fast {
+                return Ok(None);
+            }
+        }
         // 同名服务商换端点后重新选档。目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
-        Ok(Some(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        let scope = hex::encode(Sha256::digest(serde_json::to_vec(&(
             provider,
             url.as_str(),
             model,
-        ))?))))
+        ))?));
+        Ok(Some((scope, fast_only)))
     }
 
-    async fn request_speed(&self, params: &Value) -> Result<Value, ApiError> {
-        let scope = self.request_speed_scope(params).await?;
+    async fn request_speed(&self, params: &Value, check_catalog: bool) -> Result<Value, ApiError> {
+        let selection = self.request_speed_scope(params, check_catalog).await?;
         if params.get("tier").is_some()
-            && (scope.is_none() || scope.as_deref() != params["scope"].as_str())
+            && !selection
+                .as_ref()
+                .is_some_and(|(scope, _)| Some(scope.as_str()) == params["scope"].as_str())
         {
             return Err(ApiError::new(
                 409,
@@ -312,7 +341,7 @@ impl Proxy {
                 "Provider or model changed",
             ));
         }
-        let Some(scope) = scope else {
+        let Some((scope, fast_only)) = selection else {
             return Ok(Value::Null);
         };
         let directory = self.settings.data.join("request-speed");
@@ -324,7 +353,7 @@ impl Proxy {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                     Err(error) => return Err(error.into()),
                 }
-            } else if matches!(tier.as_str(), Some("priority" | "ultrafast")) {
+            } else if tier == "priority" || (!fast_only && tier == "ultrafast") {
                 tokio::fs::create_dir_all(&directory).await?;
                 models::atomic_json(&path, tier).await?;
             } else {
@@ -334,7 +363,7 @@ impl Proxy {
         } else {
             models::read_json(&path, Value::Null).await?
         };
-        Ok(json!({"scope":scope,"tier":tier}))
+        Ok(json!({"scope":scope,"tier":tier,"fastOnly":fast_only}))
     }
 
     async fn has_request_speeds(&self) -> bool {
@@ -355,14 +384,14 @@ impl Proxy {
         {
             let selection = json!({"threadId":params["threadId"],"model":params["model"],
                 "collaborationMode":params["collaborationMode"],"cwd":params["cwd"]});
-            match self.request_speed(&selection).await {
+            match self.request_speed(&selection, false).await {
                 Ok(choice) if matches!(choice["tier"].as_str(), Some("priority" | "ultrafast")) => {
                     message["params"]["serviceTierForTurn"] = choice["tier"].clone();
                     self.send(&line(&message)?).await?;
                     self.record(&message, false).await;
                     return Ok(());
                 }
-                Err(error) => eprintln!("Unable to resolve custom request speed: {error}"),
+                Err(error) => eprintln!("无法读取自定义服务的请求速度：{error}"),
                 _ => (),
             }
         }
@@ -557,7 +586,7 @@ async fn run_stdio(
             }
             let message = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
             if message.get("id").is_some() && message["method"] == "codexPanel/requestSpeed" {
-                let response = match writer.request_speed(&message["params"]).await {
+                let response = match writer.request_speed(&message["params"], true).await {
                     Ok(choice) => json!({"id":message["id"],"result":choice}),
                     Err(error) => {
                         json!({"id":message["id"],"error":{"code":-32000,"message":error.message}})
@@ -672,7 +701,7 @@ mod tests {
 import json,os,sys
 if 'debug' in sys.argv and 'models' in sys.argv:
  if os.path.basename(os.getcwd()) == 'broken': print('{invalid')
- else: print(json.dumps({'models':[{'slug':'gpt-6-astra'}]}))
+ else: print(json.dumps({'models':[{'slug':'gpt-6-astra'},{'slug':'gpt-6.3-astra','service_tiers':[{'id':'priority'}]}]}))
  sys.exit(0)
 sys.stdout.buffer.write(b' { "id": "approval", "method": "item/commandExecution/requestApproval", "params": {} }\n')
 sys.stdout.buffer.flush()
@@ -779,6 +808,17 @@ for raw in sys.stdin.buffer:
             let turn = exchange("turn/start", json!({"threadId":"prewarmed-thread"})).await;
             assert_eq!(turn["params"]["serviceTierForTurn"], tier);
         }
+        let model = "gpt-6.3-astra";
+        let draft = json!({"model":model,"cwd":root});
+        let speed = exchange(method, draft.clone()).await;
+        assert_eq!(speed["result"]["fastOnly"], true);
+        let scope = &speed["result"]["scope"];
+        let mut select = json!({"model":model,"cwd":root,"scope":scope,"tier":"ultrafast"});
+        assert!(exchange(method, select.clone()).await["error"].is_object());
+        select["tier"] = json!("priority");
+        assert_eq!(exchange(method, select).await["result"]["tier"], "priority");
+        let turn = exchange("turn/start", json!({"threadId":"fixture-63","model":model})).await;
+        assert_eq!(turn["params"]["serviceTierForTurn"], "priority");
         let explicit = " { \"id\": null, \"method\": \"thread/start\", \"params\": { \"config\": { \"model_catalog_json\": null } } }\n";
         output.write_all(explicit.as_bytes()).await.unwrap();
         receive.clear();
