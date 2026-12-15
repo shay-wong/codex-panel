@@ -624,7 +624,13 @@ On upgrade, the old adapter state is used once to restore only user-layer fields
 
 Managed launches also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum.
 
-If a supported local custom provider’s composer menu has no native speed choices, open the model menu, click the lightning button next to the reasoning effort, and select **Fast** or **Ultrafast**. The native speed menu marks the selected tier with a check. Panel remembers the choice for the provider endpoint and model. On the next turn, Codex sends `service_tier` as `priority` or `ultrafast`. An explicit native tier takes precedence. **Standard** clears the saved choice. The provider reports the actual tier in its response.
+If a supported local custom provider’s composer has no native speed choices, open the model menu and use the lightning button next to the reasoning effort. The choices depend on the model. The native menu marks the selected tier with a check, and Panel remembers it for the provider endpoint and model. **Standard** clears the saved choice. On the next turn, an explicit native speed takes precedence. When the saved choice applies, Codex sends `service_tier` as `priority` or `ultrafast`. The provider determines the actual tier.
+
+Before applying a saved Fast choice for `gpt-6.3-astra`, Panel rechecks the current workspace and provider’s catalog. The catalog read is limited to three seconds. If the check cannot confirm `priority`, Codex sends with its native default. The picker gives reads and saves a nine-second deadline and waits up to ten seconds for the result.
+
+本地自定义服务缺少原生速度选项时，可通过模型菜单中推理强度旁的闪电按钮选择该模型支持的档位。原生菜单用勾号显示当前选择，Panel 按服务商端点和模型记住选择。「标准」清除已保存档位。发送时优先使用显式设置的原生档位。应用已保存的档位时，Codex 以 `priority` 或 `ultrafast` 发送 `service_tier`。实际档位由服务商决定。
+
+应用 `gpt-6.3-astra` 已保存的快速档位前，Panel 会重新核对当前工作区与服务商的目录。目录读取最多等待 3 秒。无法确认 `priority` 时，Codex 按原生默认档位发送。速度读取和保存的请求期限为 9 秒，界面最多等待 10 秒。
 
 On macOS, if Fast / Ultrafast is enabled and Panel reconnects to Codex while it is still using the built-in session core directly, Panel stays connected and offers **Restart Codex**. Restarting through Panel loads its CLI integration. The Microsoft Store installation uses the core built into its app package, so Panel disables **Show Fast / Ultrafast** and explains why in the existing setting.
 
@@ -669,9 +675,9 @@ Local Codex composers show response-text receive rate and cache hit rate through
 
 ## Codex updates through Panel
 
-On macOS with Codex Build 36969, the update check uses Codex's native account service to read the current plan before requesting the official feed.
+On macOS, the update check reads the current account plan through the desktop App Server before requesting the official feed. Build 36969 uses Electron request and response messages. Build 40556 uses the desktop App Server request service. Isolated fixtures cover both account-read paths. The updated flow awaits verification in the installed application.
 
-macOS 上，Codex Build 36969 的更新检查通过原生账号服务读取当前套餐，再请求官方更新清单。
+macOS 上，Panel 先通过桌面 App Server 读取账号套餐，再查询官方更新清单。Build 36969 使用 Electron 消息请求和回包，Build 40556 使用桌面 App Server 请求服务。隔离测试覆盖两种账号读取路径，当前改动待在已安装应用复验。
 
 Connection notifications keep the most recent update result visible. Only a full update-status query replaces that result; a real disconnect still resets the update controls. The connection heartbeat does not trigger additional update checks.
 

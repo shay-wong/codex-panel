@@ -1,13 +1,37 @@
 use crate::{models, models_adapter, ApiError};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::PathBuf, process::ExitStatus, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    process::ExitStatus,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
     sync::{oneshot, Mutex},
     task::JoinSet,
+    time::Instant,
 };
+
+const FAST_ONLY_MODEL: &str = "gpt-6.3-astra";
+const SPEED_REQUEST_LIMIT: Duration = Duration::from_secs(9);
+const TURN_CATALOG_LIMIT: Duration = Duration::from_secs(3);
+
+struct SpeedScope {
+    key: String,
+    fast_catalog: Option<(PathBuf, String)>,
+}
+
+struct SpeedChoice {
+    scope: String,
+    path: PathBuf,
+    tier: Value,
+    fast_only: bool,
+}
 
 #[derive(Clone)]
 struct Settings {
@@ -237,11 +261,7 @@ impl Proxy {
         Ok(prefs["customProviderUltrafast"] == true)
     }
 
-    async fn request_speed_scope(
-        &self,
-        params: &Value,
-        check_catalog: bool,
-    ) -> Result<Option<(String, bool)>, ApiError> {
+    async fn request_speed_scope(&self, params: &Value) -> Result<Option<SpeedScope>, ApiError> {
         if !self.speed_enabled().await? {
             return Ok(None);
         }
@@ -264,11 +284,14 @@ impl Proxy {
         else {
             return Ok(None);
         };
-        let fast_only = model == "gpt-6.3-astra";
+        let fast_only = model == FAST_ONLY_MODEL;
         if !fast_only && !models::panel_speed_model(model) {
             return Ok(None);
         }
-        let cwd = params["cwd"].as_str().or(thread["cwd"].as_str());
+        let cwd = params["cwd"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .or_else(|| thread["cwd"].as_str().filter(|path| !path.is_empty()));
         let response = self
             .query(
                 "config/read",
@@ -300,70 +323,143 @@ impl Proxy {
         {
             return Ok(None);
         }
-        // 打开菜单和保存时核对目录，发送消息时只读取同服务商、端点和模型的已选档位。
-        if fast_only && check_catalog {
+        let fast_catalog = if fast_only {
             let workspace = match cwd {
                 Some(path) => PathBuf::from(path),
                 None => std::env::current_dir()?,
             };
-            let catalog =
-                models::native_catalog(&self.settings.real, &workspace, Some(provider)).await?;
+            Some((workspace, provider.to_owned()))
+        } else {
+            None
+        };
+        // 同名服务商换端点后重新选档。目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
+        let key = hex::encode(Sha256::digest(serde_json::to_vec(&(
+            provider,
+            url.as_str(),
+            model,
+        ))?));
+        Ok(Some(SpeedScope { key, fast_catalog }))
+    }
+
+    async fn resolve_request_speed(
+        &self,
+        params: &Value,
+        from_menu: bool,
+    ) -> Result<Option<SpeedChoice>, ApiError> {
+        let Some(SpeedScope { key, fast_catalog }) = self.request_speed_scope(params).await? else {
+            return Ok(None);
+        };
+        let fast_only = fast_catalog.is_some();
+        let path = self
+            .settings
+            .data
+            .join("request-speed")
+            .join(format!("{key}.json"));
+        let tier = if let Some(tier) = params.get("tier") {
+            if params["scope"].as_str() != Some(key.as_str()) {
+                return Ok(None);
+            }
+            if !(tier.is_null() || tier == "priority" || (!fast_only && tier == "ultrafast")) {
+                return Err(ApiError::new(400, "REQUEST_SPEED", "Unknown request speed"));
+            }
+            tier.clone()
+        } else {
+            let saved = models::read_json(&path, Value::Null).await?;
+            if fast_only && saved != "priority" {
+                Value::Null
+            } else {
+                saved
+            }
+        };
+
+        // 发送时只复核 GPT-6.3 Astra 的已保存 Fast，目录变化后按原生默认档位发送。
+        if let Some((workspace, provider)) =
+            fast_catalog.filter(|_| from_menu || tier == "priority")
+        {
+            let read = models::native_catalog(&self.settings.real, &workspace, Some(&provider));
+            let catalog = if from_menu {
+                read.await?
+            } else {
+                tokio::time::timeout(TURN_CATALOG_LIMIT, read)
+                    .await
+                    .map_err(|_| request_speed_timeout())??
+            };
             let supports_fast = catalog["models"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|entry| entry["slug"] == model)
+                .find(|entry| entry["slug"] == FAST_ONLY_MODEL)
                 .and_then(|entry| entry["service_tiers"].as_array())
                 .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"));
             if !supports_fast {
                 return Ok(None);
             }
         }
-        // 同名服务商换端点后重新选档。目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
-        let scope = hex::encode(Sha256::digest(serde_json::to_vec(&(
-            provider,
-            url.as_str(),
-            model,
-        ))?));
-        Ok(Some((scope, fast_only)))
+        Ok(Some(SpeedChoice {
+            scope: key,
+            path,
+            tier,
+            fast_only,
+        }))
     }
 
-    async fn request_speed(&self, params: &Value, check_catalog: bool) -> Result<Value, ApiError> {
-        let selection = self.request_speed_scope(params, check_catalog).await?;
-        if params.get("tier").is_some()
-            && !selection
-                .as_ref()
-                .is_some_and(|(scope, _)| Some(scope.as_str()) == params["scope"].as_str())
-        {
-            return Err(ApiError::new(
-                409,
-                "REQUEST_SPEED",
-                "Provider or model changed",
-            ));
-        }
-        let Some((scope, fast_only)) = selection else {
-            return Ok(Value::Null);
-        };
-        let directory = self.settings.data.join("request-speed");
-        let path = directory.join(format!("{scope}.json"));
-        let tier = if let Some(tier) = params.get("tier") {
-            if tier.is_null() {
-                match tokio::fs::remove_file(&path).await {
-                    Ok(()) => (),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(error.into()),
-                }
-            } else if tier == "priority" || (!fast_only && tier == "ultrafast") {
-                tokio::fs::create_dir_all(&directory).await?;
-                models::atomic_json(&path, tier).await?;
+    async fn request_speed(&self, params: &Value, deadline: Instant) -> Result<Value, ApiError> {
+        check_speed_deadline(deadline)?;
+        let selection = tokio::time::timeout_at(deadline, self.resolve_request_speed(params, true))
+            .await
+            .map_err(|_| request_speed_timeout())??;
+        let saving = params.get("tier").is_some();
+        let Some(choice) = selection else {
+            return if saving {
+                Err(ApiError::new(
+                    409,
+                    "REQUEST_SPEED",
+                    "Provider or model changed",
+                ))
             } else {
-                return Err(ApiError::new(400, "REQUEST_SPEED", "Unknown request speed"));
-            }
-            tier.clone()
-        } else {
-            models::read_json(&path, Value::Null).await?
+                Ok(Value::Null)
+            };
         };
-        Ok(json!({"scope":scope,"tier":tier,"fastOnly":fast_only}))
+        if saving {
+            self.save_request_speed(&choice, deadline).await?;
+        }
+        Ok(json!({"scope":choice.scope,"tier":choice.tier,"fastOnly":choice.fast_only}))
+    }
+
+    async fn save_request_speed(
+        &self,
+        choice: &SpeedChoice,
+        deadline: Instant,
+    ) -> Result<(), ApiError> {
+        check_speed_deadline(deadline)?;
+        let path = choice.path.clone();
+        let staged = if choice.tier.is_null() {
+            None
+        } else {
+            tokio::fs::create_dir_all(self.settings.data.join("request-speed")).await?;
+            let staged = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+            models::atomic_json(&staged, &choice.tier).await?;
+            Some(staged)
+        };
+        // 临时文件准备完成后，在实际改动档位的线程上再次检查截止时间。
+        tokio::task::spawn_blocking(move || {
+            if let Some(staged) = staged {
+                let result = check_speed_deadline(deadline)
+                    .and_then(|()| std::fs::rename(&staged, &path).map_err(ApiError::from));
+                if result.is_err() {
+                    let _ = std::fs::remove_file(staged);
+                }
+                return result;
+            }
+            check_speed_deadline(deadline)?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+        .map_err(task_error)?
     }
 
     async fn has_request_speeds(&self) -> bool {
@@ -384,9 +480,11 @@ impl Proxy {
         {
             let selection = json!({"threadId":params["threadId"],"model":params["model"],
                 "collaborationMode":params["collaborationMode"],"cwd":params["cwd"]});
-            match self.request_speed(&selection, false).await {
-                Ok(choice) if matches!(choice["tier"].as_str(), Some("priority" | "ultrafast")) => {
-                    message["params"]["serviceTierForTurn"] = choice["tier"].clone();
+            match self.resolve_request_speed(&selection, false).await {
+                Ok(Some(choice))
+                    if matches!(choice.tier.as_str(), Some("priority" | "ultrafast")) =>
+                {
+                    message["params"]["serviceTierForTurn"] = choice.tier;
                     self.send(&line(&message)?).await?;
                     self.record(&message, false).await;
                     return Ok(());
@@ -535,6 +633,31 @@ fn line(value: &Value) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
+fn request_speed_deadline(params: &Value) -> Instant {
+    let remaining = params["deadlineMs"]
+        .as_u64()
+        .map_or(SPEED_REQUEST_LIMIT, |ms| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            Duration::from_millis(ms)
+                .saturating_sub(now)
+                .min(SPEED_REQUEST_LIMIT)
+        });
+    Instant::now() + remaining
+}
+
+fn request_speed_timeout() -> ApiError {
+    ApiError::new(504, "REQUEST_SPEED", "Request speed timed out")
+}
+
+fn check_speed_deadline(deadline: Instant) -> Result<(), ApiError> {
+    if Instant::now() >= deadline {
+        return Err(request_speed_timeout());
+    }
+    Ok(())
+}
+
 async fn run_stdio(
     settings: Settings,
     args: &[String],
@@ -579,22 +702,44 @@ async fn run_stdio(
     let mut input_task = tokio::spawn(async move {
         let mut input = BufReader::new(input);
         let mut requests = JoinSet::new();
+        let mut ordered_speed_or_turn = None;
         loop {
             let mut raw = Vec::new();
             if input.read_until(b'\n', &mut raw).await? == 0 {
                 break;
             }
             let message = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
-            if message.get("id").is_some() && message["method"] == "codexPanel/requestSpeed" {
-                let response = match writer.request_speed(&message["params"], true).await {
-                    Ok(choice) => json!({"id":message["id"],"result":choice}),
-                    Err(error) => {
-                        json!({"id":message["id"],"error":{"code":-32000,"message":error.message}})
-                    }
+            let speed =
+                message.get("id").is_some() && message["method"] == "codexPanel/requestSpeed";
+            let turn = message.get("id").is_some() && message["method"] == "turn/start";
+            if speed || turn {
+                // 菜单回读等待前面的保存，但目录读取不阻塞后续发送。
+                let previous = ordered_speed_or_turn.clone();
+                let completion = if turn || message["params"].get("tier").is_some() {
+                    let (completion, next) = oneshot::channel::<()>();
+                    ordered_speed_or_turn = Some(next.map(|_| ()).shared());
+                    Some(completion)
+                } else {
+                    None
                 };
-                writer.publish(&line(&response)?).await?;
-            } else if message.get("id").is_some() && message["method"] == "turn/start" {
-                writer.forward_turn(raw, message).await?;
+                let deadline = speed.then(|| request_speed_deadline(&message["params"]));
+                let writer = writer.clone();
+                requests.spawn(async move {
+                    let _completion = completion;
+                    if let Some(previous) = previous {
+                        previous.await;
+                    }
+                    let Some(deadline) = deadline else {
+                        return writer.forward_turn(raw, message).await;
+                    };
+                    let response = match writer.request_speed(&message["params"], deadline).await {
+                        Ok(choice) => json!({"id":message["id"],"result":choice}),
+                        Err(error) => {
+                            json!({"id":message["id"],"error":{"code":-32000,"message":error.message}})
+                        }
+                    };
+                    writer.publish(&line(&response)?).await
+                });
             } else if message.get("id").is_some()
                 && matches!(
                     message["method"].as_str(),
@@ -698,10 +843,18 @@ mod tests {
             .await
             .unwrap();
         tokio::fs::write(&real, r#"#!/usr/bin/env python3
-import json,os,sys
+import json,os,sys,time
+workspace=os.path.dirname(os.path.realpath(__file__))
 if 'debug' in sys.argv and 'models' in sys.argv:
+ if os.path.isfile('slow-catalog') and not os.path.exists('catalog-query-started'):
+  open('catalog-query-started','w').close()
+  for _ in range(500):
+   if not os.path.isfile('slow-catalog'): break
+   time.sleep(.01)
  if os.path.basename(os.getcwd()) == 'broken': print('{invalid')
- else: print(json.dumps({'models':[{'slug':'gpt-6-astra'},{'slug':'gpt-6.3-astra','service_tiers':[{'id':'priority'}]}]}))
+ else:
+  tiers=[] if os.path.isfile('no-priority') else [{'id':'priority'}]
+  print(json.dumps({'models':[{'slug':'gpt-6-astra'},{'slug':'gpt-6.3-astra','service_tiers':tiers}]}))
  sys.exit(0)
 sys.stdout.buffer.write(b' { "id": "approval", "method": "item/commandExecution/requestApproval", "params": {} }\n')
 sys.stdout.buffer.flush()
@@ -711,7 +864,7 @@ for raw in sys.stdin.buffer:
  if message.get('method') == 'thread/read':
   if message['params']['threadId']=='fixture-thread':
    print(json.dumps({'id':message['id']+'-unmatched','result':'unmatched-private-prefix'}),flush=True)
-  print(json.dumps({'id':message['id'],'result':{'thread':{'cwd':os.getcwd(),'modelProvider':'fixture','model':'gpt-6.1-sol'}}}),flush=True)
+  print(json.dumps({'id':message['id'],'result':{'thread':{'cwd':workspace,'modelProvider':'fixture','model':'gpt-6.1-sol'}}}),flush=True)
  elif message.get('method') == 'config/read':
   print(json.dumps({'id':message['id'],'result':{'config':{'model_provider':'fixture','model_providers':{'fixture':{'base_url':'http://127.0.0.1:1/v1'}}}}}),flush=True)
  else:
@@ -819,6 +972,126 @@ for raw in sys.stdin.buffer:
         assert_eq!(exchange(method, select).await["result"]["tier"], "priority");
         let turn = exchange("turn/start", json!({"threadId":"fixture-63","model":model})).await;
         assert_eq!(turn["params"]["serviceTierForTurn"], "priority");
+
+        let other_workspace = root.join("other-workspace");
+        tokio::fs::create_dir(&other_workspace).await.unwrap();
+        for cwd in [&other_workspace, root] {
+            tokio::fs::write(cwd.join("no-priority"), "").await.unwrap();
+            assert!(exchange(method, json!({"cwd":cwd,"model":model})).await["result"].is_null());
+            let turn = exchange(
+                "turn/start",
+                json!({"threadId":"fixture-63","cwd":cwd,"model":model}),
+            )
+            .await;
+            assert!(turn["params"].get("serviceTierForTurn").is_none());
+        }
+        let explicit_turn = exchange(
+            "turn/start",
+            json!({"threadId":"fixture-63","model":model,"serviceTierForTurn":"priority"}),
+        )
+        .await;
+        assert_eq!(explicit_turn["params"]["serviceTierForTurn"], "priority");
+        tokio::fs::remove_file(root.join("no-priority"))
+            .await
+            .unwrap();
+
+        let catalog_gate = root.join("slow-catalog");
+        let catalog_started = root.join("catalog-query-started");
+        let wait_for_catalog = async || {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !catalog_started.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        tokio::fs::write(&catalog_gate, "").await.unwrap();
+        let expires = chrono::Utc::now().timestamp_millis() + 1_500;
+        let save = json!({"id":"slow-save","method":method,"params":{
+            "cwd":root,"model":model,"scope":scope,"tier":null,"deadlineMs":expires
+        }});
+        output.write_all(&line(&save).unwrap()).await.unwrap();
+        wait_for_catalog().await;
+        let list = b"{\"id\":\"while-saving\",\"method\":\"model/list\"}\n";
+        output.write_all(list).await.unwrap();
+        receive.clear();
+        tokio::time::timeout(Duration::from_secs(1), input.read_line(&mut receive))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receive.as_bytes(), list);
+        receive.clear();
+        tokio::time::timeout(Duration::from_secs(2), input.read_line(&mut receive))
+            .await
+            .unwrap()
+            .unwrap();
+        let expired: Value = serde_json::from_str(&receive).unwrap();
+        assert_eq!(expired["id"], "slow-save");
+        assert_eq!(expired["error"]["message"], "Request speed timed out");
+        tokio::fs::remove_file(&catalog_gate).await.unwrap();
+        let path = data
+            .join("request-speed")
+            .join(format!("{}.json", scope.as_str().unwrap()));
+        assert_eq!(
+            models::read_json(&path, Value::Null).await.unwrap(),
+            "priority"
+        );
+
+        tokio::fs::remove_file(&catalog_started).await.unwrap();
+        tokio::fs::write(&catalog_gate, "").await.unwrap();
+        let clear = json!({"id":"clear-fast","method":method,"params":{
+            "cwd":root,"model":model,"scope":scope,"tier":null
+        }});
+        output.write_all(&line(&clear).unwrap()).await.unwrap();
+        wait_for_catalog().await;
+        let reopen = json!({"id":"reopen-speed","method":method,"params":draft});
+        output.write_all(&line(&reopen).unwrap()).await.unwrap();
+        // 目录只阻塞第一次调用。如果菜单查询越过保存，这里就会收到旧档位。
+        let mut response = Vec::new();
+        assert!(tokio::time::timeout(
+            Duration::from_millis(300),
+            input.read_until(b'\n', &mut response)
+        )
+        .await
+        .is_err());
+        tokio::fs::remove_file(&catalog_gate).await.unwrap();
+        for id in ["clear-fast", "reopen-speed"] {
+            response.clear();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                input.read_until(b'\n', &mut response),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let reply: Value = serde_json::from_slice(&response).unwrap();
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["result"]["scope"], *scope);
+            assert_eq!(reply["result"]["tier"], Value::Null);
+        }
+
+        tokio::fs::remove_file(&catalog_started).await.unwrap();
+        tokio::fs::write(&catalog_gate, "").await.unwrap();
+        output.write_all(&line(&reopen).unwrap()).await.unwrap();
+        wait_for_catalog().await;
+        let native = json!({"id":"native-tier","method":"turn/start","params":{
+            "threadId":"fixture-63","model":model,"serviceTierForTurn":"priority"
+        }});
+        output.write_all(&line(&native).unwrap()).await.unwrap();
+        receive.clear();
+        tokio::time::timeout(Duration::from_secs(1), input.read_line(&mut receive))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&receive).unwrap(), native);
+        tokio::fs::remove_file(&catalog_gate).await.unwrap();
+        receive.clear();
+        input.read_line(&mut receive).await.unwrap();
+        let reply: Value = serde_json::from_str(&receive).unwrap();
+        assert_eq!(reply["id"], "reopen-speed");
+        assert_eq!(reply["result"]["tier"], Value::Null);
+
         let explicit = " { \"id\": null, \"method\": \"thread/start\", \"params\": { \"config\": { \"model_catalog_json\": null } } }\n";
         output.write_all(explicit.as_bytes()).await.unwrap();
         receive.clear();

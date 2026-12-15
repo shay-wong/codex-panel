@@ -102,53 +102,82 @@ test("Windows Store cache includes companion executables and refreshes changed f
 
 const appServerSource = source.slice(source.indexOf("async function requestCodexAppServerViaCdp("), source.indexOf("async function applyPanelAutomationPolicy("));
 
-test("account and speed requests use the native service on Build 40556", async () => {
-  const renderer = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
-  const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
-  const serviceSource = renderer.slice(renderer.indexOf("  let nativeDesktopServicesPromise;"), renderer.indexOf("  async function requestNativeFetch("));
-  const requests = [], listeners = new Set();
-  const appServices = {
-    projectCatalog: { readSelection() {}, readLocalProjects() {}, readRemoteProjects() {} },
-    appServer: { async request({ hostId, request }) {
-      requests.push(request);
-      // 模拟同一窗口收到其他主机回包，再收到当前请求的原生响应。
-      for (const host of ["remote", hostId]) {
-        const message = { id: request.id, result: { account: { type: host === hostId ? "apiKey" : "other" } } };
+for (const build of [36969, 40556]) {
+  test(`App Server consumers use the available transport on Build ${build}`, async () => {
+    const renderer = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
+    const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
+    const serviceSource = renderer.slice(renderer.indexOf("  let nativeDesktopServicesPromise;"), renderer.indexOf("  async function requestNativeFetch("));
+    const composerSource = renderer.slice(renderer.indexOf("  async function requestComposerRpc("), renderer.indexOf("  async function quickPhraseSkills("));
+    const requests = [];
+    const listeners = new Set();
+    const speed = { scope: "fixture", tier: "priority", fastOnly: true };
+    const results = {
+      "account/read": { account: { type: "apiKey", planType: "pro" } },
+      "thread/read": { thread: { id: "fixture-thread", cwd: "/disposable" } },
+      "codexPanel/requestSpeed": speed,
+      "skills/list": { data: [] },
+    };
+    const send = ({ hostId, request, timeoutMs }) => {
+      assert.equal(hostId, "local");
+      requests.push({ request, timeoutMs });
+      if (request.method === "thread/interrupt") return;
+      const result = results[request.method];
+      assert.ok(result, request.method);
+      const reply = { type: "mcp-response", hostId, message: { id: request.id, result } };
+      if (build === 40556 && request.method === "codexPanel/requestSpeed") return reply;
+      // 同一窗口的其他主机和请求也可能回包。
+      for (const data of [{ ...reply, hostId: "remote" }, { ...reply, message: { ...reply.message, id: "other" } }, reply]) {
         for (const receive of listeners) receive({
-          data: { type: "mcp-response", hostId: host, message },
-          stopImmediatePropagation() { assert.equal(host, hostId); },
+          data, stopImmediatePropagation() { assert.equal(data, reply); },
         });
       }
-    } },
-  };
-  const window = {
-    __codexPanelRspack__: { require: { c: { desktop: { exports: { appServices } } } } },
-    setTimeout, clearTimeout,
-    addEventListener: (_, fn) => listeners.add(fn),
-    removeEventListener: (_, fn) => listeners.delete(fn),
-    electronBridge: { sendMessageFromView() { assert.fail("旧通道不会返回账号信息"); } },
-  };
-  const context = vm.createContext({ window, document: { readyState: "complete" }, crypto });
-  window.__codexPanelInjection__ = vm.runInContext(`(() => { ${serviceSource}; return { requestNativeAppServer }; })()`, context);
-  const input = { requestId: "fixture", hostId: "local", method: "account/read", params: { refreshToken: false }, timeoutMs: 1000 };
-  const rustRequest = bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(input[key]));
-  const nodeRequest = vm.runInNewContext(`let codexAppServerRequestSequence = 0; ${appServerSource}; requestCodexAppServerViaCdp`, { process: { pid: 1 } });
-  const cdp = { send: async (_, { expression }) => ({ result: { value: await vm.runInContext(expression, context) } }) };
-  assert.equal((await vm.runInContext(rustRequest, context)).result.account.type, "apiKey");
-  assert.equal((await nodeRequest(cdp, input.hostId, input.method, input.params, input.timeoutMs)).account.type, "apiKey");
-  assert.deepEqual(requests.map(r => [r.method, r.params.refreshToken]), [["account/read", false], ["account/read", false]]);
-  const pickerSource = renderer.slice(renderer.indexOf("  function requestComposerRpc("), renderer.indexOf("  async function quickPhraseSkills("));
-  const requestSpeed = vm.runInContext(`(() => { ${serviceSource} ${pickerSource}; return requestSpeed; })()`, context);
-  const speed = { scope: "fixture", tier: "priority", fastOnly: true };
-  appServices.appServer.request = async ({ hostId, request }) => {
-    assert.equal(hostId, "local");
-    assert.equal(request.method, "codexPanel/requestSpeed");
+    };
+    const appServices = {
+      projectCatalog: { readSelection() {}, readLocalProjects() {}, readRemoteProjects() {} },
+      ...(build === 40556
+        ? { appServer: { request: send } }
+        : { appServerManagers: { openAccount() { assert.fail("应通过通用 App Server 通道读账号"); } } }),
+    };
+    const legacyMessages = [];
+    const window = {
+      __codexPanelRspack__: { require: { c: { desktop: { exports: { appServices } } } } },
+      setTimeout, clearTimeout,
+      addEventListener: (_, fn) => listeners.add(fn),
+      removeEventListener: (_, fn) => listeners.delete(fn),
+      electronBridge: { sendMessageFromView(message) {
+        legacyMessages.push(message.type);
+        assert.equal(build, 36969);
+        assert.equal(message.type, "mcp-request");
+        return send(message);
+      } },
+    };
+    const context = vm.createContext({ window, document: { readyState: "complete" }, crypto });
+    const api = vm.runInContext(`(() => { ${serviceSource} ${composerSource}; return { requestNativeAppServer, requestComposerRpc, requestSpeed }; })()`, context);
+    window.__codexPanelInjection__ = api;
+    const rustRequest = (method, params, timeoutMs = 1000) => {
+      const input = { requestId: "fixture", hostId: "local", method, params, timeoutMs };
+      return vm.runInContext(bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(input[key])), context);
+    };
+    const nodeRequest = vm.runInNewContext(`let codexAppServerRequestSequence = 0; ${appServerSource}; requestCodexAppServerViaCdp`, { process: { pid: 1 } });
+    const cdp = { send: async (_, { expression }) => ({ result: { value: await vm.runInContext(expression, context) } }) };
+    assert.equal((await rustRequest("account/read", { refreshToken: false })).result.account.planType, "pro");
+    assert.equal(requests[0].request.params.refreshToken, false);
+    assert.equal((await nodeRequest(cdp, "local", "thread/read", { threadId: "fixture-thread" }, 1000)).thread.cwd, "/disposable");
+    const started = Date.now();
+    assert.deepEqual(await api.requestSpeed({ model: "gpt-6.3-astra" }), speed);
+    const { request, timeoutMs } = requests.at(-1);
     assert.equal(request.params.model, "gpt-6.3-astra");
-    return { type: "mcp-response", hostId, message: { id: request.id, result: speed } };
-  };
-  assert.deepEqual(await requestSpeed({ model: "gpt-6.3-astra" }), speed);
-  assert.equal(listeners.size, 0);
-});
+    assert.ok(request.params.deadlineMs >= started + 9_000 && request.params.deadlineMs <= Date.now() + 9_000);
+    assert.equal(timeoutMs, 10_000);
+    assert.deepEqual(await api.requestComposerRpc("local", "skills/list", { cwds: ["/disposable"] }), { data: [] });
+    const timedOut = await rustRequest("thread/interrupt", { threadId: "fixture-thread", turnId: "fixture-turn" }, 5);
+    assert.equal(timedOut.failure, "timeout");
+    assert.deepEqual(requests.map(({ request }) => request.method),
+      ["account/read", "thread/read", "codexPanel/requestSpeed", "skills/list", "thread/interrupt"]);
+    assert.equal(legacyMessages.length, build === 36969 ? requests.length : 0);
+    assert.equal(listeners.size, 0);
+  });
+}
 
 test("App Server diagnostics distinguish unmatched responses from successful replies without logging content", async () => {
   for (const mode of ["success", "wrong-host", "transport-error"]) {

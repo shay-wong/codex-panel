@@ -32,7 +32,7 @@ Codex 新会话页和已有会话右侧均以原生浮窗卡片独立显示**快
 
 macOS 上，可在「Codex 更新」卡片选择目标版本。列表提供适用于当前构建、系统和架构的官方增量升级，优先选中最新的「已验证源码适配」版本。更新卡片直接查询官方清单，不受原生更新弹窗及“跳过这个版本”影响，手动检查会重新查询。下载复用本次检查的清单，避免灰度分流后目标版本消失；下载失败后显示“检查更新”，重新检查成功后再提供下载。卡片常驻：发现新版时提供“下载更新”，点击通过 macOS 系统网络直接下载匹配当前版本的官方增量包，不再弹下载确认框；支持暂停、继续和取消；网络中断或超时后，在同一次 Panel 运行中重试相同版本会接着已有进度下载，关闭 Panel 后不保留续传状态。验证及合成新版后切换为安装按钮；在 **运行概览 → 功能与维护 → 安装 Codex 更新并重启** 中完成更新。确认安装后，Panel 正常退出 Codex，替换已验证的新版应用后再启动连接，省去手动二次重启；忙碌或检查超时后可手动重试。详见[通过 Panel 完成 Codex 更新](docs/fork-capabilities.md#codex-updates-through-panel)。
 
-macOS 上的更新检查支持 Codex Build 36969 的原生账号接口。[通过 Panel 完成 Codex 更新](docs/fork-capabilities.md#codex-updates-through-panel)
+macOS 上的更新检查通过 Codex Build 36969 和 40556 的桌面 App Server 读取账号套餐。[通过 Panel 完成 Codex 更新](docs/fork-capabilities.md#codex-updates-through-panel)
 
 新版更新包验签后，Panel 会提前准备适配。通过「安装 Codex 更新并重启」升级时优先随首屏加载，必要时等任务面板关闭、草稿和附件及待确认的发送处理完毕，再统一刷新界面一次。Codex 已接收的会话回合可以继续运行。
 
@@ -66,7 +66,7 @@ macOS 退出在后台单次清理托管进程，避免界面等待清理而卡�
 
 在 **偏好设置 → 模型与高级 → 恢复 Dot 入口** 开启独立开关，可跳过 Dot 的客户端账号权限与 Provider 限制；默认关闭，连接 Panel 时生效，服务端仍可能拒绝实际操作。适配加载后切换即时生效。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。已核对 ChatGPT 26.1016.62342 源码能力路径，尚未验证真实账号的 Dot 可用性。详见 [Dot 入口说明](docs/fork-capabilities.md#custom-provider-dot-entry)。
 
-在 **偏好设置 → 模型与高级 → 显示 Fast / Ultrafast 选项** 开启独立开关，为本地 OpenAI 和自定义 provider 的 `gpt-6-astra`、`gpt-6.1-sol`、`gpt-6.2-astra` 和 `gpt-6.2-sol` 显示 Ultrafast。自定义 API 的 GPT-6.3 Astra 在模型目录声明 `priority` 时可通过 ⚡ 切换标准与快速。默认关闭；切换前先读取 Codex 用户 `config.toml`，模型发现配置仍由原有确认弹窗决定是否修改。Fast / Ultrafast 本身不再改写用户或项目的模型目录地址：创建或恢复会话时，按该会话的工作区和服务商读取最新目录，仅通过本次请求的临时配置补充档位；调用方显式指定的目录优先。升级时只恢复仍由旧版 Panel 占用的目录字段，用户后来改过的值保持不变。已经加载的会话需重启 Codex 后生效。本地自定义服务的模型菜单缺少速度选项时，可从模型菜单的闪电按钮选择标准、快速或超快。Panel 按服务和模型记住选择。远程主机沿用原生规则，关闭开关会保留已保存的速度偏好。实际支持、速度和计费由服务端决定。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。详见 [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)。
+在 **偏好设置 → 模型与高级 → 显示 Fast / Ultrafast 选项** 开启独立开关，为本地 OpenAI 和自定义 provider 的 `gpt-6-astra`、`gpt-6.1-sol`、`gpt-6.2-astra` 和 `gpt-6.2-sol` 显示 Ultrafast。自定义 API 的 GPT-6.3 Astra 在模型目录声明 `priority` 时可通过 ⚡ 切换标准与快速。应用已保存的快速档位前会重新核对目录，核对失败时使用原生默认档位。显式设置的原生档位优先。默认关闭；切换前先读取 Codex 用户 `config.toml`，模型发现配置仍由原有确认弹窗决定是否修改。Fast / Ultrafast 本身不再改写用户或项目的模型目录地址：创建或恢复会话时，按该会话的工作区和服务商读取最新目录，仅通过本次请求的临时配置补充档位；调用方显式指定的目录优先。升级时只恢复仍由旧版 Panel 占用的目录字段，用户后来改过的值保持不变。已经加载的会话需重启 Codex 后生效。使用本地自定义服务的其他受支持模型缺少原生速度选项时，可从模型菜单的闪电按钮选择标准、快速或超快。Panel 按服务和模型记住选择。远程主机沿用原生规则，关闭开关会保留已保存的速度偏好。实际支持、速度和计费由服务端决定。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。详见 [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)。
 
 打开任务面板时自动读取已有的账号姓名和头像，不再主动展开原生头像菜单。
 再次打开已就绪的任务面板时，立即显示已有页面。Codex 通报登录状态变化时，Panel 会重新核对账号。[任务面板导航](docs/fork-capabilities.md#switch-between-panel-and-native-codex-destinations)

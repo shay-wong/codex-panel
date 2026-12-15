@@ -4,11 +4,11 @@
 
 ## 未发布
 
-- 修复 macOS 上 Codex Build 36969 在 Panel 中检查更新时出现 `HTTP fetch service` 错误的问题。
+- 修复 macOS 上 Codex Build 36969 检查更新时出现 `HTTP fetch service` 错误，以及任务会话操作的请求兼容问题。
 
-- 修复 Electron 桌面端已连接 Panel 时，模型菜单因速度查询失败而缺少 ⚡ 按钮的问题。
+- 修复 Electron 桌面端已连接 Panel 时，模型菜单因速度查询失败而缺少 ⚡ 按钮的问题。同时适配 Build 40556 快捷短语的技能读取和会话工作区查询。
 
-- 修复本地自定义 API 的 GPT-6.3 Astra 缺少 ⚡ 按钮的问题。模型目录提供 Fast 时，可在模型菜单里切换快速和标准速度。
+- 本地自定义 API 的 GPT-6.3 Astra 在模型目录提供 Fast 时，可在模型菜单里切换快速和标准。发送时会核对已选的快速档位是否仍可用，核对失败时按 Codex 原生默认档位发送。显式设置的原生档位优先。
 
 ## 0.9.6-fork
 

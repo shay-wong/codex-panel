@@ -809,27 +809,19 @@
     return nativeDesktopServicesPromise;
   }
 
-  async function requestNativeAppServer(hostId, request, timeoutMs) {
+  async function requestNativeAppServer(hostId, request, timeoutMs, { allowLegacyMcp = false } = {}) {
     const services = await nativeDesktopServices();
     const server = services?.appServer;
-    if (typeof server?.request !== "function") {
-      const managerService = services?.appServerManagers;
-      // 原生账号客户端固定以 refreshToken:false 读取账号。
-      if (request.method !== "account/read" || request.params?.refreshToken !== false
-        || typeof managerService?.openAccount !== "function") return null;
-      let managers, accountClient, pending;
-      try {
-        managers = managerService.dup();
-        accountClient = managers.openAccount(hostId);
-        pending = accountClient.getAccount({ priority: "interactive", timeoutMs });
-        return { ok: true, result: await pending };
-      } catch (error) {
-        return { ok: false, error: error?.message || String(error) };
-      } finally {
-        pending?.[Symbol.dispose]?.();
-        accountClient?.[Symbol.dispose]?.();
-        managers?.[Symbol.dispose]?.();
-      }
+    const bridge = window.electronBridge;
+    let send;
+    if (typeof server?.request === "function") {
+      send = message => server.request(message);
+    } else if ((typeof services?.appServerManagers?.openAccount === "function" || allowLegacyMcp)
+      && typeof bridge?.sendMessageFromView === "function") {
+      // Build 36969 通过 Electron 的消息接口把通用请求交给对应主机。
+      send = message => bridge.sendMessageFromView({ type: "mcp-request", ...message });
+    } else {
+      return null;
     }
     return new Promise(resolve => {
       let settled = false;
@@ -856,7 +848,7 @@
       window.addEventListener("message", receive, true);
       // 原生服务可能直接返回响应，也可能通过窗口事件异步交付。超时和异常都不能重发写请求。
       Promise.resolve().then(async () => {
-        const reply = await server.request({
+        const reply = await send({
           hostId, request, priority: "interactive", source: "panel_thread_create",
           timeoutMs, expiresAtMs: Date.now() + timeoutMs,
         });
@@ -3398,36 +3390,16 @@
     return null;
   }
 
-  function requestComposerRpc(hostId, method, params, timeout = 10_000) {
-    return new Promise((resolve, reject) => {
-      const id = crypto.randomUUID();
-      const finish = (error, result) => {
-        clearTimeout(timer);
-        window.removeEventListener("message", receive, true);
-        if (error) reject(error);
-        else resolve(result);
-      };
-      const receive = event => {
-        const response = event.data;
-        if (response?.type !== "mcp-response" || response.hostId !== hostId || response.message?.id !== id) return;
-        event.stopImmediatePropagation();
-        finish(response.message.error, response.message.result);
-      };
-      const timer = setTimeout(() => finish(new Error(`${method} request timed out`)), timeout);
-      window.addEventListener("message", receive, true);
-      Promise.resolve().then(() => window.electronBridge.sendMessageFromView({
-        type: "mcp-request", hostId,
-        request: { id, method, params },
-      })).catch(error => finish(error));
-    });
+  async function requestComposerRpc(hostId, method, params, timeoutMs = 10_000) {
+    const request = { id: crypto.randomUUID(), method, params };
+    const reply = await requestNativeAppServer(hostId, request, timeoutMs, { allowLegacyMcp: true });
+    if (!reply?.ok) throw reply?.rpcError ?? new Error(reply?.error || "Codex App Server bridge is unavailable");
+    return reply.result;
   }
 
-  async function requestSpeed(params) {
-    const method = "codexPanel/requestSpeed";
-    const reply = await requestNativeAppServer("local", { id: crypto.randomUUID(), method, params }, 10_000);
-    if (reply === null) return requestComposerRpc("local", method, params);
-    if (!reply.ok) throw new Error(reply.error || "读取或保存请求速度失败");
-    return reply.result;
+  function requestSpeed(params) {
+    // CLI 先到保存期限，窗口随后结束等待。
+    return requestComposerRpc("local", "codexPanel/requestSpeed", { ...params, deadlineMs: Date.now() + 9_000 });
   }
 
   async function quickPhraseSkills(composer, projectId, workspaceLookup) {

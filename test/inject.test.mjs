@@ -2181,59 +2181,6 @@ test("native project reads use Rspack services without legacy asset names", asyn
   assert.equal(await api.waitForNativeProject("/disposable/project", "fixture"), "fixture");
 });
 
-test("Codex update checks read the account through the native account manager on Build 36969", async () => {
-  const bridge = await readFile(new URL("../runtime/src/injector/assets/app_server_0.js", import.meta.url), "utf8");
-  const start = source.indexOf("  let nativeDesktopServicesPromise;");
-  const serviceSource = source.slice(start, source.indexOf("  async function requestNativeFetch(", start));
-  const hosts = [];
-  let requests = 0;
-  let releasedRequests = 0;
-  let releasedClients = 0;
-  let releasedManagers = 0;
-  let legacyCalls = 0;
-  const account = {
-    getAccount() {
-      requests++;
-      return Object.assign(Promise.resolve({ account: { planType: "pro" } }), {
-        [Symbol.dispose]() { releasedRequests++; },
-      });
-    },
-    [Symbol.dispose]() { releasedClients++; },
-  };
-  const openAccount = hostId => { hosts.push(hostId); return account; };
-  const appServices = {
-    projectCatalog: { readSelection() {}, readLocalProjects() {}, readRemoteProjects() {} },
-    appServerManagers: {
-      openAccount,
-      dup: () => ({ openAccount, [Symbol.dispose]() { releasedManagers++; } }),
-    },
-  };
-  const window = {
-    __codexPanelRspack__: { require: { c: { desktop: { exports: { appServices } } } } },
-    setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {},
-    electronBridge: { async sendMessageFromView() {
-      legacyCalls++;
-      throw new Error("HTTP requests must use the HTTP fetch service.");
-    } },
-  };
-  const context = vm.createContext({ window, document: { readyState: "complete" } });
-  window.__codexPanelInjection__ = vm.runInContext(`${serviceSource}; ({ requestNativeAppServer })`, context);
-  const input = {
-    requestId: "update-fixture", hostId: "local", method: "account/read",
-    params: { refreshToken: false }, timeoutMs: 1000,
-  };
-  const request = bridge.replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(input[key]));
-  const reply = await vm.runInContext(request, context);
-  assert.equal(reply.ok, true, reply.error);
-  assert.equal(reply.result.account.planType, "pro");
-  assert.deepEqual(hosts, ["local"]);
-  assert.equal(requests, 1);
-  assert.equal(legacyCalls, 0);
-  assert.equal(releasedRequests, 1);
-  assert.equal(releasedClients, 1);
-  assert.equal(releasedManagers, 1);
-});
-
 test("native services discovered after connection can be used without reloading Panel", async () => {
   const start = source.indexOf("  let nativeDesktopServicesPromise;");
   const end = source.indexOf("  async function requestNativeFetch(", start);

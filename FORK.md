@@ -6,11 +6,11 @@
 
 合并时用 `git log -S'deferred_menu_edits' -- runtime/src/injector/tabs.rs` 定位，逐项核对原生调用和旧版路径。上游覆盖同一行为后可移除对应差异。用独立的 `webview.asar` 副本运行 `adapters.rs` 中的整包与缓存测试。整包检查分别核对菜单和侧栏，单独识别到会话导航无法证明菜单已接入。该构建共读取 27,561 个模块，安装后启动器确认 14 项已启用，当前会话页的侧栏菜单返回两项操作。另用隔离数据复放宠物动画、侧栏布局、推荐档位和终端开合。[更新日志](CHANGELOG.md#未发布)
 
-### Codex Build 40556 的账号读取（等待上游吸收）
+### Codex App Server 请求兼容（等待上游吸收）
 
-内部兼容性修复。Build 40556 接收旧版 `fetch` 消息后没有返回账号信息，导致任务面板在打开前超时。 `inject/codex-panel.user.js` 复用桌面服务中的 `appServer.request`，仅接收主机和请求编号均匹配的响应。 `runtime/src/injector/assets/app_server_0.js` 和 `scripts/codex-injector.mjs` 共用此入口。只有发送前找不到原生服务时才走旧通道，避免超时后重复创建会话。
+Build 36969 通过 Electron 发送 `mcp-request` 并接收 `mcp-response`。Build 40556 调用桌面服务的 `appServer.request`。Rust 和 Node 宿主、快捷短语与 Fast 菜单共用 `requestNativeAppServer`。回包按主机与请求编号匹配，每个请求只发送一次。沿用旧通道的宿主在缺少可识别的原生入口时仍可使用 `fetch`。 [注入脚本](inject/codex-panel.user.js) · [Rust 桥接](runtime/src/injector/assets/app_server_0.js) · [Node 桥接](scripts/codex-injector.mjs)
 
-合并时用 `git log -S'requestNativeAppServer' -- inject/codex-panel.user.js` 定位。上游能在同一版本正常读取账号且不重复发送请求后，可移除对应差异。用 `test/injector.test.mjs` 验证两条注入路径，并在已安装的 Panel 中核对账号响应和任务面板加载状态。
+合并时用 `git log -S'allowLegacyMcp' -- inject/codex-panel.user.js` 定位。上游在两个构建提供等价请求与回包行为后可移除。隔离测试覆盖账号读取、会话查询、快捷短语、Fast 和超时后的单次发送。当前改动待在已安装应用复验。 [桥接测试](test/injector.test.mjs) · [用户说明](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
 
 Codex 侧边栏布局（长期保留）。Launcher 在「偏好设置 → 常用」保存 `nativeSidebarLayout`，默认跟随 Codex，也可切换到经典侧边栏或图标栏与侧边栏。入口为 `launcher/src/App.tsx` 与 `src-tauri/src/main.rs`。连接心跳经 `runtime/src/injector/bridge.rs` 将偏好交给原生布局适配。Build 36969 的图标栏选择器和外壳共用同一个布局信号，宿主负责访问条件、上下文侧栏以及活动和 Dot 的位置。实包模块复放对照了原生布局在三种选择下的行为。合并时保留原生布局分支与实时生效，待上游提供等价偏好后可移除。可用 `git log -S'nativeSidebarLayout' -- launcher/src/App.tsx` 定位。[用户说明](docs/fork-capabilities.md#native-sidebar-layout) · [更新日志](CHANGELOG.md#未发布)
 
@@ -193,8 +193,8 @@ Free 侧边栏兼容（等待上游吸收）：没有插件、宠物及 destinat
 - 新版原生客户端的扩展新建与预热入口同样在入队前准备会话目录；扩展只修改嵌套 `request.config`，保留外层实验标记及预热专用回调。启动恢复等待宿主接口注册，主文档 interactive 时提前安装桥接，避免与原生初始化互锁。修复针对“菜单可选但会话未加载速度能力”的实际失败场景，已有内存会话仍需重启后恢复。
 - 合并模型菜单回读每个模型的已选速度时同样使用增强后的目录；按目标模型判断支持范围，避免重新渲染后误显示为普通。
 - 新版 App 的真实发送位于原生会话服务。受管启动通过仅作用于子进程的 `CODEX_CLI_PATH` 别名转发实际 CLI，在最终 `thread/start` / `thread/resume` 入站处加入会话目录；保留请求 ID、反向审批、通知及其他命令。别名不替换原 CLI，不写用户配置；独立状态文件只记录阶段、次数和速度枚举。
-- Build 36969 的本地自定义服务在新对话中可能返回空的原生速度选项。已有开关开启时，桌面适配将档位与保存回调传入 Codex 原生模型选择器。闪电按钮、子菜单、勾号及键盘导航均由原生组件渲染。 `runtime/src/injector/assets/ultrafast_runtime.js` 通过注入脚本和当前 CLI 代理的 `codexPanel/requestSpeed` 读写。Electron 使用已有原生 App Server 通道，只有缺少该服务的宿主才走旧通道。选择按服务商、端点和模型保存于 Panel 数据目录。 `runtime/src/native_cli.rs` 在 `turn/start` 使用当前会话的模型与服务商，为该轮填写 `serviceTierForTurn`。调用方显式给定的档位优先。默认选项清除该范围的选择。合并后用同版 CLI 和回环 Responses 服务核对两档请求，并在桌面重开菜单核对选中状态。原生菜单和发送路径都支持该自定义服务后，可移除此入口。
-- 自定义服务商使用 `gpt-6.3-astra` 时，CLI 代理按工作区与服务商核对该模型的 `priority`，由原生 ⚡ 按钮切换标准和 Fast。已用 Build 40556 菜单组件在隔离浏览器验证双向切换，并通过模拟核心确认下一轮携带所选档位。可用 `git log -S'fast_only' -- runtime/src/native_cli.rs` 定位。
+- Build 36969 的本地自定义服务在新对话中可能返回空的原生速度选项。已有开关开启时，桌面适配将档位与保存回调传入 Codex 原生模型选择器。闪电按钮、子菜单、勾号及键盘导航均由原生组件渲染。菜单通过共用的 App Server 通道调用 CLI 代理的 `codexPanel/requestSpeed`。CLI 的请求期限为 9 秒，界面等待 10 秒。选择按服务商、端点和模型保存于 Panel 数据目录。CLI 代理在 `turn/start` 使用当前会话的模型与服务商，为该轮填写 `serviceTierForTurn`。调用方显式给定的档位优先。默认选项清除该范围的选择。合并后用同版 CLI 和回环 Responses 服务核对两档请求，并在桌面重开菜单核对选中状态。原生菜单和发送路径都支持该自定义服务后，可移除此入口。 [菜单适配](runtime/src/injector/assets/ultrafast_runtime.js) · [CLI 代理](runtime/src/native_cli.rs)
+- 自定义服务商使用 `gpt-6.3-astra` 时，CLI 代理在打开菜单和保存时核对当前工作区与服务商的目录是否声明 `priority`。由原生 ⚡ 按钮切换标准和 Fast。应用已保存的 Fast 前重新读取目录，最多等待 3 秒。目录缺少该档位或读取失败时，按原生默认档位发送。Build 40556 菜单切换经过隔离浏览器复放，CLI 请求经过模拟核心验证。可用 `git log -S'TURN_CATALOG_LIMIT' -- runtime/src/native_cli.rs` 定位。 [用户说明](docs/fork-capabilities.md#custom-provider-ultrafast)
 - 合并时保持菜单、核心模型目录和配置恢复一致；上游等价支持后重新评估。来源分支 `codex/rust-runtime-migration`。
 
 ### 原生 Rust 运行时迁移
@@ -788,7 +788,7 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ### 通过 Panel 完成 Codex 更新重启
 
-- Build 36969 的检查更新适配（等待上游吸收）。`runtime/src/injector.rs` 请求 `account/read` 取得官方清单所需的账号套餐。宿主提供原生账号管理器时，`inject/codex-panel.user.js` 的 `requestNativeAppServer` 可通过 `appServerManagers.openAccount().getAccount()` 完成只读账号查询，用后释放请求和客户端引用。`test/inject.test.mjs` 复现此构建的旧通道报错并验证原生账号响应。来源定位 `git log -S'accountClient.getAccount' -- inject/codex-panel.user.js`。维护说明见中英文 README、中文 `CHANGELOG.md` 和 `docs/fork-capabilities.md#codex-updates-through-panel`。
+- 检查更新通过共用的 App Server 通道发送 `account/read`，为官方清单查询取得当前账号套餐。Build 36969 使用 Electron 消息，Build 40556 使用 `appServer.request`。隔离测试覆盖两种通道的账号响应，当前改动待在已安装应用复验。 [桥接测试](test/injector.test.mjs) · [用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
 
 - 网络错误提示：`scripts/codex-update-transport.mjs` 将 macOS `NSURLErrorDomain` 原始诊断写入现有运行日志，对检查和下载入口只返回简短的网络重试提示；官方地址、增量包和验签等业务错误继续保留原有原因。`test/codex-update-transport.test.mjs` 用子进程错误验证提示与日志，用户说明见中英文 README、中文 `CHANGELOG.md` 及 `docs/fork-capabilities.md#codex-updates-through-panel`。沿用本节生命周期，变更定位 `git log -S'Network request failed:' -- scripts/codex-update-transport.mjs`。
 
