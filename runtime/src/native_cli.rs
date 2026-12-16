@@ -21,6 +21,12 @@ const FAST_ONLY_MODEL: &str = "gpt-6.3-astra";
 const SPEED_REQUEST_LIMIT: Duration = Duration::from_secs(9);
 const TURN_CATALOG_LIMIT: Duration = Duration::from_secs(3);
 
+pub fn is_proxy_alias(executable: &std::path::Path) -> bool {
+    executable
+        .file_stem()
+        .is_some_and(|name| name == "codex-panel-cli-proxy")
+}
+
 struct SpeedScope {
     key: String,
     fast_catalog: Option<(PathBuf, String)>,

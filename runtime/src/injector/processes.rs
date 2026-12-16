@@ -2,7 +2,7 @@ use super::{
     cdp::Connection,
     config::{Environment, Options},
 };
-use crate::ApiError;
+use crate::{native_cli, ApiError};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -59,6 +59,11 @@ pub fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
             command.env_remove(&key);
         }
     }
+    if std::env::var_os("CODEX_CLI_PATH")
+        .is_some_and(|path| native_cli::is_proxy_alias(Path::new(&path)))
+    {
+        command.env_remove("CODEX_CLI_PATH");
+    }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     command
@@ -86,8 +91,10 @@ async fn native_cli_environment(
     if !native_cli_enabled(environment).await? {
         return Ok(Vec::new());
     }
+    // 从 Codex 会话启动 Panel 时可能继承上一次的代理路径，只包装实际 CLI。
     let real = std::env::var_os("CODEX_CLI_PATH")
         .map(PathBuf::from)
+        .filter(|path| !native_cli::is_proxy_alias(path))
         .or_else(|| environment.codex_executable.clone())
         .ok_or_else(|| ApiError::new(503, "CODEX_UNAVAILABLE", "Codex executable was not found"))?;
     let real = tokio::fs::canonicalize(real).await?;
