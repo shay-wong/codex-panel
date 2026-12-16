@@ -929,8 +929,7 @@ pub fn queue_rail(source: &str) -> Result<Option<String>, ApiError> {
     )?))
 }
 
-pub fn rewrite_entry(source: &str, url: &url::Url, bootstrap: &str) -> Result<String, ApiError> {
-    let ast = Ast::parse(source, false)?;
+pub(super) fn entry_registration(ast: &Ast) -> Result<Id, ApiError> {
     let registrations = ast.all(ast.root, |id| {
         if ast.kind(id) != "AssignmentExpression" || ast.field(id, "operator") != "=" {
             return false;
@@ -958,7 +957,12 @@ pub fn rewrite_entry(source: &str, url: &url::Url, bootstrap: &str) -> Result<St
                 })
                 .is_empty()
     });
-    let registration = unique(registrations, "Codex Rspack 模块注册入口不唯一")?;
+    unique(registrations, "Codex Rspack 模块注册入口不唯一")
+}
+
+pub fn rewrite_entry(source: &str, url: &url::Url, bootstrap: &str) -> Result<String, ApiError> {
+    let ast = Ast::parse(source, false)?;
+    let registration = entry_registration(&ast)?;
     let left = ast.child(registration, "left").unwrap();
     let right = ast.child(registration, "right").unwrap();
     let require = ast.child(left, "object").unwrap();

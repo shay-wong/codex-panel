@@ -1145,6 +1145,15 @@ async fn native_adapters(
                 if name == "tabs" || feature["phase"] == "failed" {
                     continue;
                 }
+                // 与宠物设置页共用只读操作。目录可用并不保证能读取当前选择。
+                if rspack && name == "pets" {
+                    if let Err(error) = native_pet_selection(&connection, "pet-selection", &[], None).await {
+                        feature["phase"] = json!("failed");
+                        let message = error.message.lines().next().unwrap_or("读取宠物设置失败");
+                        feature["message"] = json!(message.trim_start_matches("Error: "));
+                        continue;
+                    }
+                }
                 if name == "nativeUpdate" {
                     let error = match update_bindings::applied(&connection).await {
                         Ok(true) => None,
@@ -1297,6 +1306,27 @@ struct UpdateCheck {
     working: bool,
 }
 
+async fn native_pet_selection(
+    connection: &cdp::Connection,
+    action: &str,
+    lumi: &[Value],
+    pet: Option<&str>,
+) -> Result<Value, ApiError> {
+    let expression = format!(
+        "(async()=>({})(await ({})(),{},{},{}))()",
+        include_str!("injector/assets/pet_selection.js"),
+        include_str!("injector/assets/find_require.js"),
+        json!(action),
+        json!(lumi),
+        json!(pet)
+    );
+    let value = connection.evaluate(&expression, None).await?;
+    if !matches!(value.get("petId"), Some(Value::Null | Value::String(_))) {
+        return Err(ApiError::new(502, "PET_SELECTION", "Codex 未返回有效的宠物选择"));
+    }
+    Ok(value)
+}
+
 async fn control_action(
     request: &Value,
     targets: &BTreeMap<String, Target>,
@@ -1444,23 +1474,7 @@ async fn control_action(
                     None,
                 )
                 .await?;
-            let expression = format!(
-                "(async()=>({})(await ({})(),{},{},{}))()",
-                include_str!("injector/assets/pet_selection.js"),
-                include_str!("injector/assets/find_require.js"),
-                json!(action),
-                json!(lumi),
-                json!(pet)
-            );
-            let value = target.connection.evaluate(&expression, None).await?;
-            if !value["petId"].is_null() && !value["petId"].is_string() {
-                return Err(ApiError::new(
-                    502,
-                    "PET_SELECTION",
-                    "Codex 未返回有效的宠物选择",
-                ));
-            }
-            Ok(value)
+            native_pet_selection(&target.connection, action, &lumi, pet).await
         }
         "retry-thread-tabs" => {
             if targets.is_empty() {

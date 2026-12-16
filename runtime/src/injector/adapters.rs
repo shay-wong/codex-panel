@@ -956,11 +956,7 @@ fn build_services(
 ) -> Result<Value, ApiError> {
     let mut plan = empty_plan();
     let mut desktop = Vec::new();
-    for (id, module) in &catalog.modules {
-        if !module.exports.iter().any(|name| name == "appServices") {
-            continue;
-        }
-        let ast = context.ast(id)?;
+    let mut register = |id: &str, ast: &Ast| {
         let exports = ast.exports();
         if let (Some(value), Some(setter)) =
             (exports.get("appServices"), exports.get("setAppServices"))
@@ -985,11 +981,39 @@ fn build_services(
                 desktop.push(json!({"id":id,"exportName":"appServices"}));
             }
         }
+    };
+    for (id, module) in &catalog.modules {
+        if module.exports.iter().any(|name| name == "appServices") {
+            register(id, context.ast(id)?.as_ref());
+        }
+    }
+    // 新版将桌面服务内联到主入口的 require.m 表中，无需加载额外分块。
+    if catalog.main_source.contains("setAppServices") {
+        let entry = Ast::parse(&catalog.main_source, false)?;
+        let registration = source_ast::entry_registration(&entry)?;
+        let table = entry.value(entry.child(registration, "right").unwrap());
+        for field in entry.array(table, "properties") {
+            let (Some(id), Some(factory)) = (entry.name(field), entry.child(field, "value")) else {
+                continue;
+            };
+            let source = entry.text(factory);
+            if !entry.is_function(factory) || !source.contains("setAppServices") {
+                continue;
+            }
+            let ast = if entry.boolean(field, "method") {
+                Ast::parse(&format!("function{source}"), true)?
+            } else {
+                Ast::parse(source, true)?
+            };
+            register(&id, &ast);
+        }
     }
     if desktop.len() == 1 {
         let id = desktop[0]["id"].as_str().unwrap();
         plan["nativeServices"]["desktopServices"] = desktop[0].clone();
-        plan["chunks"][id] = json!(catalog.modules[id].variants[0].chunks);
+        if let Some(module) = catalog.modules.get(id) {
+            plan["chunks"][id] = json!(module.variants[0].chunks);
+        }
     } else if desktop.len() > 1 {
         return Err(ApiError::new(
             422,
@@ -1811,6 +1835,14 @@ mod tests {
             json!({"id":"pet","exportName":"pets"})
         );
         assert!(plan["nativeServices"]["desktopServices"].is_null());
+        catalog.main_source = "let table={host(m,e,r){let value;r.d(e,{appServices:()=>value},{setAppServices:function(next){value=next}})}};function load(id){return table[id]}load.m=table;export{load as __webpack_require__}".into();
+        let plan = build_feature(&catalog, "nativeServices", &progress).unwrap();
+        assert_eq!(
+            plan["nativeServices"]["desktopServices"],
+            json!({"id":"host","exportName":"appServices"})
+        );
+        assert_eq!(plan["nativeServices"]["petCatalog"]["id"], "pet");
+        assert!(plan["chunks"]["host"].is_null());
         catalog.modules.insert(
             "other".into(),
             Module {
