@@ -1,11 +1,17 @@
 function createCodexRspackRuntime(plan) {
   let nativeRequire, entryWrapped = false;
+  const sidebarLayoutFactories = new Set();
   const runtime = {
     prepared: plan.prepared,
     nativeUpdate: plan.nativeUpdate,
     nativeServices: plan.nativeServices,
     get require() { return nativeRequire; },
     get entryWrapped() { return entryWrapped; },
+    get sidebarLayoutApplied() {
+      return plan.prepared.sidebarLayout === true && sidebarLayoutFactories.size > 0
+        && Object.entries(plan.patches).every(([id, patches]) =>
+          sidebarLayoutFactories.has(id) || !patches.some(patch => patch.features.includes('sidebarLayout')));
+    },
     mergeDescriptors(next, require) {
       Object.assign(plan.patches, next.patches);
       Object.assign(plan.prepared, next.prepared);
@@ -29,6 +35,7 @@ function createCodexRspackRuntime(plan) {
         function patchedFactory(...args) {
           const result = patch.after.apply(this, args);
           for (const feature of patch.features) {
+            if (feature === 'sidebarLayout') sidebarLayoutFactories.add(id);
             if (feature === 'quota' && !globalThis.__codexPanelProviderQuotaV1__.applied) {
               globalThis.__codexPanelProviderQuotaV1__.applied = true;
               console.info('Panel custom-provider quota fix: native module executed.');

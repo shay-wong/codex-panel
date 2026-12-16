@@ -253,7 +253,7 @@ html[data-dream-skin="active"] body::before {
   content: none;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
   background:
     linear-gradient(180deg,
       rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .98)),
@@ -266,54 +266,59 @@ html[data-dream-skin="active"] aside.app-shell-left-panel {
   backdrop-filter: none !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel nav { background: transparent !important; }
+html[data-dream-skin="active"] [data-codex-panel-rail] {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) nav { background: transparent !important; }
 
 /* 26.930 adds native paint behind both skin scrims. Clear these structural
    surfaces so the wallpaper remains visible without weakening text contrast. */
 html[data-dream-skin="active"] [data-app-shell-page-surface="true"],
-html[data-dream-skin="active"] aside.app-shell-left-panel .sidebar-navigation {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) .sidebar-navigation {
   background: transparent !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel button,
-html[data-dream-skin="active"] aside.app-shell-left-panel a {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button,
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) a {
   color: var(--ds-text) !important;
   transition: background-color .18s cubic-bezier(.22, 1, .36, 1),
     border-color .18s cubic-bezier(.22, 1, .36, 1),
     color .18s cubic-bezier(.22, 1, .36, 1) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel [class*="text-token-foreground"] {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) [class*="text-token-foreground"] {
   color: var(--ds-text) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel [class*="text-token-input-placeholder-foreground"] {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) [class*="text-token-input-placeholder-foreground"] {
   color: rgb(var(--ds-muted-rgb) / .92) !important;
 }
 
 /* Preserve native inline color declarations for sidebar indicators without
    mistaking background-color or custom properties for a foreground color. */
-html[data-dream-skin="active"] aside.app-shell-left-panel svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
   color: rgb(var(--ds-muted-rgb) / .96) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel :is(button, a):hover {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) :is(button, a):hover {
   background: rgb(var(--ds-accent-rgb) / .09) !important;
   color: var(--ds-text) !important;
   transform: none !important;
 }
 
-html[data-dream-skin="active"][data-dream-custom-colors~="accentAlt"] aside.app-shell-left-panel
+html[data-dream-skin="active"][data-dream-custom-colors~="accentAlt"] :is(aside.app-shell-left-panel, [data-codex-panel-rail])
   :is(button, a):hover {
   background: rgb(var(--ds-accent-alt-rgb) / .09) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel button:hover svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]),
-html[data-dream-skin="active"] aside.app-shell-left-panel a:hover svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button:hover svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]),
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) a:hover svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
   color: var(--ds-accent) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="切换模式"] {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button[aria-label^="切换模式"] {
   background: transparent !important;
   border: 0 !important;
   color: var(--ds-accent) !important;
@@ -323,23 +328,34 @@ html[data-dream-skin="active"] aside.app-shell-left-panel button[aria-label^="�
   text-shadow: none !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel :is(
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) :is(
   [data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-selected="true"],
   :is(.bg-token-list-hover-background, [aria-current="page"]):not([data-app-action-sidebar-thread-row] *)
-) {
+):not(:where(
+  [data-codex-panel-open="true"] :is(#app-shell-sidebar, [data-codex-panel-rail]) :is(
+    [data-app-action-sidebar-thread-row],
+    [data-sidebar-destination]:not([data-sidebar-destination="builtin:codex-panel"])
+  )
+)) {
   background: rgb(var(--ds-accent-rgb) / .12) !important;
   border: 1px solid rgb(var(--ds-accent-rgb) / .22) !important;
   box-shadow: 0 4px 16px rgb(var(--ds-bg-rgb) / .12) !important;
   color: var(--ds-text) !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail])
   [data-app-action-sidebar-thread-selected="true"] [data-thread-title-trigger]
   :is([data-interactive-row-link], [data-interactive-row-button]) {
   background: transparent !important;
 }
 
-html[data-dream-skin="active"] aside.app-shell-left-panel [aria-current="page"] svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
+html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) [aria-current="page"]:not(:where(
+  [data-codex-panel-open="true"] :is(#app-shell-sidebar, [data-codex-panel-rail]) :is(
+    [data-app-action-sidebar-thread-row],
+    [data-app-action-sidebar-thread-row] *,
+    [data-sidebar-destination]:not([data-sidebar-destination="builtin:codex-panel"])
+  )
+)) svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
   color: var(--ds-accent) !important;
 }
 
@@ -417,7 +433,7 @@ html[data-dream-skin="active"][data-dream-art-wide="true"] body:not(:has(> [data
 }
 
 html[data-dream-skin="active"]:is([data-dream-task-mode="full"], [data-dream-art-task-mode="full"])[data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]))
-  aside.app-shell-left-panel {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
   background: linear-gradient(90deg,
     var(--ds-immersive-sidebar),
     var(--ds-immersive-edge) 100%) !important;
@@ -428,7 +444,7 @@ html[data-dream-skin="active"]:is([data-dream-task-mode="full"], [data-dream-art
 }
 
 html[data-dream-skin="active"]:is([data-dream-task-mode="full"], [data-dream-art-task-mode="full"])[data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]))
-  aside.app-shell-left-panel::after {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail])::after {
   background: transparent !important;
 }
 
@@ -449,7 +465,7 @@ html[data-dream-skin="active"]:is([data-dream-task-mode="full"], [data-dream-art
 }
 
 html[data-dream-skin="active"]:is([data-dream-task-mode="ambient"], [data-dream-art-task-mode="ambient"], [data-dream-task-mode="banner"], [data-dream-art-task-mode="banner"])[data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]))
-  aside.app-shell-left-panel {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
   background: linear-gradient(90deg,
     var(--ds-task-immersive-sidebar),
     var(--ds-task-immersive-edge) 100%) !important;
@@ -462,7 +478,7 @@ html[data-dream-skin="active"]:is([data-dream-task-mode="ambient"], [data-dream-
 /* Native sidebar resize chrome inherits the sidebar background and extends
    20px into the main surface. Keeping it clear preserves one continuous image. */
 html[data-dream-skin="active"]:is([data-dream-task-mode="ambient"], [data-dream-art-task-mode="ambient"], [data-dream-task-mode="banner"], [data-dream-art-task-mode="banner"])[data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]))
-  aside.app-shell-left-panel::after {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail])::after {
   background: transparent !important;
 }
 
@@ -1237,7 +1253,7 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-sur
 }
 
 html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"])
-  aside.app-shell-left-panel {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
   background: linear-gradient(90deg,
     var(--ds-immersive-sidebar),
     var(--ds-immersive-edge) 100%) !important;
@@ -1248,7 +1264,7 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-sur
 }
 
 html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"])
-  aside.app-shell-left-panel::after {
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail])::after {
   background: transparent !important;
 }
 
@@ -1928,7 +1944,7 @@ html[data-dream-skin="active"] [data-ds-part="composer"]
   color: var(--ds-text) !important;
 }
 html[data-dream-skin="active"][data-dream-upload-alpha="true"]
-  aside.app-shell-left-panel button:not(:disabled):not([aria-disabled="true"])
+  :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button:not(:disabled):not([aria-disabled="true"])
   svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
   color: inherit !important;
 }

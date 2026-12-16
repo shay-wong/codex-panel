@@ -478,6 +478,14 @@ pub fn sidebar_layout_candidate(source: &str) -> bool {
     source.contains(SIDEBAR_LAYOUT_GATE)
         && (source.contains("rail-with-contextual-sidebar")
             || source.contains("sidebar_monothread") && source.contains("unsupported-auth"))
+        || sidebar_split_candidate(source)
+}
+
+fn sidebar_split_candidate(source: &str) -> bool {
+    source.contains("renderBrowserPanels")
+        && source.contains("iconsOnly")
+        && source.contains("data-app-shell-workspace-row")
+        && sidebar_entry_menu_candidate(source)
 }
 
 pub fn sidebar_layout(
@@ -487,6 +495,16 @@ pub fn sidebar_layout(
 ) -> Result<Option<String>, ApiError> {
     if !sidebar_layout_candidate(source) || source.contains("panelSidebarLayoutEnabled") {
         return Ok(None);
+    }
+    if sidebar_split_candidate(source) && !source.contains(SIDEBAR_LAYOUT_GATE) {
+        // 旧版仍有完整的原生双栏时，只切换原生布局。
+        if context.catalog.modules.values().any(|entry| {
+            entry.source.contains(SIDEBAR_LAYOUT_GATE)
+                && entry.source.contains("rail-with-contextual-sidebar")
+        }) {
+            return Ok(None);
+        }
+        return sidebar_split(context.ast(module)?.as_ref());
     }
     let ast = context.ast(module)?;
     let native_read = unique(
@@ -503,6 +521,224 @@ pub fn sidebar_layout(
         return sidebar_layout_selector(&ast, module, context, native_read);
     }
     sidebar_layout_gate(&ast, native_read)
+}
+
+fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
+    let unsupported = || failure("无法识别原生图标栏与会话栏的挂载位置");
+    let props = |root, kind: &str, names: &[&str]| {
+        unique(
+            ast.all(root, |node| {
+                ast.kind(node) == kind
+                    && names.iter().all(|name| ast.property(node, name).is_some())
+            }),
+            &format!("未找到唯一的原生侧边栏组件 {}", names[0]),
+        )
+    };
+    let nav = props(
+        ast.root,
+        "ObjectPattern",
+        &["renderBrowserPanels", "destinations"],
+    )?;
+    let render = function(ast, nav).ok_or_else(unsupported)?;
+    let callback = ast.property_value(nav, "renderBrowserPanels").unwrap();
+    let history = props(
+        render,
+        "ObjectExpression",
+        &["initialSidebarLoad", "topContent"],
+    )?;
+    let shortcuts = ast.property_value(history, "topContent").unwrap();
+    // 新聊天和个人 Dot 在原生标题下。只把可自定义的快捷方式放到图标栏，
+    // 共享 Dot 是该组件的 children，仍需放回会话列表上方。
+    let menu = props(
+        render,
+        "ObjectExpression",
+        &["availableDestinations", "customizationActive", "showCustomizeSidebarAction", "children"],
+    )?;
+    let rail = props(render, "ObjectExpression", &["data-sidebar-navigation-root", "children"])?;
+    let rail_children = ast.property_value(rail, "children").ok_or_else(unsupported)?;
+
+    let mount = props(
+        ast.root,
+        "ObjectExpression",
+        &["leftPanelSlot", "leadingSidebarSlot"],
+    )?;
+    let page = function(ast, mount).ok_or_else(unsupported)?;
+    let sidebar_props = props(page, "ObjectExpression", &["contextualNavigation"])?;
+    let jsx_type = |props| {
+        ast.parent(props)
+            .and_then(|node| ast.array(node, "arguments").first().copied())
+            .ok_or_else(unsupported)
+    };
+    // 页脚外层按账号提供用量，内层按版本组合个人资料、用量和伴侣入口。
+    let footer = props(ast.root, "ObjectExpression", &["hideUpdate", "profile", "usage"])?;
+    let usage = ast
+        .enclosing(footer, |node| {
+            ast.kind(node) == "ObjectExpression"
+                && ast.property(node, "footer").is_some()
+                && ast.property(node, "children").is_some()
+        })
+        .ok_or_else(unsupported)?;
+    let profile = props(footer, "ObjectExpression", &["hideUsage"])?;
+    let usage_component = jsx_type(usage)?;
+    let destination = jsx_type(props(
+        render,
+        "ObjectExpression",
+        &["item", "showCustomizeSidebarAction", "sidebarCustomizationEnabled"],
+    )?)?;
+    let sidebar = jsx_type(sidebar_props)?;
+    let sidebar_fn = ast
+        .binding(sidebar)
+        .map(|b| ast.binding_declaration(b))
+        .ok_or_else(unsupported)?;
+    let content = props(sidebar_fn, "ObjectExpression", &["contextualNavigation"])?;
+    let component = jsx_type(content)?;
+    // 原生图标和会话导航都从侧边栏 Provider 读取桌面组件。
+    let container = unique(
+        ast.all(sidebar_fn, |node| {
+            ast.kind(node) == "ObjectExpression"
+                && ast
+                    .property_value(node, "id")
+                    .is_some_and(|id| ast.field(id, "value") == "app-shell-sidebar")
+        }),
+        "无法识别原生导航容器",
+    )?;
+    let root = declaration(ast, container)
+        .and_then(|decl| ast.child(decl, "id"))
+        .ok_or_else(unsupported)?;
+    let provider = jsx_type(unique(
+        ast.all(sidebar_fn, |node| {
+            ast.kind(node) == "ObjectExpression"
+                && ast
+                    .property_value(node, "children")
+                    .is_some_and(|child| ast.same_binding(root, child))
+        }),
+        "无法识别原生导航上下文",
+    )?)?;
+    let slot_props = ast
+        .enclosing(sidebar, |node| {
+            ast.kind(node) == "ObjectExpression"
+                && ast.property(node, "children").is_some()
+                && ast.property(node, "mode").is_none()
+        })
+        .ok_or_else(unsupported)?;
+    let row = props(
+        ast.root,
+        "ObjectExpression",
+        &["data-app-shell-workspace-row"],
+    )?;
+    let shell = function(ast, row).ok_or_else(unsupported)?;
+    let slots = props(
+        shell,
+        "ObjectPattern",
+        &["leftPanelSlot", "leadingSidebarSlot"],
+    )?;
+    let slot = ast.property_value(slots, "leftPanelSlot").unwrap();
+    let leading = ast
+        .property_value(slots, "leadingSidebarSlot")
+        .ok_or_else(unsupported)?;
+    let frame = props(
+        shell,
+        "ObjectExpression",
+        &["navigation", "visibleLeftPanelWidth", "children"],
+    )?;
+    let frame_content = ast
+        .property_value(frame, "children")
+        .ok_or_else(unsupported)?;
+    let floating_props = props(
+        shell,
+        "ObjectExpression",
+        &["floatingLeftPanelWidth", "leftPanel"],
+    )?;
+    let assigned = |id| {
+        ast.enclosing(id, |node| ast.kind(node) == "AssignmentExpression")
+            .and_then(|expr| ast.child(expr, "left"))
+            .ok_or_else(unsupported)
+    };
+    let floating = assigned(floating_props)?;
+    let in_array = |root, binding| {
+        unique(
+            ast.all(root, |node| {
+                ast.same_binding(node, binding)
+                    && ast
+                        .parent(node)
+                        .is_some_and(|p| ast.kind(p) == "ArrayExpression")
+            }),
+            "无法识别原生侧边栏在工作区中的位置",
+        )
+    };
+    let preview = in_array(shell, floating)?;
+    let panel_props = props(
+        shell,
+        "ObjectExpression",
+        &["collapsible", "reserveTitlebar", "visibleWidth"],
+    )?;
+    let panel = assigned(panel_props)?;
+    let wrapper = unique(
+        ast.all(shell, |node| {
+            ast.kind(node) == "ObjectExpression"
+                && ast
+                    .property_value(node, "children")
+                    .is_some_and(|child| ast.same_binding(child, panel))
+        }),
+        "无法识别原生会话栏动画容器",
+    )?;
+    let left = in_array(row, assigned(wrapper)?)?;
+    // 工作区的可用宽度由原生 leadingSidebarSlot 的宽度信号计算。
+    // 同步更新读取及其 React 缓存依赖，保留上下文栏本身的实际宽度。
+    let widths = ast.all(shell, |node| {
+        ast.kind(node) == "ChainExpression"
+            && ast.child(node, "expression").is_some_and(|expr| {
+                ast.name(expr).as_deref() == Some("width")
+                    && ast
+                        .child(expr, "object")
+                        .is_some_and(|obj| ast.same_binding(obj, leading))
+            })
+    });
+    if widths.is_empty() {
+        return Err(unsupported());
+    }
+    let insert = ast.start(sidebar_fn);
+    let react = react(ast, render)?;
+    let replace = |node, text| Edit {
+        start: ast.start(node),
+        end: ast.end(node),
+        text,
+    };
+    let destinations = ast.text(assigned(menu)?);
+    let mut changes = vec![
+        Edit { start: insert, end: insert, text: format!(
+            "const panelSidebarSplit=globalThis.__codexPanelSidebarLayoutV1__.splitSidebar({react},{},{},{},{},{});",
+            ast.text(component), ast.text(provider), ast.text(usage_component),
+            ast.text(jsx_type(footer)?), ast.text(jsx_type(profile)?)
+        ) },
+        Edit { start: ast.start(slot_props) + 1, end: ast.start(slot_props) + 1,
+            text: format!("panelSidebarProps:{},", ast.text(sidebar_props)) },
+        // 原生功能页提供自己的侧栏时，外壳只为该侧栏预留宽度，图标仍使用原始导航。
+        replace(slot, "panelOriginalSlot".into()),
+        after_declaration(ast, declaration(ast, slots).ok_or_else(unsupported)?, format!(
+            "const panelRailWidth=panelSidebarSplit.useWidth(panelOriginalSlot),panelInset=panelRailWidth?({0}?.width??0)+panelRailWidth:{0}?.width,{1}=panelRailWidth&&{0}?void 0:panelOriginalSlot;",
+            ast.text(leading), ast.text(slot)
+        ))?,
+        Edit { start: ast.start(row)+1, end: ast.start(row)+1,
+            text: r#"style:{"--codex-panel-rail-width":panelSidebarSplit.width+"px"},"#.into() },
+        replace(frame_content, format!("{react}.createElement(panelSidebarSplit.Shell.Provider,{{value:{{slot:panelOriginalSlot,rail:panelRailWidth,floating:{}}}}},{})",
+            ast.text(floating),ast.text(frame_content))),
+        replace(preview, format!("{react}.createElement(panelSidebarSplit.Floating)")),
+        replace(left, format!("{react}.createElement(panelSidebarSplit.Panels,null,{})",ast.text(left))),
+        replace(component, "panelSidebarSplit.Content".into()),
+        replace(usage_component, "panelSidebarSplit.InlineFooter".into()),
+        replace(rail_children, format!("[{react}.createElement(panelSidebarSplit.Home,{{Row:{}}}),{destinations}]", ast.text(destination))),
+        replace(shortcuts, format!(
+            "{}?panelSidebarSplit.historyTop({},{destinations}):{}",
+            ast.text(callback), ast.text(shortcuts), ast.text(shortcuts)
+        )),
+    ];
+    changes.extend(
+        widths
+            .into_iter()
+            .map(|id| replace(id, "panelInset".into())),
+    );
+    Ok(Some(edits(&ast.source, changes)?))
 }
 
 fn sidebar_layout_selector(
@@ -653,6 +889,209 @@ fn sidebar_layout_gate(ast: &Ast, native_read: Id) -> Result<Option<String>, Api
             },
         ],
     )?))
+}
+
+pub fn sidebar_entry_candidate(source: &str) -> bool {
+    sidebar_entry_menu_candidate(source) || sidebar_entry_destinations_candidate(source)
+}
+
+fn sidebar_entry_menu_candidate(source: &str) -> bool {
+    source.contains("data-sidebar-navigation-root")
+        && source.contains("sidebarElectron.customizationNavigation")
+}
+
+fn sidebar_entry_destinations_candidate(source: &str) -> bool {
+    source.contains("data-sidebar-primary-navigation")
+        && source.contains("sidebarCustomization.customizeSidebar")
+        && source.contains("availableDestinations")
+}
+
+pub fn sidebar_entry(
+    source: &str,
+    module: &str,
+    context: &Context,
+) -> Result<Option<String>, ApiError> {
+    if !sidebar_entry_candidate(source) || source.contains("__codexPanelSidebarEntryV1__") {
+        return Ok(None);
+    }
+    let ast = context.ast(module)?;
+    if sidebar_entry_menu_candidate(source) {
+        return sidebar_entry_menu(&ast, context);
+    }
+    let props = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "ObjectPattern"
+                && ["availableDestinations", "customizationActive", "showCustomizeSidebarAction"]
+                    .iter()
+                    .all(|name| ast.property(node, name).is_some())
+        }),
+        "Native sidebar destinations are unavailable",
+    )?;
+    let render = function(&ast, props).unwrap();
+    let props_declaration = declaration(&ast, props)
+        .ok_or_else(|| failure("Native sidebar props are unavailable"))?;
+    let destinations = ast.property(props, "availableDestinations").unwrap();
+    let destinations_name = ast.child(destinations, "value").unwrap();
+    let customize = ast.property_value(props, "showCustomizeSidebarAction").unwrap();
+    let native_jsx = unique(
+        ast.all(render, |node| {
+            ast.kind(node) == "CallExpression"
+                && ast.array(node, "arguments").get(1).is_some_and(|object| {
+                    ast.property(*object, "data-sidebar-primary-navigation").is_some()
+                })
+        }),
+        "Native sidebar renderer is unavailable",
+    )?;
+    let jsx = ast
+        .child(ast.unwrap(ast.child(native_jsx, "callee").unwrap()), "object")
+        .ok_or_else(|| failure("Native sidebar JSX runtime is unavailable"))?;
+    let native_context = unique(
+        ast.all(render, |node| {
+            ast.kind(node) == "MemberExpression" && ast.name(node).as_deref() == Some("useContext")
+        }),
+        "Native sidebar React runtime is unavailable",
+    )?;
+    let react = ast.text(ast.child(native_context, "object").unwrap());
+    let account = unique(
+        ast.all(render, |node| {
+            ast.kind(node) == "MemberExpression" && ast.name(node).as_deref() == Some("Z")
+                && ast.parent(node).is_some_and(|parent| {
+                    ast.kind(parent) == "CallExpression"
+                        && ast.child(parent, "callee") == Some(node)
+                        && ast.array(parent, "arguments").len() == 2
+                })
+        }),
+        "Native sidebar customization state is unavailable",
+    )?;
+    let account_read = ast.parent(account).unwrap();
+    let account_id = ast.array(account_read, "arguments")[1];
+    let state_namespace = ast.text(ast.child(account, "object").unwrap());
+    let more = unique(
+        ast.all(render, |node| {
+            ast.kind(node) == "CallExpression"
+                && ast.array(node, "arguments").get(1).is_some_and(|object| {
+                    ast.property(*object, "sidebarMode").is_some()
+                        && ast.property(*object, "items").is_some()
+                        && ast.property(*object, "showCustomizeSidebarAction").is_some()
+                })
+        }),
+        "Native sidebar More menu is unavailable",
+    )?;
+    let more_args = ast.array(more, "arguments");
+    let more_show = ast.property_value(more_args[1], "showCustomizeSidebarAction").unwrap();
+    let more_render = ast.value(more_args[0]);
+    let more_disabled = unique(
+        ast.all(more_render, |node| {
+            ast.kind(node) == "LogicalExpression"
+                && ast.field(node, "operator") == "&&"
+                && ast.child(node, "right").is_some_and(|right| ast.text(right) == "!1")
+                && function(&ast, node).is_some_and(|check| {
+                    ast.array(check, "params").first().is_some_and(|param| {
+                        ast.property(*param, "items").is_some_and(|_| {
+                            ast.property_value(*param, "showCustomizeSidebarAction").is_some_and(|show| {
+                                ast.child(node, "left").is_some_and(|left| ast.same_binding(left, show))
+                            })
+                        })
+                    })
+                })
+        }),
+        "Native sidebar More availability is unsupported",
+    )?;
+    let destinations_declaration = ast.end(ast.parent(props_declaration).unwrap());
+    let jsx = ast.text(jsx);
+    let entry = format!(
+        r#"
+        const panelShortcut=globalThis.__codexPanelSidebarEntryV1__;
+        const panelShortcutOpen={react}.useSyncExternalStore(panelShortcut.subscribe,panelShortcut.getSnapshot,panelShortcut.getSnapshot);
+        {react}.useLayoutEffect(()=>{{
+            if(panelShortcut.registered)return;
+            panelShortcut.registered=true;
+            queueMicrotask(()=>globalThis.__codexPanelInjection__?.refresh());
+        }},[panelShortcut]);
+        const panelShortcutLabel=/^zh(?:-|$)/i.test(document.documentElement.lang||navigator.language)?"任务面板":"Panel";
+        const {name}={react}.useMemo(()=>{{
+            const destinations=panelShortcutOpen
+                ?panelOriginalDestinations.map(item=>item.isCurrentDestination?{{...item,isCurrentDestination:false}}:item)
+                :panelOriginalDestinations;
+            const icon={jsx}.jsx("svg",{{className:"icon-leading",viewBox:"0 0 24 24",fill:"none",
+                stroke:"currentColor",strokeWidth:1.8,strokeLinecap:"round",strokeLinejoin:"round",
+                "aria-hidden":true,children:{jsx}.jsxs({jsx}.Fragment,{{children:[
+                    {jsx}.jsx("rect",{{x:3.5,y:4,width:17,height:16,rx:2.5}}),
+                    {jsx}.jsx("path",{{d:"M9 4v16M14.5 8h2.5M14.5 12h2.5M14.5 16h2.5"}})
+                ]}})}});
+            return [{{id:"builtin:codex-panel",label:panelShortcutLabel,icon,largeIcon:icon,
+                isCurrentDestination:panelShortcutOpen,visibleByDefault:true,hasUnreadActivity:false,
+                onSelect:panelShortcut.select}},...destinations];
+        }},[panelOriginalDestinations,panelShortcutOpen,panelShortcutLabel,panelShortcut]);
+        "#,
+        name = ast.text(destinations_name)
+    );
+    Ok(Some(edits(source, vec![
+        Edit {
+            start: ast.start(destinations),
+            end: ast.end(destinations),
+            text: "availableDestinations:panelOriginalDestinations".into(),
+        },
+        Edit { start: destinations_declaration, end: destinations_declaration, text: entry },
+        Edit {
+            start: ast.start(account_id),
+            end: ast.end(account_id),
+            text: format!("{}??{state_namespace}.V", ast.text(account_id)),
+        },
+        Edit { start: ast.start(more_show), end: ast.end(more_show), text: ast.text(customize).into() },
+        Edit {
+            start: ast.start(more_disabled),
+            end: ast.end(more_disabled),
+            text: ast.text(ast.child(more_disabled, "left").unwrap()).into(),
+        },
+    ])?))
+}
+
+fn sidebar_entry_menu(ast: &Ast, context: &Context) -> Result<Option<String>, ApiError> {
+    let render = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "CallExpression"
+                && ast.array(node, "arguments").get(1).is_some_and(|props| {
+                    ["availableDestinations", "customizationActive", "showCustomizeSidebarAction"]
+                        .iter()
+                        .all(|name| ast.property(*props, name).is_some())
+                })
+        }),
+        "Native sidebar customization renderer is unavailable",
+    )?;
+    let args = ast.array(render, "arguments");
+    let (destinations_module, _) = context.imported(ast, args[0])
+        .ok_or_else(|| failure("Native sidebar destinations component is unavailable"))?;
+    if !context.catalog.modules.get(&destinations_module)
+        .is_some_and(|module| sidebar_entry_destinations_candidate(&module.source))
+    {
+        return Ok(None);
+    }
+    let available = ast.property_value(args[1], "availableDestinations").unwrap();
+    let active = ast.property_value(args[1], "customizationActive").unwrap();
+    let menu = ast.property_value(args[1], "showCustomizeSidebarAction").unwrap();
+    let has_destinations = unique(
+        ast.all(ast.value(active), |node| {
+            let length_check = ast.value(node);
+            ast.kind(node) == "Identifier"
+                && ast.kind(length_check) == "BinaryExpression"
+                && ast.field(length_check, "operator") == ">"
+                && ast.child(length_check, "right").is_some_and(|right| ast.field(right, "value") == 0)
+                && ast.child(length_check, "left").is_some_and(|length| {
+                    ast.name(length).as_deref() == Some("length")
+                        && ast.child(length, "object").is_some_and(|items| ast.same_binding(items, available))
+                })
+                && ast.all(ast.value(menu), |condition| ast.same_binding(condition, node)).len() == 1
+        }),
+        "Native sidebar customization availability is unsupported",
+    )?;
+    // Codex checks this before the destinations component adds the Panel shortcut.
+    let length_check = ast.value(has_destinations);
+    Ok(Some(edits(&ast.source, vec![Edit {
+        start: ast.start(length_check),
+        end: ast.end(length_check),
+        text: format!("{}||!!globalThis.__codexPanelSidebarEntryV1__", ast.text(length_check)),
+    }])?))
 }
 
 pub fn force_reload_skills(

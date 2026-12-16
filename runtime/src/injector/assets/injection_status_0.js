@@ -11,9 +11,12 @@
       nativeAdaptersRevision: window.__codexPanelNativeAdaptersRevision__ || null,
       nativeAdaptersEntryWrapped: window.__codexPanelRspack__ ? window.__codexPanelRspack__.entryWrapped === true : null,
       nativeAdaptersPrepared: window.__codexPanelNativeAdaptersPrepared__ || window.__codexPanelRspack__?.prepared || {},
+      sidebarLayoutApplied: globalThis.__codexPanelRspack__?.sidebarLayoutApplied === true,
+      sidebarEntryRegistered: globalThis.__codexPanelSidebarEntryV1__?.registered === true,
       threadTabsReady: globalThis.__codexPanelThreadTabsReady__ === true,
       scriptIdentifier: window["__CODEX_PANEL_SCRIPT_IDENTIFIER__"] || null,
-      entryMounted: Boolean(document.getElementById("codex-panel-entry")),
+      entryMounted: globalThis.__codexPanelSidebarEntryV1__?.registered === true
+        || Boolean(document.getElementById("codex-panel-entry")),
       pageMounted: Boolean(document.getElementById("codex-panel-page")),
       pageVisible: document.getElementById("codex-panel-page")?.hidden === false,
       frameReady: window.__codexPanelInjection__?.ready === true,

@@ -126,6 +126,9 @@ export function App() {
     showSavedRestartReminder && `${restartReminder} 设置已保存。`,
     showUltrafastRestartNotice && "当前 Codex 进程尚未加载 Panel 的 Fast / Ultrafast 支持。",
   ].filter(Boolean).join(" ");
+  const sidebarLayoutFailure = snapshot.nativeAdaptersFeatures?.find(feature =>
+    feature.feature === "sidebarLayout" && feature.phase === "failed"
+  );
   const showThreadTabsRetry = snapshot.threadTabsPhase === "failed";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
@@ -649,9 +652,11 @@ export function App() {
                       </Select.Root>
                     </Flex>
                     <Separator size="4" />
-                    <Flex className="preference-row" align="center" justify="between" gap="4">
-                      <Box><Text as="div" size="2" weight="medium">侧边栏布局</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSidebarLayoutDetail">选择 Codex 主窗口的侧边栏布局。</Text></Box>
-                      <Select.Root value={preferences?.nativeSidebarLayout ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveNativeSidebarLayout(value as NativeSidebarLayout)}>
+                    <Flex className={`preference-row${sidebarLayoutFailure ? " is-disabled" : ""}`} align="center" justify="between" gap="4">
+                      <Box><Text as="div" size="2" weight="medium">侧边栏布局</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSidebarLayoutDetail">
+                        {sidebarLayoutFailure ? `当前无法切换布局。 ${sidebarLayoutFailure.message}。` : "选择 Codex 主窗口的侧边栏布局。"}
+                      </Text></Box>
+                      <Select.Root value={preferences?.nativeSidebarLayout ?? "system"} disabled={!state || savingPreference || Boolean(sidebarLayoutFailure)} onValueChange={value => void saveNativeSidebarLayout(value as NativeSidebarLayout)}>
                         <Select.Trigger id="nativeSidebarLayout" aria-label="侧边栏布局" aria-describedby="nativeSidebarLayoutDetail" />
                         <Select.Content>
                           <Select.Item value="system">跟随 Codex</Select.Item>

@@ -6,6 +6,7 @@
   const SENTINEL_KEY = "__codexPanelInjection__";
   const DEFAULT_PANEL_URL = "http://127.0.0.1:47823/?host=codex";
   const ENTRY_ID = "codex-panel-entry";
+  const NATIVE_PANEL_DESTINATION_ID = "builtin:codex-panel";
   const PAGE_ID = "codex-panel-page";
   const FRAME_ID = "codex-panel-frame";
   const DRAG_REGION_ID = "codex-panel-drag-region";
@@ -98,6 +99,7 @@
   let nativeNavigator = null;
   let detachNativeNavigation = null;
   let lastNativeLocation = null;
+  let lastChatLocation = null;
   const panelLocationKeys = new Set(previous?.sourceHash === SOURCE_HASH ? previous.panelLocationKeys : []);
   let pendingPanelNavigation = false;
   let pendingPanelClose = null;
@@ -258,6 +260,7 @@
 
   function installStyles() {
     if (document.getElementById(STYLE_ID)) return;
+    const selectedNativeDestination = `[aria-current="page"]:not([data-sidebar-destination="${NATIVE_PANEL_DESTINATION_ID}"])`;
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.setAttribute(OWNED_ATTRIBUTE, "true");
@@ -390,9 +393,44 @@
         visibility: hidden !important;
         pointer-events: none !important;
       }
-      [${HIDDEN_ATTRIBUTE}="true"] nav[data-app-navigation-rail] {
+      [${HOST_ATTRIBUTE}="true"] nav[data-app-navigation-rail] {
         visibility: visible !important;
         pointer-events: auto !important;
+      }
+      [data-codex-panel-rail] > [data-sidebar-navigation-root] {
+        --padding-row-x: 7px;
+        --icon-leading-size: 20px;
+        --padding-row-cell-x: calc((36px - var(--icon-leading-size)) / 2);
+      }
+      [data-codex-panel-rail] [data-sidebar-navigation-root] .icon-leading-slot svg {
+        width: 20px;
+        height: 20px;
+      }
+      [data-codex-panel-rail-footer] {
+        flex: none;
+        margin-top: auto;
+        padding-block: 8px;
+      }
+      [data-codex-panel-rail-footer] .h-toolbar,
+      [data-codex-panel-rail-footer] .h-toolbar > .flex {
+        flex-direction: column-reverse;
+        height: auto;
+        padding-inline: 0;
+        gap: 8px;
+      }
+      [data-codex-panel-rail-footer] .sidebar-item {
+        width: 36px;
+        height: 36px;
+      }
+      [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) > [data-app-shell-surface-backing] {
+        margin-inline-start: var(--codex-panel-rail-width);
+      }
+      [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) [data-testid="app-shell-floating-left-panel"] {
+        padding-inline-start: var(--codex-panel-rail-width);
+      }
+      /* Codex gives contextual panes their own column beside the main content. */
+      [data-app-shell-workspace-row]:is([${HOST_ATTRIBUTE}="true"], :has([${HOST_ATTRIBUTE}="true"])) > [data-app-shell-leading-sidebar] {
+        display: none !important;
       }
       /* Preserve the native titlebar's drag shell, not its task-specific content. */
       [${HOST_ATTRIBUTE}="true"] [data-app-shell-titlebar="true"] {
@@ -406,6 +444,15 @@
       }
       :root[data-codex-panel-open="true"] nav[data-app-navigation-rail] button[data-selected]:not(#${ENTRY_ID}):not(:hover)::before {
         opacity: 0 !important;
+      }
+      :root[data-codex-panel-open="true"] :is(#app-shell-sidebar, [data-codex-panel-rail])
+        .sidebar-item:is(${selectedNativeDestination}, :has(> ${selectedNativeDestination})):not(:hover) {
+        background-color: transparent !important;
+        color: var(--color-text) !important;
+      }
+      :root[data-codex-panel-open="true"] #app-shell-sidebar
+        [data-app-action-sidebar-thread-row][data-app-action-sidebar-thread-selected="true"]:not(:hover, [data-file-drop-active="true"]) {
+        background-color: transparent !important;
       }
       #${ENTRY_ID} [data-panel-icon="filled"] {
         display: none;
@@ -644,6 +691,8 @@
   }
 
   function syncEntryState() {
+    window.__codexPanelSidebarEntryV1__?.setOpen(active);
+    window.__codexPanelSidebarLayoutV1__?.setHomeActive?.(!active && !!lastChatLocation && lastNativeLocation === lastChatLocation);
     if (!entry) return;
     if (entry.hasAttribute("data-selected") !== active) {
       entry.toggleAttribute("data-selected", active);
@@ -659,6 +708,13 @@
   function ensureEntry() {
     if (destroyed || !document.body) return;
     installStyles();
+    if (window.__codexPanelSidebarEntryV1__?.registered) {
+      entry?.remove();
+      entry = null;
+      entryLabel = null;
+      syncEntryState();
+      return;
+    }
     const reference = findReferenceButton();
     if (!reference?.parentElement) return;
     // 新聊天按钮可能只是横向行的一部分；在整行之后挂载，不能挤入快速聊天所在的行内。
@@ -2904,7 +2960,7 @@
     page.style.left = rail ? `${rail.getBoundingClientRect().right - surface.getBoundingClientRect().left}px` : "0px";
     page.style.top = rail ? "" : "0px";
     Array.from(surface.children).forEach((child) => {
-      if (child !== page && child.getAttribute(OWNED_ATTRIBUTE) !== "true") {
+      if (child !== page && child !== rail && child.getAttribute(OWNED_ATTRIBUTE) !== "true") {
         child.setAttribute(HIDDEN_ATTRIBUTE, "true");
       }
     });
@@ -3022,8 +3078,10 @@
     }
     if (location.state?.[PANEL_ROUTE_STATE] === true && panelLocationKeys.has(location.key)) {
       if (!active) showPanel();
-    } else if (active) {
-      closePanel(false);
+    } else {
+      if (match || location.pathname === "/") lastChatLocation = location;
+      if (active) closePanel(false);
+      else syncEntryState();
     }
     void publishPendingThreadAssociation();
     syncQuickPhrases();
@@ -3059,12 +3117,23 @@
     }
   }
 
+  function goHome() {
+    if (!connectNativeNavigation() || nativeNavigator.location === lastChatLocation) return;
+    const { pathname, search, hash, state } = lastChatLocation ?? { pathname: "/" };
+    nativeNavigator.push({ pathname, search, hash }, state);
+  }
+
   function onDocumentClick(event) {
-    const destination = event.target?.closest?.('nav[data-app-navigation-rail] [data-sidebar-destination]');
-    if (destination) pendingPanelNavigation = false;
-    if (!active || destination?.getAttribute("aria-current") !== "page") return;
+    const destination = event.target?.closest?.(':is(nav[data-app-navigation-rail], #app-shell-sidebar) [data-sidebar-destination], [data-codex-panel-rail] .sidebar-item[aria-current="page"]');
+    if (!destination || destination.getAttribute("data-sidebar-destination") === NATIVE_PANEL_DESTINATION_ID) return;
+    pendingPanelNavigation = false;
+    if (!active || destination.getAttribute("aria-current") !== "page") return;
     event.preventDefault();
     event.stopPropagation();
+    if (!destination.closest("nav[data-app-navigation-rail]")) {
+      leavePanel();
+      return;
+    }
     const { pathname, search, hash, state } = nativeNavigator.location;
     nativeNavigator.push({ pathname, search, hash }, { ...state, [PANEL_ROUTE_STATE]: false });
   }
@@ -4942,6 +5011,7 @@
     },
     refresh,
     reloadFrame,
+    goHome,
     open: openPanel,
     close: leavePanel,
     destroy,

@@ -19,7 +19,7 @@ function fixture(markup) {
     ${source.slice(source.indexOf("  function hostText("), source.indexOf("  function normalizedLabel("))}
     ${functions}
     ({ensureEntry,findReferenceButton})`, {
-    document:dom.window.document,navigator:dom.window.navigator,installStyles(){},openPanel(){opened++;},
+    window:dom.window,document:dom.window.document,navigator:dom.window.navigator,installStyles(){},openPanel(){opened++;},
   });
   return {dom,api,get opened(){return opened;}};
 }

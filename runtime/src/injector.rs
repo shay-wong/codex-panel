@@ -786,6 +786,8 @@ fn adapter_label(feature: &str) -> &str {
         "projectlessChat" => "无项目聊天",
         "repositoryBranchPrefix" => "仓库分支前缀",
         "settingsPresentation" => "设置界面",
+        "sidebarLayout" => "侧边栏布局",
+        "sidebarEntry" => "任务面板入口",
         "forceReloadSkills" => "技能重载命令",
         "recommendedModelTiers" => "推荐档位",
         "terminal" => "底部终端",
@@ -857,6 +859,10 @@ fn consume_adapter_progress<'a>(
     let phase = event["phase"].as_str().unwrap_or("");
     let feature = event["feature"].as_str().unwrap_or("");
     if phase == "feature" {
+        if feature == "sidebarEntry" && adapters::sidebar_entry_unavailable(&event["plan"]) {
+            features.remove(feature);
+            return;
+        }
         let descriptors = &event["plan"][feature];
         let has_descriptors = descriptors.as_object().is_some_and(|values| values.values().any(Value::is_object));
         let prepared = match feature {
@@ -949,7 +955,22 @@ fn complete_adapter_application(
     }
 }
 
-fn publish_finished_adapters(features: &mut BTreeMap<String, Value>, tabs_ready: Option<bool>) {
+fn set_sidebar_status(feature: &mut Value, ready: bool) {
+    let (phase, message) = if ready {
+        ("ready", "已启用")
+    } else if feature["feature"] == "sidebarEntry" {
+        ("failed", "任务面板尚未接入原生侧边栏")
+    } else {
+        ("failed", "原生侧边栏布局未加载")
+    };
+    feature["phase"] = json!(phase);
+    feature["message"] = json!(message);
+}
+
+fn publish_finished_adapters(
+    features: &mut BTreeMap<String, Value>,
+    tabs_ready: Option<bool>,
+) {
     let tabs = features.entry("tabs".into()).or_insert_with(|| {
         json!({"feature":"tabs","phase":"failed","message":"原生会话菜单尚未准备成功"})
     });
@@ -981,10 +1002,15 @@ async fn native_adapters(
     applying: Arc<AtomicBool>,
     adapting: Arc<AtomicBool>,
 ) {
+    let sidebar_features = [
+        ("sidebarLayout", "sidebarLayoutApplied", "正在确认侧边栏布局是否已加载…"),
+        ("sidebarEntry", "sidebarEntryRegistered", "正在确认任务面板是否已接入原生侧边栏…"),
+    ];
     let mut handler: Option<AbortTask> = None;
     retry.notified().await;
     loop {
         let mut awaiting_tabs = false;
+        let mut awaiting_sidebar = Vec::new();
         adapting.store(true, Ordering::SeqCst);
         let mut features = BTreeMap::new();
         publish_adapter_progress(
@@ -1016,6 +1042,11 @@ async fn native_adapters(
                 let name = feature["feature"].as_str().or_else(|| feature["id"].as_str()).unwrap_or("");
                 if features.get(name).is_none_or(|status| status["phase"] != "ready") { features.insert(name.into(), feature.clone()); }
             }
+            if !rspack {
+                features.insert("sidebarLayout".into(), json!({
+                    "feature":"sidebarLayout", "phase":"failed", "message":"未找到兼容的原生模块"
+                }));
+            }
             handler = Some(AbortTask(prepared.handler));
             let current = bridge::status(&connection).await?;
             // Rspack 自带入口初始化，保留 attach 注册的基础脚本。
@@ -1044,7 +1075,7 @@ async fn native_adapters(
                 return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
             }
             for (name, feature) in &mut features {
-                if name == "tabs" || feature["phase"] == "failed" {
+                if matches!(name.as_str(), "tabs" | "sidebarLayout" | "sidebarEntry") || feature["phase"] == "failed" {
                     continue;
                 }
                 // 与宠物设置页共用只读操作。目录可用并不保证能读取当前选择。
@@ -1081,16 +1112,39 @@ async fn native_adapters(
                 menu["phase"] = json!("applying");
                 menu["message"] = json!("正在确认会话菜单是否已加载…");
                 emit("threadTabsStatus", json!({"phase":"loading","message":menu["message"]}));
-                publish_adapter_progress("applying", "正在确认会话菜单是否已加载…", &features, None);
+            }
+            for (name, field, message) in sidebar_features {
+                let Some(feature) = features.get_mut(name).filter(|feature| feature["phase"] == "prepared") else {
+                    continue;
+                };
+                if status[field] == true {
+                    set_sidebar_status(feature, true);
+                    continue;
+                }
+                feature["phase"] = json!("applying");
+                feature["message"] = json!(message);
+                awaiting_sidebar.push((name, field));
+            }
+            if tabs_prepared && !tabs || !awaiting_sidebar.is_empty() {
+                publish_adapter_progress("applying", "正在确认原生模块是否已加载…", &features, None);
                 let deadline = Instant::now() + Duration::from_secs(15);
                 loop {
                     if Instant::now() >= deadline || connection.is_closed() { break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    tabs = bridge::status(&connection).await?["threadTabsReady"] == true;
-                    if tabs { break; }
+                    let status = bridge::status(&connection).await?;
+                    tabs = tabs_prepared && status["threadTabsReady"] == true;
+                    awaiting_sidebar.retain(|(name, field)| {
+                        let ready = status[*field] == true;
+                        if ready { set_sidebar_status(features.get_mut(*name).unwrap(), true); }
+                        !ready
+                    });
+                    if (!tabs_prepared || tabs) && awaiting_sidebar.is_empty() { break; }
                 }
             }
             awaiting_tabs = tabs_prepared && !tabs;
+            for (name, _) in &awaiting_sidebar {
+                set_sidebar_status(features.get_mut(*name).unwrap(), false);
+            }
             publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs));
             Ok::<_, ApiError>(())
         }.await;
@@ -1100,15 +1154,31 @@ async fn native_adapters(
             if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
                 emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
             }
+            for (name, _, _) in sidebar_features {
+                if let Some(feature) = features.get_mut(name).filter(|feature| {
+                    matches!(feature["phase"].as_str(), Some("prepared" | "applying"))
+                }) {
+                    set_sidebar_status(feature, false);
+                }
+            }
             publish_adapter_progress("failed", &error.message, &features, None);
         }
         tokio::select! { _ = retry.notified() => {}, _ = async {
             while !connection.is_closed() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                // 侧栏可能延迟挂载；失败后仍回读真实状态，恢复时同步更新启动器。
-                if awaiting_tabs && bridge::status(&connection).await.is_ok_and(|status| status["threadTabsReady"] == true) {
-                    publish_finished_adapters(&mut features, Some(true));
-                    awaiting_tabs = false;
+                // 原生模块可能延迟挂载，加载后同步更新启动器。
+                if !awaiting_tabs && awaiting_sidebar.is_empty() { continue; }
+                let Ok(status) = bridge::status(&connection).await else { continue; };
+                let tabs_loaded = awaiting_tabs && status["threadTabsReady"] == true;
+                let pending_count = awaiting_sidebar.len();
+                awaiting_sidebar.retain(|(name, field)| {
+                    let ready = status[*field] == true;
+                    if ready { set_sidebar_status(features.get_mut(*name).unwrap(), true); }
+                    !ready
+                });
+                if tabs_loaded || awaiting_sidebar.len() < pending_count {
+                    publish_finished_adapters(&mut features, tabs_loaded.then_some(true));
+                    awaiting_tabs &= !tabs_loaded;
                 }
             }
         } => break }

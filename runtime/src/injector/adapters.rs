@@ -21,6 +21,8 @@ mod cache;
 
 pub type ProgressCallback = Arc<dyn Fn(Value) + Send + Sync>;
 
+const SIDEBAR_LAYOUT_UNAVAILABLE: &str = "当前版本没有可用的原生布局切换入口";
+
 struct ModuleProgress<'a> {
     callback: &'a ProgressCallback,
     phase: &'a str,
@@ -97,13 +99,25 @@ fn identity(path: &Path) -> Result<String, ApiError> {
 }
 
 fn cache_valid(plan: &Value, pets_only: bool) -> bool {
+    let layout_unavailable = !pets_only && sidebar_layout_unavailable(plan);
     selected_features(pets_only)
         .iter()
-        .all(|name| plan["prepared"][*name] == true)
+        .all(|name| plan["prepared"][*name] == true
+            || (*name == "sidebarLayout" && layout_unavailable)
+            || (*name == "sidebarEntry" && sidebar_entry_unavailable(plan)))
         && plan["errors"]
             .as_object()
-            .is_some_and(|errors| errors.is_empty())
+            .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
         && cache_plan_shape_valid(plan)
+}
+
+fn sidebar_layout_unavailable(plan: &Value) -> bool {
+    plan["prepared"]["sidebarLayout"] == false
+        && plan["errors"]["sidebarLayout"] == SIDEBAR_LAYOUT_UNAVAILABLE
+}
+
+pub(super) fn sidebar_entry_unavailable(plan: &Value) -> bool {
+    plan["prepared"]["sidebarEntry"] == false && plan["errors"]["sidebarEntry"].is_null()
 }
 
 fn cache_plan_shape_valid(plan: &Value) -> bool {
@@ -375,10 +389,12 @@ fn failed_plan(feature: &str, message: &str) -> Value {
 }
 
 fn feature_plan_valid(plan: &Value, feature: &str) -> bool {
-    plan["prepared"][feature] == true
+    let layout_unavailable = feature == "sidebarLayout" && sidebar_layout_unavailable(plan);
+    (plan["prepared"][feature] == true || layout_unavailable
+        || (feature == "sidebarEntry" && sidebar_entry_unavailable(plan)))
         && plan["errors"]
             .as_object()
-            .is_some_and(|errors| errors.is_empty())
+            .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
         && cache_plan_shape_valid(plan)
 }
 
@@ -794,7 +810,7 @@ fn normalize_factory(source: &str) -> String {
         .into_owned()
 }
 
-const IMPLEMENTED_FEATURES: [&str; 12] = [
+const IMPLEMENTED_FEATURES: [&str; 14] = [
     "quota",
     "ultrafast",
     "dot",
@@ -804,6 +820,8 @@ const IMPLEMENTED_FEATURES: [&str; 12] = [
     "projectlessChat",
     "repositoryBranchPrefix",
     "settingsPresentation",
+    "sidebarLayout",
+    "sidebarEntry",
     "forceReloadSkills",
     "recommendedModelTiers",
     "terminal",
@@ -832,9 +850,9 @@ fn candidate(feature: &str, source: &str) -> bool {
         ]
         .iter()
         .any(|term| source.contains(term)),
-        "settingsPresentation" => {
-            source.contains("3561799561") || super::features::sidebar_layout_candidate(source)
-        }
+        "settingsPresentation" => source.contains("3561799561"),
+        "sidebarLayout" => super::features::sidebar_layout_candidate(source),
+        "sidebarEntry" => super::features::sidebar_entry_candidate(source),
         "forceReloadSkills" => source.contains("providePlanCommand"),
         "recommendedModelTiers" => super::recommendations::candidate(source),
         "terminal" => super::terminal::candidate(source),
@@ -856,10 +874,9 @@ fn transform(
         "pets" => super::pets::rewrite(source, module, context),
         "projectlessChat" => source_ast::projectless_chat(source),
         "repositoryBranchPrefix" => super::repository::rewrite(source, module, context),
-        "settingsPresentation" => match source_ast::settings_presentation(source)? {
-            Some(settings) => Ok(Some(settings)),
-            None => super::features::sidebar_layout(source, module, context),
-        },
+        "settingsPresentation" => source_ast::settings_presentation(source),
+        "sidebarLayout" => super::features::sidebar_layout(source, module, context),
+        "sidebarEntry" => super::features::sidebar_entry(source, module, context),
         "forceReloadSkills" => super::features::force_reload_skills(source, module, context),
         "recommendedModelTiers" => super::recommendations::rewrite(source, module, context),
         "terminal" => super::terminal::rewrite(source, module, context),
@@ -914,6 +931,7 @@ fn build_feature(
         _ => {
             let mut plan = empty_plan();
             let mut count = 0;
+            let mut matched_candidate = false;
             let mut modules =
                 ModuleProgress::new(progress, "adapt", Some(feature), catalog.modules.len());
             for (index, (id, module)) in catalog.modules.iter().enumerate() {
@@ -921,6 +939,7 @@ fn build_feature(
                     if !candidate(feature, &variant.source) {
                         continue;
                     }
+                    matched_candidate = true;
                     context.set_source(id, &variant.source)?;
                     if let Some(after) = transform(feature, &variant.source, id, &context)? {
                         Ast::parse(&after, true)?;
@@ -938,7 +957,17 @@ fn build_feature(
                 modules.advance(index + 1, id);
             }
             if count == 0 {
-                return Ok(failed_plan(feature, "未找到兼容的原生模块"));
+                if feature == "sidebarEntry" && !matched_candidate && catalog.unreadable.is_empty() {
+                    plan["prepared"][feature] = json!(false);
+                    return Ok(plan);
+                }
+                let message = match feature {
+                    "sidebarLayout" if !matched_candidate && catalog.unreadable.is_empty() => {
+                        SIDEBAR_LAYOUT_UNAVAILABLE
+                    }
+                    _ => "未找到兼容的原生模块",
+                };
+                return Ok(failed_plan(feature, message));
             }
             plan
         }
@@ -1174,6 +1203,19 @@ pub fn browser_source(
         "({})(globalThis.__codexPanelProviderUltrafastV1__);",
         include_str!("assets/ultrafast_runtime.js")
     ));
+    if plan["prepared"]["sidebarEntry"] == true {
+        source.push_str(
+            "globalThis.__codexPanelSidebarEntryV1__??=(()=>{
+                const {subscribe,getSnapshot,setEnabled}=createState(false);
+                return {registered:false,subscribe,getSnapshot,setOpen:setEnabled,
+                    select(){
+                        const panel=globalThis.__codexPanelInjection__;
+                        if(getSnapshot())panel?.close();
+                        else void panel?.open().catch(error=>console.error(error));
+                    }};
+            })();",
+        );
+    }
     let settings = preferences["nativeSettingsMode"].as_str().unwrap_or("system");
     let sidebar = preferences["nativeSidebarLayout"].as_str().unwrap_or("system");
     source.push_str(&format!(
@@ -1238,7 +1280,7 @@ pub fn browser_source(
 fn plan_revision(plan: &Value) -> String {
     let mut sources = vec![
         // 入口初始化方式变化也需要刷新，不能仅依据补丁内容复用旧页面。
-        "entry-bootstrap-v2",
+        "entry-bootstrap-v3",
         include_str!("assets/rspack_runtime.js"),
         include_str!("assets/preference_runtime.js"),
         include_str!("assets/ultrafast_runtime.js"),
@@ -1468,7 +1510,10 @@ async fn prepare_mode(
         }
     });
     if let Err(error)=cdp.send("Fetch.enable",json!({"patterns":[{"urlPattern":url.as_str(),"resourceType":"Script","requestStage":"Response"}]})).await{handler.abort();return Err(error);}
-    let features=plan["prepared"].as_object().into_iter().flatten().map(|(name,prepared)|json!({"id":name,"feature":name,"phase":if prepared==true{"prepared"}else{"failed"},"message":if prepared==true{"已适配，等待统一应用"}else{plan["errors"][name].as_str().unwrap_or("未找到兼容的原生模块")}})).collect::<Vec<_>>();
+    let features=plan["prepared"].as_object().into_iter().flatten()
+        .filter(|(name, _)| name.as_str() != "sidebarEntry" || !sidebar_entry_unavailable(&plan))
+        .map(|(name,prepared)|json!({"id":name,"feature":name,"phase":if prepared==true{"prepared"}else{"failed"},"message":if prepared==true{"已适配，等待统一应用"}else{plan["errors"][name].as_str().unwrap_or("未找到兼容的原生模块")}}))
+        .collect::<Vec<_>>();
     let status = json!({"phase":if plan["errors"].as_object().is_some_and(|errors|errors.is_empty()){"prepared"}else{"partial"},"message":"原生模块适配已完成","features":features,"progress":100,"archiveDigest":catalog.digest,"unreadableChunks":catalog.unreadable});
     Ok(Some(Prepared {
         source,
@@ -1666,6 +1711,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(first["prepared"]["settingsPresentation"], true);
+        assert_eq!(first["prepared"]["sidebarLayout"], false);
+        assert_eq!(first["errors"]["sidebarLayout"], SIDEBAR_LAYOUT_UNAVAILABLE);
         assert_eq!(first["prepared"]["nativeServices"], true);
         assert_eq!(first["prepared"]["terminal"], false);
         let (startup, startup_plan) = read_cached_startup_plan(&path, &caches).unwrap().unwrap();
@@ -1678,7 +1725,7 @@ mod tests {
             .unwrap();
         assert_eq!(first, second);
         let events = events.lock().unwrap();
-        for feature in ["settingsPresentation", "nativeServices"] {
+        for feature in ["settingsPresentation", "nativeServices", "sidebarLayout"] {
             assert!(events.iter().any(|event| event["phase"] == "feature"
                 && event["feature"] == feature
                 && event["cached"] == true));
@@ -1692,6 +1739,43 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_layout_status_requires_the_native_factories_to_execute() {
+        let mut plan = empty_plan();
+        plan["prepared"]["sidebarLayout"] = json!(true);
+        let before = "function(m){m.exports='original'}";
+        let after = "function(m){m.exports='adapted'}";
+        for id in ["capability", "layout"] {
+            plan["patches"][id] = json!([{
+                "before": before,
+                "after": after,
+                "features": ["sidebarLayout"],
+            }]);
+        }
+        let bootstrap = browser_source(&plan, &json!({}), &json!([]), &Value::Null);
+        let status = include_str!("assets/injection_status_0.js");
+        let script = format!(r#"
+            const assert=require('node:assert/strict'), vm=require('node:vm');
+            const context=vm.createContext({{document:{{getElementById:()=>null}}}});
+            context.window=context.top=context;
+            vm.runInContext({},context);
+            const read=()=>vm.runInContext({},context).sidebarLayoutApplied;
+            assert.equal(read(),false);
+            const runtime=context.__codexPanelRspack__;
+            const factories=runtime.wrapFactories({{capability:{before},layout:{before}}});
+            assert.equal(read(),false);
+            factories.capability({{}});
+            assert.equal(read(),false);
+            factories.layout({{}});
+            assert.equal(read(),true);
+            "#, json!(bootstrap), json!(status));
+        let output = std::process::Command::new("node")
+            .args(["-e", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
     fn combined_cache_skips_catalog_and_one_revision_rebuilds_only_its_feature() {
         let directory = tempfile::tempdir().unwrap();
         let path = fixture_archive(directory.path());
@@ -1700,7 +1784,7 @@ mod tests {
         let cache = cache::Cache::new(&caches, &identity(&path).unwrap(), &revisions.catalog);
         for feature in selected_features(false)
             .into_iter()
-            .filter(|feature| *feature != "settingsPresentation")
+            .filter(|feature| !matches!(*feature, "settingsPresentation" | "sidebarLayout"))
         {
             let mut plan = empty_plan();
             plan["prepared"][feature] = json!(true);
@@ -1713,6 +1797,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(cache_valid(&first, false));
+        assert_eq!(first["prepared"]["sidebarLayout"], false);
         events.lock().unwrap().clear();
         let (hot, second) = cached_plan_revisions(&path, &caches, false, &progress, &revisions)
             .unwrap()

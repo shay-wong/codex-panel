@@ -28,8 +28,9 @@ async function withReactDom(run) {
   }
 }
 
-async function navigationHarness({ root, document, window }, { deferred = false } = {}) {
-  const entries = [{ pathname: "/home", search: "", hash: "", state: null, key: "0" }];
+async function navigationHarness({ root, document, window }, { deferred = false, classicSidebar = false, initialState = null } = {}) {
+  const initialDestination = classicSidebar ? "dot" : "home";
+  const entries = [{ pathname: `/${initialDestination}`, search: "", hash: "", state: initialState, key: "0" }];
   const subscribers = new Set();
   const cachedDestinations = new Map();
   const pending = [];
@@ -60,25 +61,28 @@ async function navigationHarness({ root, document, window }, { deferred = false 
   const render = () => act(() => root.render(createElement(
     NavigationContext.Provider,
     { value: { router } },
-    createElement("aside", null, createElement("nav", { "data-app-navigation-rail": "" },
-      ...["home", "plugins"].map((destination) => createElement("button", {
-        key: destination,
-        "data-sidebar-destination": destination,
-        "aria-current": router.state.location.pathname === `/${destination}` ? "page" : undefined,
-      }, destination)),
+    createElement("aside", classicSidebar ? { id: "app-shell-sidebar" } : null,
+      createElement("nav", classicSidebar ? { "data-sidebar-navigation-root": "" } : { "data-app-navigation-rail": "" },
+        ...[initialDestination, "plugins"].map((destination) => createElement("button", {
+          key: destination,
+          "data-sidebar-destination": destination,
+          "aria-current": router.state.location.pathname === `/${destination}` ? "page" : undefined,
+        }, destination)),
     )),
   )));
   await render();
   const start = source.indexOf("  function connectNativeNavigation()");
   const end = source.indexOf("  function scheduleRefresh()", start);
   const api = vm.runInNewContext(`(() => {
-    let nativeNavigator = null, detachNativeNavigation = null, lastNativeLocation = null;
+    let nativeNavigator = null, detachNativeNavigation = null, lastNativeLocation = null, lastChatLocation = null;
     let active = false, destroyed = false, lastNativeThreadId = "", pendingPanelNavigation = false, pendingPanelClose = null;
     const panelLocationKeys = new Set();
     const PANEL_ROUTE_STATE = "__codexPanel";
+    const NATIVE_PANEL_DESTINATION_ID = "builtin:codex-panel";
     const normalizeThreadId = value => value;
     const publishPendingThreadAssociation = () => {};
     const syncQuickPhrases = () => {};
+    const syncEntryState = () => {};
     const showPanel = () => { active = true; };
     const closePanel = () => { active = false; };
     ${source.slice(start, end)}
@@ -122,6 +126,36 @@ test("restoring a native destination does not restore Panel, while Back and Forw
     assert.equal(api.active(), true, "Back restores the actual Panel history entry");
     router.navigate(1);
     assert.equal(api.active(), false, "Forward restores the native destination");
+  });
+});
+
+test("the current Dot and Panel entries can close Panel from the classic sidebar", async () => {
+  await withReactDom(async (dom) => {
+    const dotState = { sidebarSelection: { destinationId: "builtin:orbit" } };
+    const { api, router, clickCurrent } = await navigationHarness(dom, { classicSidebar: true, initialState: dotState });
+    const dotLocation = router.state.location;
+    await api.openPanel();
+    const panelLocation = router.state.location;
+    assert.equal(api.active(), true);
+    clickCurrent();
+    assert.equal(api.active(), false);
+    assert.equal(router.state.location, dotLocation, "returning to the current Dot restores the original location and state");
+    router.navigate(1);
+    assert.equal(router.state.location, panelLocation);
+    assert.equal(api.active(), true);
+
+    const panel = dom.document.createElement("button");
+    panel.setAttribute("data-sidebar-destination", "builtin:codex-panel");
+    panel.setAttribute("aria-current", "page");
+    panel.addEventListener("click", api.leavePanel);
+    dom.document.querySelector("nav").append(panel);
+    const priorKey = router.state.location.key;
+    panel.click();
+    assert.equal(api.active(), false);
+    assert.equal(router.state.location.pathname, "/dot");
+    router.navigate(1);
+    assert.equal(router.state.location.key, priorKey, "the native Panel button must use the existing Back action");
+    assert.equal(api.active(), true);
   });
 });
 

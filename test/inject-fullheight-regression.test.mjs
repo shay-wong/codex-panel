@@ -49,6 +49,7 @@ async function chromeExecutable() {
 }
 
 function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
+  const codeReviewLayout = nativeMainSurface && !railLayout;
   const encodedSource = Buffer.from(source).toString("base64");
   return `<!doctype html>
 <html>
@@ -75,6 +76,12 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
       [data-app-shell-main-content-layout] { position: absolute; width: 1000px; height: 700px; }
       #conversation { position: absolute; top: 48px; width: 1000px; height: 652px; }
       [data-browser-sidebar-webview] { position: absolute; right: 0; width: 320px; height: 700px; visibility: visible; }
+      ${codeReviewLayout ? `
+        #workspace { display: flex; }
+        #workspace > aside { position: static; flex: 0 0 200px; }
+        #workspace > main { position: relative; left: auto; flex: 1; min-width: 0; }
+        [data-app-shell-leading-sidebar] { flex: none; width: 288px; }
+      ` : ""}
     </style>
   </head>
   <body>
@@ -83,7 +90,7 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
       <main data-app-shell-main-surface="default"><div data-app-shell-main-pane>Background chat</div></main>
     </div>` : ""}
     <div id="workspace" data-app-shell-workspace-row>
-    ${nativeMainSurface ? "<div data-app-shell-workspace>" : ""}
+    ${nativeMainSurface && !codeReviewLayout ? "<div data-app-shell-workspace>" : ""}
     <aside>
     ${railLayout ? `<nav data-app-navigation-rail>
       <button data-sidebar-destination="builtin:home" aria-current="page" data-selected><svg viewBox="0 0 20 20"><path d="M2 2h16v16H2Z"/></svg><span class="sr-only">首页</span></button>
@@ -99,6 +106,7 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
             <button><span>首页</span></button>
             <button><span>站点</span></button>
             <button><svg></svg><span class="text-fade-truncate">插件</span></button>
+            ${codeReviewLayout ? '<button id="code-review-entry">代码审查</button>' : ""}
           </div>`}
           <section data-app-action-sidebar-section>
             <div data-app-action-sidebar-section-heading="项目">项目</div>
@@ -108,6 +116,7 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
       </nav>
       </div>
     </aside>
+    ${codeReviewLayout ? '<div id="code-review-sidebar" data-app-shell-leading-sidebar hidden><input aria-label="搜索或粘贴 Pull Request 链接"></div>' : ""}
     <main${nativeMainSurface ? ' id="surface" data-app-shell-main-surface="default"' : ""}>
       <header>Codex header</header>
       ${nativeMainSurface ? `<div>
@@ -122,7 +131,7 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
         ></webview>
       </div>
     </main>
-    ${nativeMainSurface ? "</div>" : ""}
+    ${nativeMainSurface && !codeReviewLayout ? "</div>" : ""}
     </div>
     <output id="result"></output>
     <script>
@@ -140,6 +149,11 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
         go(delta) { navigationAction = "POP"; navigationIndex = Math.max(0, Math.min(navigationEntries.length - 1, navigationIndex + delta)); },
       };
       document.querySelector("aside").__reactFiber$fixture = { memoizedProps: { navigator: nativeNavigator }, return: null };
+      const codeReview = document.getElementById("code-review-sidebar");
+      document.getElementById("code-review-entry")?.addEventListener("click", () => {
+        nativeNavigator.push({ pathname: "/code-review", search: "", hash: "" });
+        codeReview.hidden = false;
+      });
       window.__CODEX_PANEL_URL__ = ${JSON.stringify(`${origin}/panel?host=codex`)};
       window.__CODEX_PANEL_MANAGED_ORIGIN__ = ${JSON.stringify(origin)};
       window.__CODEX_PANEL_PRIVATE_FRAME__ = true;
@@ -265,6 +279,10 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
         const hostileNavigationLoaded = new Promise((resolve) => {
           window.__resolveHostileNavigationLoaded = resolve;
         });
+        document.getElementById("code-review-entry")?.click();
+        const codeReviewWidthBefore = codeReview?.getBoundingClientRect().width;
+        const reviewSearch = codeReview?.querySelector("input");
+        if (reviewSearch) reviewSearch.value = "fixture pull request";
         entry?.click();
         await hostileNavigationLoaded;
 
@@ -292,6 +310,21 @@ function fixtureHtml(origin, freeSidebar, railLayout, nativeMainSurface) {
           injectionError: window.__injectionError,
           profileMenuOpens: window.__profileMenuOpens,
         };
+        if (codeReview) {
+          result.codeReview = {
+            widthBefore: codeReviewWidthBefore,
+            widthWithPanel: codeReview.getBoundingClientRect().width,
+            panelLeft: page.getBoundingClientRect().left,
+            navigationRight: document.querySelector("aside").getBoundingClientRect().right,
+          };
+          nativeNavigator.go(-1);
+          Object.assign(result.codeReview, {
+            pageHidden: page.hidden,
+            widthAfterBack: codeReview.getBoundingClientRect().width,
+            restoredPath: nativeNavigator.location.pathname,
+            restoredSearch: reviewSearch.value,
+          });
+        }
         const home = document.querySelector('[data-sidebar-destination="builtin:home"]');
         const rail = document.querySelector('nav[data-app-navigation-rail]');
         const sidebar = document.querySelector('.sidebar-navigation');
@@ -505,6 +538,18 @@ test(`Panel loads from ${layout} sidebar, fills workspace and verifies frame bou
     forgedThreadOpened: false,
     injectionError: null,
     profileMenuOpens: 0,
+    ...(nativeMainSurface && !railLayout ? {
+      codeReview: {
+        widthBefore: 288,
+        widthWithPanel: 0,
+        panelLeft: 200,
+        navigationRight: 200,
+        pageHidden: true,
+        widthAfterBack: 288,
+        restoredPath: "/code-review",
+        restoredSearch: "fixture pull request",
+      },
+    } : {}),
     ...(railLayout ? {
       railIconAligned: true,
       destination: {
