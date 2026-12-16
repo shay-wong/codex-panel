@@ -67,6 +67,7 @@ test(`Rspack Ultrafast ${shape} results keep model/provider boundaries and the s
     { model: 'gpt-6.2-sol', serviceTiers: [{ id: 'standard' }] },
     { model: 'GPT-6.2 Astra', serviceTiers: [{ id: 'standard' }] },
     { model: 'GPT-6.2 Sol', serviceTiers: [{ id: 'standard' }] },
+    { model: 'gpt-6.3-astra', serviceTiers: [{ id: 'priority' }] },
     { model: 'unsupported', serviceTiers: [{ id: 'standard' }, { id: 'ultrafast' }] },
   ] };
   const provider = shape === 'reordered' ? providerSource.replace('let{cwd:cwd,hostId:host}', 'const{hostId:host,cwd:cwd}').replace('{cwd:cwd,hostId:host}', '{hostId:host,cwd:cwd}') : providerSource;
@@ -84,7 +85,7 @@ test(`Rspack Ultrafast ${shape} results keep model/provider boundaries and the s
     extra: { atom: 'extra' },
     'target-module': { atom: 'target' }, 'config-module': { atom: 'config' }, 'provider-module': { atom: 'provider' },
   }, { __codexPanelProviderUltrafastV1__: { subscribe() {}, getSnapshot: () => enabled } }).settings;
-  for (const model of ['gpt-6-astra', 'gpt-6.1-sol', 'GPT-6 Astra', 'GPT-6.1 Sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'GPT-6.2 Astra', 'GPT-6.2 Sol']) {
+  for (const model of ['gpt-6-astra', 'gpt-6.1-sol', 'GPT-6 Astra', 'GPT-6.1 Sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'GPT-6.2 Astra', 'GPT-6.2 Sol', 'gpt-6.3-astra']) {
     options.model = model;
     assert.equal(settings('thread', options).serviceTierAccess.fast, true);
     assert.equal(settings('thread', options).serviceTierSettings.availableOptions.some(t => t.value === 'priority'), true);
@@ -118,13 +119,13 @@ test(`Rspack Ultrafast ${shape} results keep model/provider boundaries and the s
 }
 
 test('Rspack model menu gets adapted access in standalone and comma declarations', () => {
-  const source = `function(module,exports,load){load.d(exports,{menu:()=>menu});var settings=load("settings"),access=load("access"),native=load("native");function menu(){let{serviceTierSettings:tier,setServiceTier:set}=(0,settings.read)("thread",null);let target="host";let{serviceTierAccess:allowed}=(0,access.read)(target),other=null;let visible=tier.availableOptions.length>1;let chosen=tier.selectedServiceTier;let icon=true&&(0,native.icon)(null,chosen);const command="composer.openModelPicker";return {allowed,icon,visible}}}`;
+  const source = `function(module,exports,load){load.d(exports,{menu:()=>menu});var settings=load("settings"),access=load("access"),native=load("native");function menu(){let{serviceTierSettings:tier,setServiceTier:set}=(0,settings.read)("thread",null);let target="host";let{serviceTierAccess:allowed}=(0,access.read)(target),other=null;let visible=tier.availableOptions.length>1;let chosen=tier.selectedServiceTier;let icon=true&&(0,native.icon)(null,chosen);let banner=visible&&{capability:native.describe(chosen)};const command="composer.openModelPicker";return {allowed,icon,visible}}}`;
   for (const declaration of [source, source.replace('let{serviceTierSettings:', 'let previous=null,{serviceTierSettings:')]) {
     const rewritten = rewriteRspackUltrafast(declaration, context({}));
     const menu = execute(rewritten, {
       settings: { read: () => ({ serviceTierSettings: { availableOptions: [{ value: 'standard' }, { value: 'ultrafast' }], selectedServiceTier: 'ultrafast' }, serviceTierAccess: { ultrafast: true }, setServiceTier() {} }) },
       access: { read: () => ({ serviceTierAccess: { ultrafast: false } }) },
-      native: { icon: () => false },
+      native: { icon: () => false, describe: value => value },
     }).menu;
     assert.equal(menu().allowed.ultrafast, true);
     assert.equal(menu().icon, true);
@@ -133,14 +134,29 @@ test('Rspack model menu gets adapted access in standalone and comma declarations
 
 test('compiled native menu selects OpenAI Ultrafast and produces the request service tier', () => {
   let enabled = true;
-  const options = {model: 'gpt-6.1-sol', hostId: 'local', threadProvider: undefined, configProvider: undefined, serviceTier: null,
-    models: [{model: 'gpt-6.1-sol', serviceTiers: [{id: 'standard'}]}, {model: 'unsupported', serviceTiers: [{id: 'standard'}]}]};
-  const source = hookSource.replace('serviceTierForRequest:available.some(t=>t.value==="ultrafast")?"ultrafast":null', 'serviceTierForRequest:selection.serviceTier!=="ultrafast"||allowed.ultrafast?selection.serviceTier:null')
+  const options = {model: 'gpt-6.3-astra', hostId: 'local', threadProvider: undefined, configProvider: undefined, serviceTier: null,
+    models: [{model: 'gpt-6.3-astra', serviceTiers: [{id: 'priority'}]}, {model: 'unsupported', serviceTiers: [{id: 'standard'}]}]};
+  // Build 41890 的内层调用返回信号，外层订阅读取实际的 provider。
+  const source = hookSource.replace('(0,signal.read)(extra.atom,e)', 'signal.readValue(signal.read(extra.atom,e))')
+    .replace('serviceTierForRequest:available.some(t=>t.value==="ultrafast")?"ultrafast":null', 'serviceTierForRequest:selection.serviceTier!=="ultrafast"||allowed.ultrafast?selection.serviceTier:null')
     .replace('setServiceTier:t=>t!=="ultrafast"||allowed.ultrafast', 'setServiceTier:t=>{if(t==="ultrafast"&&!allowed.ultrafast)return false;selection.serviceTier=t;return true}')
     .replace('let set=value=>value!=="ultrafast"||chosen.ultrafast;', 'let set=value=>(value!=="ultrafast"||chosen.ultrafast)&&rest.setServiceTier(value);');
   const dependencies = {
     react: {use() {}, useSyncExternalStore: (_, read) => read()},
-    signal: {read(atom) {return atom === 'target' ? {hostId: options.hostId, cwd: '/disposable'} : atom === 'provider' ? options.threadProvider : atom === 'config' ? {data: {model_provider: options.configProvider}} : null;}},
+    signal: {
+      read(atom, key) {
+        return {get: () => {
+          if (atom === 'target') return {hostId: options.hostId, cwd: '/disposable'};
+          if (atom === 'provider') return options.threadProvider;
+          if (atom === 'config') {
+            assert.equal(key.hostId, options.hostId);
+            return {data: {model_provider: options.configProvider}};
+          }
+          return null;
+        }};
+      },
+      readValue: signal => signal.get(),
+    },
     scope: {target: () => ({hostId: options.hostId})}, access: {read: () => ({serviceTierAccess: {ultrafast: false, standard: true}})},
     model: {select: (models, selected) => models.find(model => model.model === selected)}, extra: {atom: 'extra'},
     'target-module': {atom: 'target'}, 'config-module': {atom: 'config'}, 'provider-module': {atom: 'provider'},

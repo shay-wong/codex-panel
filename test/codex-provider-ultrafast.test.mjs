@@ -140,7 +140,7 @@ test("discovers native menu and request modules from an existing import map and 
 
 
 test("only official Ultrafast models get access, including after changing a selected model", async () => {
-  for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "GPT-6 Astra", "GPT-6.1 Sol", "gpt-6.2-astra", "gpt-6.2-sol", "GPT-6.2 Astra", "GPT-6.2 Sol"]) {
+  for (const modelId of ["gpt-6-astra", "gpt-6.1-sol", "GPT-6 Astra", "GPT-6.1 Sol", "gpt-6.2-astra", "gpt-6.2-sol", "GPT-6.2 Astra", "GPT-6.2 Sol", "gpt-6.3-astra"]) {
     const f = fixture(true, modelId);
     assert.equal(await f.menu().select("ultrafast"), true);
     assert.equal(f.settings().serviceTierSettings.serviceTierForRequest, "ultrafast");

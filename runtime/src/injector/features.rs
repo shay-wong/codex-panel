@@ -1614,15 +1614,10 @@ fn model_menu(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
             .unwrap_or(selected[0]);
         let icons = ast.all(owner, |node| {
             ast.kind(node) == "CallExpression"
-                && ast
-                    .array(node, "arguments")
-                    .iter()
-                    .any(|node| ast.same_binding(*node, value))
-                && ast
-                    .enclosing(node, |node| {
-                        ast.kind(node) == "LogicalExpression" && ast.field(node, "operator") == "&&"
-                    })
-                    .is_some()
+                && matches!(ast.array(node, "arguments").as_slice(), [_, tier] if ast.same_binding(*tier, value))
+                && ast.parent(node).is_some_and(|parent| {
+                    ast.kind(parent) == "LogicalExpression" && ast.field(parent, "operator") == "&&"
+                })
         });
         if icons.len() != 1 {
             continue;
@@ -1826,14 +1821,17 @@ pub fn ultrafast(
                     .child(node, "callee")
                     .is_some_and(|node| ast.kind(ast.unwrap(node)) == "MemberExpression")
         });
-        let mut hooks = readers
-            .into_iter()
-            .filter_map(|node| ast.child(node, "callee"))
-            .collect::<Vec<_>>();
-        hooks.sort_by_key(|node| ast.text(*node).to_owned());
-        hooks.dedup_by_key(|node| ast.text(*node).to_owned());
+        // 新版先取得信号，再由外层 hook 订阅其值。复用原生的完整读取链。
+        let hooks = readers.into_iter().map(|node| {
+            let hook = ast.text(ast.unwrap(ast.child(node, "callee").unwrap()));
+            let reader = ast.parent(node)
+                .filter(|parent| call(&ast, *parent) && ast.array(*parent, "arguments") == [node])
+                .and_then(|parent| ast.child(parent, "callee"))
+                .map(|callee| ast.text(ast.unwrap(callee)));
+            (hook, reader)
+        }).collect::<BTreeSet<_>>();
         if hooks.len() == 1 {
-            candidates.push((owner, model, access[0], scope_call, thread, hooks[0]));
+            candidates.push((owner, model, access[0], scope_call, thread, *hooks.first().unwrap()));
         }
     }
     if candidates.is_empty() {
@@ -1862,7 +1860,7 @@ pub fn ultrafast(
     if candidates.len() != 1 {
         return Err(failure("Ambiguous Rspack Ultrafast settings"));
     }
-    let (owner, model, access, scope, thread, hook) = candidates[0];
+    let (owner, model, access, scope, thread, (hook, reader)) = candidates[0];
     let provider = native_provider(context)?;
     let atoms = provider.map(|descriptor| {
         format!(
@@ -1871,15 +1869,21 @@ pub fn ultrafast(
         )
     });
     let runtime = "globalThis.__codexPanelProviderUltrafastV1__";
-    let hook = ast.text(ast.unwrap(hook));
+    let read_atom = |atom: &str, key: &str| {
+        let signal = format!("(0,{hook})({atom},{key})");
+        match reader {
+            Some(read) => format!("(0,{read})({signal})"),
+            None => signal,
+        }
+    };
     let args = ast.array(model, "arguments");
-    let read=format!("const panelSpeedScope={};const panelSpeedEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelSpeedTarget=(0,{hook})({},{});const panelSpeedConfig=(0,{hook})({},panelSpeedTarget);const panelSpeedThreadProvider=(0,{hook})({},{});const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??\"openai\";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId===\"local\"&&typeof panelSpeedProvider===\"string\"&&panelSpeedProvider.trim()!==\"\";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test({});",ast.text(scope),react(&ast,owner)?,atoms[0],ast.text(thread),atoms[1],atoms[2],ast.text(thread),ast.text(args[1]));
+    let read=format!("const panelSpeedScope={};const panelSpeedEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelSpeedTarget={};const panelSpeedConfig={};const panelSpeedThreadProvider={};const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??\"openai\";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId===\"local\"&&typeof panelSpeedProvider===\"string\"&&panelSpeedProvider.trim()!==\"\";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test({});",ast.text(scope),react(&ast,owner)?,read_atom(&atoms[0],ast.text(thread)),read_atom(&atoms[1],"panelSpeedTarget"),read_atom(&atoms[2],ast.text(thread)),ast.text(args[1]));
     let access_call = ast
         .child(access, "init")
         .map(|node| ast.unwrap(node))
         .unwrap();
     let access_text=format!("((native)=>({{...native,serviceTierAccess:panelCustomSpeed?{{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}}:native.serviceTierAccess}}))({})",ast.text(access_call));
-    let adapt_model = "const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(model.model))return model;const missing=[{id:\"priority\",name:\"Fast\",description:\"\"},{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};";
+    let adapt_model = "const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test(model.model))return model;const missing=[{id:\"priority\",name:\"Fast\",description:\"\"},{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};";
     let same_reference = |left, right| {
         let left = ast.unwrap(left);
         let right = ast.unwrap(right);
@@ -2175,6 +2179,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
             file[start..start + file[start..].find('`').unwrap()].to_owned()
         };
         let source = get("hookSource")
+            .replace("(0,signal.read)(extra.atom,e)", "signal.readValue(signal.read(extra.atom,e))")
             .replace("serviceTierForRequest:available.some(t=>t.value===\"ultrafast\")?\"ultrafast\":null", "serviceTierForRequest:selection.serviceTier!==\"ultrafast\"||allowed.ultrafast?selection.serviceTier:null")
             .replace("setServiceTier:t=>t!==\"ultrafast\"||allowed.ultrafast", "setServiceTier:t=>{if(t===\"ultrafast\"&&!allowed.ultrafast)return false;selection.serviceTier=t;return true}")
             .replace("let set=value=>value!==\"ultrafast\"||chosen.ultrafast;", "let set=value=>(value!==\"ultrafast\"||chosen.ultrafast)&&rest.setServiceTier(value);");

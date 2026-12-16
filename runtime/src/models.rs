@@ -76,7 +76,7 @@ fn writable(origin: &Value, layer: &Value) -> bool {
 
 pub(super) fn panel_speed_model(slug: &str) -> bool {
     static SUPPORTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:gpt-6[- ]astra|gpt-6\.1[- ]sol|gpt-6\.2[- ](?:astra|sol))$")
+        regex::Regex::new(r"(?i)^(?:gpt-6[- ]astra|gpt-6\.1[- ]sol|gpt-6\.2[- ](?:astra|sol)|gpt-6\.3[- ]astra)$")
             .unwrap()
     });
     SUPPORTED.is_match(slug)

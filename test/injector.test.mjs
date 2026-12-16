@@ -110,7 +110,7 @@ for (const build of [36969, 40556]) {
     const composerSource = renderer.slice(renderer.indexOf("  async function requestComposerRpc("), renderer.indexOf("  async function quickPhraseSkills("));
     const requests = [];
     const listeners = new Set();
-    const speed = { scope: "fixture", tier: "priority", fastOnly: true };
+    const speed = { scope: "fixture", tier: "ultrafast" };
     const results = {
       "account/read": { account: { type: "apiKey", planType: "pro" } },
       "thread/read": { thread: { id: "fixture-thread", cwd: "/disposable" } },

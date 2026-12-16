@@ -67,9 +67,16 @@ function nativeSettings(ast) {
     const thread = scopeCall.arguments[0];
     const readers = ast.all(node => node.type === 'CallExpression' && node.arguments.length === 2 && sameBinding(ast, node.arguments[1], thread), fn)
       .filter(node => direct(ast, node, fn) && unwrap(node.callee)?.type === 'MemberExpression');
-    const hooks = [...new Map(readers.map(node => [ast.text(unwrap(node.callee)), node.callee])).values()];
-    if (hooks.length !== 1) continue;
-    candidates.push({ fn, model: call, access: access[0], scope, scopeCall, thread, hook: hooks[0] });
+    const hooks = new Map();
+    for (const node of readers) {
+      const hook = ast.text(unwrap(node.callee));
+      const parent = ast.parent(node);
+      const reader = parent?.type === 'CallExpression' && parent.arguments.length === 1 && parent.arguments[0] === node
+        ? ast.text(unwrap(parent.callee)) : null;
+      hooks.set(JSON.stringify([hook, reader]), { hook, reader });
+    }
+    if (hooks.size !== 1) continue;
+    candidates.push({ fn, model: call, access: access[0], scope, scopeCall, thread, ...hooks.values().next().value });
   }
   return candidates;
 }
@@ -117,8 +124,8 @@ function rewriteModelMenu(ast) {
     if (selected.length !== 1) continue;
     const selectedDeclaration = declarationOf(ast, selected[0]);
     const selectedValue = selectedDeclaration?.id ?? selected[0];
-    const icons = ast.all(node => node.type === 'CallExpression' && node.arguments.some(argument => sameBinding(ast, argument, selectedValue)), fn)
-      .filter(node => ast.enclosing(node, value => value.type === 'LogicalExpression' && value.operator === '&&'));
+    const icons = ast.all(node => node.type === 'CallExpression' && node.arguments.length === 2 && sameBinding(ast, node.arguments[1], selectedValue), fn)
+      .filter(node => ast.parent(node)?.type === 'LogicalExpression' && ast.parent(node).operator === '&&');
     if (icons.length !== 1) continue;
     const icon = icons[0];
     edits.push({ start: icon.start, end: icon.end, text: `(${ast.text(selectedValue)}==="ultrafast"&&${ast.text(tier)}.availableOptions.some(option=>option.value==="ultrafast")||${ast.text(icon)})` });
@@ -171,11 +178,15 @@ export function rewriteRspackUltrafast(source, context) {
   const provider = nativeProvider(context);
   const atoms = ['target', 'config', 'provider'].map(key => importedExpression(context, provider.ast, provider[key], 'panelSpeedRequire'));
   const runtime = 'globalThis.__codexPanelProviderUltrafastV1__';
-  const hook = ast.text(unwrap(native.hook)), thread = ast.text(native.thread), model = ast.text(native.model.arguments[1]);
-  const read = `const panelSpeedScope=${ast.text(native.scopeCall)};const panelSpeedEnabled=(0,${reactNamespace(ast,native.fn)}.useSyncExternalStore)(${runtime}.subscribe,${runtime}.getSnapshot);const panelSpeedTarget=(0,${hook})(${atoms[0]},${thread});const panelSpeedConfig=(0,${hook})(${atoms[1]},panelSpeedTarget);const panelSpeedThreadProvider=(0,${hook})(${atoms[2]},${thread});const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??"openai";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId==="local"&&typeof panelSpeedProvider==="string"&&panelSpeedProvider.trim()!=="";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(${model});`;
+  const thread = ast.text(native.thread), model = ast.text(native.model.arguments[1]);
+  const readAtom = (atom, key) => {
+    const signal = `(0,${native.hook})(${atom},${key})`;
+    return native.reader ? `(0,${native.reader})(${signal})` : signal;
+  };
+  const read = `const panelSpeedScope=${ast.text(native.scopeCall)};const panelSpeedEnabled=(0,${reactNamespace(ast,native.fn)}.useSyncExternalStore)(${runtime}.subscribe,${runtime}.getSnapshot);const panelSpeedTarget=${readAtom(atoms[0], thread)};const panelSpeedConfig=${readAtom(atoms[1], "panelSpeedTarget")};const panelSpeedThreadProvider=${readAtom(atoms[2], thread)};const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??"openai";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId==="local"&&typeof panelSpeedProvider==="string"&&panelSpeedProvider.trim()!=="";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test(${model});`;
   const accessCall = unwrap(native.access.init);
   const adaptedAccess = `((native)=>({...native,serviceTierAccess:panelCustomSpeed?{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}:native.serviceTierAccess}))(${ast.text(accessCall)})`;
-  const adaptModel = `const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol))$/i.test(model.model))return model;const missing=[{id:"priority",name:"Fast",description:""},{id:"ultrafast",name:"Ultrafast",description:""}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};`;
+  const adaptModel = `const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test(model.model))return model;const missing=[{id:"priority",name:"Fast",description:""},{id:"ultrafast",name:"Ultrafast",description:""}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};`;
   const sameReference = (left, right) => {
     left = unwrap(left); right = unwrap(right);
     return sameBinding(ast, left, right) || member(left, propertyName(right))
