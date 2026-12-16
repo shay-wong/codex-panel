@@ -362,7 +362,16 @@ async function stopInstalledLauncher(appPath) {
       : [];
   });
   let pids = runningPids();
-  for (const pid of pids) process.kill(pid, "SIGTERM");
+  for (const pid of pids) {
+    // 走与 Cmd+Q 相同的退出流程，让启动器保存尚未关窗的尺寸并停止受管服务。
+    const quit = run("/usr/bin/osascript", [
+      "-l", "JavaScript", "-e",
+      `ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}).terminate`,
+    ], { allowFailure: true });
+    if ((quit.status !== 0 || quit.stdout.trim() !== "true") && runningPids().includes(pid)) {
+      process.kill(pid, "SIGTERM");
+    }
+  }
   const deadline = Date.now() + 36_000;
   while (pids.length > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -491,9 +500,9 @@ export async function installLauncher(layout, { sourceApp, signingIdentity: sele
     await verifyRuntimeIntegrity(resources, runtime);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp]);
     if (launcherExists) {
+      await stopInstalledLauncher(launcherPath);
       await stopTauriInjector(launcherPath, layout.dataDirectory, installedMarker);
       await stopLegacyInjector(launcherPath, layout.dataDirectory, installedMarker);
-      await stopInstalledLauncher(launcherPath);
       run(launchServicesRegister, ["-u", launcherPath], { allowFailure: true });
       await rename(launcherPath, previousApp);
     }

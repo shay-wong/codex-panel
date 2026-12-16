@@ -293,7 +293,7 @@ enum TerminalLayout {
     Right,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 struct LauncherWindowSize {
     width: f64,
     height: f64,
@@ -613,6 +613,7 @@ struct LauncherState {
     pet_animation_registry: Mutex<()>,
     preferences: Mutex<LauncherPreferences>,
     preferences_path: PathBuf,
+    window_size_save_at: Mutex<Option<Instant>>,
     restart_reminder_guard: Mutex<()>,
     recovery_failures: Mutex<VecDeque<Instant>>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -688,6 +689,7 @@ impl LauncherState {
             pet_animation_registry: Mutex::new(()),
             preferences: Mutex::new(preferences),
             preferences_path,
+            window_size_save_at: Mutex::new(None),
             restart_reminder_guard: Mutex::new(()),
             recovery_failures: Mutex::new(VecDeque::new()),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -752,6 +754,44 @@ fn update_preferences(
         return Err(error);
     }
     Ok(preferences.clone())
+}
+
+fn save_window_size(state: &LauncherState) {
+    if let Err(error) = update_preferences(state, |_| {}) {
+        append_log(state, &format!("Saving launcher window size failed: {error}"));
+    }
+}
+
+fn remember_window_size(state: &Arc<LauncherState>, size: LauncherWindowSize) {
+    let mut preferences = state.preferences.lock().unwrap();
+    if !size.valid() || preferences.window_size == Some(size) {
+        return;
+    }
+    preferences.window_size = Some(size);
+    drop(preferences);
+
+    // 同一次拖动只启动一个保存任务，后续尺寸变化只推迟写入时间。
+    let deadline = Instant::now() + Duration::from_millis(300);
+    if state.window_size_save_at.lock().unwrap().replace(deadline).is_some() {
+        return;
+    }
+    let state = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut next = deadline;
+        loop {
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+            let mut pending = state.window_size_save_at.lock().unwrap();
+            match *pending {
+                Some(at) if at > Instant::now() => next = at,
+                Some(_) => {
+                    *pending = None;
+                    break;
+                }
+                None => return,
+            }
+        }
+        save_window_size(&state);
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -4445,7 +4485,7 @@ fn main() {
                         if let (Some(state), Ok(scale)) = (window.try_state::<Arc<LauncherState>>(), window.scale_factor()) {
                             let size = size.to_logical::<f64>(scale);
                             let size = LauncherWindowSize { width: size.width, height: size.height };
-                            if size.valid() { state.preferences.lock().unwrap().window_size = Some(size); }
+                            remember_window_size(state.inner(), size);
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -4453,11 +4493,8 @@ fn main() {
                         let _ = window.hide();
                         if let Some(state) = window.try_state::<Arc<LauncherState>>() {
                             let state = Arc::clone(state.inner());
-                            tauri::async_runtime::spawn_blocking(move || {
-                                if let Err(error) = update_preferences(&state, |_| {}) {
-                                    append_log(&state, &format!("Saving launcher window size failed: {error}"));
-                                }
-                            });
+                            state.window_size_save_at.lock().unwrap().take();
+                            tauri::async_runtime::spawn_blocking(move || save_window_size(&state));
                         }
                     }
                     #[cfg(target_os = "macos")]
@@ -4901,9 +4938,8 @@ fn main() {
         }
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<Arc<LauncherState>>() {
-                if let Err(error) = update_preferences(&state, |_| {}) {
-                    append_log(&state, &format!("Saving launcher window size failed: {error}"));
-                }
+                state.window_size_save_at.lock().unwrap().take();
+                save_window_size(state.inner());
             }
 
             if let Some(state) = app_handle.try_state::<Arc<LauncherState>>() {
