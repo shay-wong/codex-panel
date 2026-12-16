@@ -529,6 +529,8 @@ npm run package
 
 脚本给当前提交打上带 `Codex-Panel-Packaging: local` 附注的标签，并把标签和需要快进的 `main` 一并推送到 GitHub。标签触发 Actions 构建 Windows x64。脚本按标签和提交查找并等待该次运行的 `.exe` 与 `.sig`，沿用同一个 Build 号，在本机临时检出中编译 macOS 通用包。安装包与更新资产验签通过后，脚本上传六项资产，核对远端文件的 SHA-256，再公开 Release。
 
+本地和 Actions 共用 [macOS 更新包脚本](scripts/create-macos-updater.mjs)。Tauri 解压时去掉第一层路径，因此归档顶层只能有 `Codex Panel.app`。打包时禁用 AppleDouble 元数据并排除已有的 `._*` 文件。更新签名前用 `tar:!mac-ext` 解压，确保这些文件不会被 macOS 自动隐藏，再检查目录结构、应用签名和运行时。合并时保留这项验证，可用 `git log -S'tar:!mac-ext' -- scripts/create-macos-updater.mjs` 定位。
+
 脚本会等待 `release-follow-up.yml` 回写版本和运行 TG 通知，显示对应 Actions 链接及作业状态。个人和频道消息 ID 记录在该次运行中。仍停在发布提交上的干净分支会自动快进到本次回写提交。
 
 产物保存在 `.tmp/packages/<标签>-<后缀>/`。在原检出目录的同一提交上重跑同一条命令可以继续该标签的发布，已生成且校验通过的资产可直接用于补传。

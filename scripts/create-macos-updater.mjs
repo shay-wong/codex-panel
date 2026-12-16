@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseMetadata } from "./release-metadata.mjs";
@@ -32,10 +33,22 @@ if (path.basename(app) !== "Codex Panel.app" || plist("CFBundleIdentifier") !== 
 const executable = plist("CFBundleExecutable");
 if (path.basename(executable) !== executable) throw new Error("Invalid bundle executable");
 const metadata = releaseMetadata(version, tag, run("/usr/bin/lipo", ["-archs", path.join(app, "Contents/MacOS", executable)]).split(/\s+/));
-run(process.execPath, [path.join(root, "scripts/preflight-macos-app.mjs"), app]);
 await mkdir(output, { recursive: true });
 const archive = path.join(output, metadata.archive);
-run("/usr/bin/tar", ["-czf", archive, path.basename(app)], { cwd: path.dirname(app) });
+const bundle = path.basename(app);
+run("/usr/bin/tar", ["-czf", archive, "--no-mac-metadata", "--exclude", "._*", bundle], { cwd: path.dirname(app) });
+
+// Tauri strips the first path component. Expose AppleDouble entries instead of letting bsdtar hide them.
+const extracted = await mkdtemp(path.join(os.tmpdir(), "panel-updater-"));
+try {
+  run("/usr/bin/tar", ["-xzf", archive, "--options", "tar:!mac-ext", "-C", extracted]);
+  const entries = await readdir(extracted, { recursive: true });
+  const invalid = entries.find(entry => entry.split("/")[0] !== bundle || path.basename(entry).startsWith("._"));
+  if (invalid) throw new Error(`Unexpected macOS updater entry: ${invalid}`);
+  run(process.execPath, [path.join(root, "scripts/preflight-macos-app.mjs"), path.join(extracted, bundle)]);
+} finally {
+  await rm(extracted, { recursive: true, force: true });
+}
 run(signer, ["signer", "sign", archive]);
 const signature = (await readFile(`${archive}.sig`, "utf8")).trim();
 await verifyUpdaterSignature({ publicKey, artifactPath: archive, signature });
