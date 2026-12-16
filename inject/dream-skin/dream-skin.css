@@ -920,7 +920,7 @@ html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) [dat
   font-size: clamp(19px, 1.85vw, 27px) !important;
   line-height: 1.28 !important;
   font-weight: 760 !important;
-  text-align: inherit !important;
+  text-align: var(--ds-safe-side) !important;
   text-shadow: none !important;
   opacity: 1 !important;
   pointer-events: auto !important;
@@ -929,7 +929,6 @@ html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) [dat
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) [data-feature="game-source"]::before {
   content: var(--dream-skin-name, "Codex Dream Skin");
   display: block;
-  text-align: start;
   margin-bottom: 9px;
   color: var(--ds-accent);
   font: 800 12px/1.3 "Microsoft YaHei UI", sans-serif;
@@ -943,7 +942,6 @@ html[data-dream-skin="active"]:lang(zh) { --ds-default-tagline: "一起做点精
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) [data-feature="game-source"]::after {
   content: var(--dream-skin-tagline, var(--ds-default-tagline, "Make something wonderful."));
   display: block;
-  text-align: start;
   margin-top: 13px;
   color: currentColor;
   opacity: .76;
