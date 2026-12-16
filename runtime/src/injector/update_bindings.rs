@@ -52,7 +52,6 @@ fn descriptor(context: &Context, module: &str, node: Id) -> Result<Option<Value>
 pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
     let mut related = BTreeSet::new();
     let mut changes = Vec::new();
-    let mut restart_blockers = BTreeMap::new();
     for (id, module) in &catalog.modules {
         if !module.source.contains("stateChanged") || !module.source.contains("getRestartBlockers")
         {
@@ -72,39 +71,10 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
             let Some(owner) = ast.parent(function).and_then(|parent| ast.parent(parent)) else {
                 continue;
             };
-            let Some(check) = ast
-                .array(owner, "body")
-                .into_iter()
-                .chain(ast.array(owner, "properties"))
-                .find(|node| ast.name(*node).as_deref() == Some("getRestartBlockers"))
-            else {
-                continue;
-            };
-            if !ast.boolean(check, "static")
-                && ast
-                    .child(check, "value")
-                    .is_some_and(|value| ast.is_function(value))
-                && [
-                    "app-update-view.not-ready",
-                    "app-update-view.binding-changed",
-                ]
-                .iter()
-                .all(|marker| ast.text(check).contains(marker))
+            if !ast.array(owner, "body").into_iter().chain(ast.array(owner, "properties"))
+                .any(|node| ast.name(node).as_deref() == Some("getRestartBlockers"))
             {
-                for (name, value) in ast.exports() {
-                    let instance = ast.value(value);
-                    let instance_owner = if ast.kind(instance) == "NewExpression" {
-                        ast.child(instance, "callee")
-                            .and_then(|callee| ast.child(ast.value(callee), "body"))
-                    } else {
-                        Some(instance)
-                    };
-                    if instance_owner == Some(owner) {
-                        restart_blockers
-                            .entry((id.clone(), instance))
-                            .or_insert_with(|| json!({"id":id,"name":name}));
-                    }
-                }
+                continue;
             }
             for target in functions(context, id, function, &mut BTreeSet::new())? {
                 related.insert(target.module.clone());
@@ -314,7 +284,6 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
     Ok(json!({
         "subscription": if subscriptions.len() == 1 { subscriptions.into_values().next() } else { None },
         "channel": if channels.len() == 1 { channels.into_values().next() } else { None },
-        "restartBlockers": if restart_blockers.len() == 1 { restart_blockers.into_values().next() } else { None },
     }))
 }
 
@@ -408,12 +377,8 @@ mod tests {
         let result = build(&catalog, &Context::new(&catalog)).unwrap();
         assert_eq!(
             result,
-            json!({"subscription":{"id":"feed","name":"watch"},"channel":{"id":"channel","name":"selected"},"restartBlockers":{"id":"service","name":"bridge"}})
+            json!({"subscription":{"id":"feed","name":"watch"},"channel":{"id":"channel","name":"selected"}})
         );
-        let source = &mut catalog.modules.get_mut("service").unwrap().source;
-        *source = source.replace("app-update-view.binding-changed", "other-status");
-        let result = build(&catalog, &Context::new(&catalog)).unwrap();
-        assert!(result["restartBlockers"].is_null());
         assert!(complete(&result));
         let source = &mut catalog.modules.get_mut("feed").unwrap().source;
         *source = source.replace("listeners.delete(callback)", "new Set().delete(callback)");

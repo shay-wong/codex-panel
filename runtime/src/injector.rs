@@ -754,17 +754,10 @@ async fn sync_shared_session(
 }
 
 async fn reload_renderer(connection: &cdp::Connection) -> Result<(), ApiError> {
-    let events = connection.events();
+    let mut events = connection.events();
     connection
         .send("Page.reload", json!({"ignoreCache":true}))
         .await?;
-    wait_for_renderer_reload(connection, events).await
-}
-
-async fn wait_for_renderer_reload(
-    connection: &cdp::Connection,
-    mut events: broadcast::Receiver<Value>,
-) -> Result<(), ApiError> {
     tokio::time::timeout(Duration::from_secs(15), async {
         while let Ok(event) = events.recv().await {
             if connection.owns_event(&event) && event["method"] == "Page.loadEventFired" {
@@ -780,11 +773,6 @@ async fn wait_for_renderer_reload(
     .await
     .map_err(|_| ApiError::new(504, "CDP_RELOAD", "Timed out waiting for the Codex reload"))??;
     wait_renderer(connection, false).await
-}
-
-fn native_adapters_applied(status: &Value, revision: &str, rspack: bool) -> bool {
-    status["nativeAdaptersRevision"].as_str() == Some(revision)
-        && (!rspack || status["nativeAdaptersEntryWrapped"] == true)
 }
 
 fn adapter_label(feature: &str) -> &str {
@@ -995,7 +983,6 @@ async fn native_adapters(
 ) {
     let mut handler: Option<AbortTask> = None;
     retry.notified().await;
-    let mut reload_requested = options.refresh;
     loop {
         let mut awaiting_tabs = false;
         adapting.store(true, Ordering::SeqCst);
@@ -1030,8 +1017,7 @@ async fn native_adapters(
                 if features.get(name).is_none_or(|status| status["phase"] != "ready") { features.insert(name.into(), feature.clone()); }
             }
             handler = Some(AbortTask(prepared.handler));
-            let mut events = connection.events();
-            let mut current = bridge::status(&connection).await?;
+            let current = bridge::status(&connection).await?;
             // Rspack 自带入口初始化，保留 attach 注册的基础脚本。
             let legacy_script = if rspack {
                 None
@@ -1043,102 +1029,18 @@ async fn native_adapters(
                 }
                 Some((source, registration["identifier"].clone()))
             };
-            let mut automatic_reload_started = false;
-            if rspack && !reload_requested && !native_adapters_applied(&current, &prepared.revision, rspack) {
-                let apply_when_safe = options.apply_adapters_after_update
-                    && features.values().any(|feature| feature["phase"] == "prepared");
-                let message = if apply_when_safe {
-                    "原生模块已准备，待输入框无草稿、附件且发送处理完毕后自动应用。"
-                } else {
-                    "原生模块已准备，等待 Codex 加载。"
-                };
-                publish_adapter_progress("pendingStartup", message, &features, None);
-                let menu_prepared = features.get("tabs").is_some_and(|feature| feature["phase"] == "prepared");
-                if current["threadTabsReady"] != true {
-                    emit("threadTabsStatus", json!({
-                        "phase":if menu_prepared {"prepared"} else {"failed"},
-                        "message":if menu_prepared {"会话菜单已准备，等待原生页面加载。"} else {"原生会话菜单尚未准备成功"}
-                    }));
-                }
-                adapting.store(false, Ordering::SeqCst);
-                let mut reload_check = tokio::time::interval(Duration::from_secs(1));
-                loop {
-                    tokio::select! {
-                        _ = retry.notified() => {
-                            if !menu_prepared {
-                                return Ok(true);
-                            }
-                            current = bridge::status(&connection).await?;
-                            break;
-                        }
-                        _ = reload_check.tick(), if apply_when_safe => {
-                            if let Ok(status) = bridge::status(&connection).await {
-                                if native_adapters_applied(&status, &prepared.revision, rspack) {
-                                    current = status;
-                                    break;
-                                }
-                                if connection.evaluate(
-                                    "window.__codexPanelInjection__?.canReloadNativeAdapters?.() === true", None,
-                                ).await.is_ok_and(|safe| safe == true) {
-                                    applying.store(true, Ordering::SeqCst);
-                                    // 同任务内核对输入并刷新。禁用缓存确保入口响应经过 Fetch 拦截。
-                                    connection.send("Network.setCacheDisabled", json!({"cacheDisabled":true})).await?;
-                                    let reload_events = connection.events();
-                                    let started = connection.evaluate(
-                                        "window.__codexPanelInjection__?.reloadNativeAdaptersIfSafe?.()", None,
-                                    ).await;
-                                    if started.is_ok_and(|started| started == true) {
-                                        current = status;
-                                        events = reload_events;
-                                        automatic_reload_started = true;
-                                        break;
-                                    }
-                                    connection.send("Network.setCacheDisabled", json!({"cacheDisabled":false})).await?;
-                                    applying.store(false, Ordering::SeqCst);
-                                }
-                            }
-                        }
-                        event = events.recv() => {
-                            match event {
-                                Ok(event) if connection.is_closed() || (connection.owns_event(&event) && event["method"] == "Inspector.detached") => {
-                                    return Err(ApiError::new(502, "CDP_CLOSED", "Codex connection closed before applying native modules"));
-                                }
-                                Ok(event) if !connection.owns_event(&event) || event["method"] != "Page.loadEventFired" => continue,
-                                Err(broadcast::error::RecvError::Closed) => return Err(ApiError::new(502, "CDP_CLOSED", "Codex connection closed before applying native modules")),
-                                _ => {}
-                            }
-                            if let Ok(status) = bridge::status(&connection).await {
-                                if native_adapters_applied(&status, &prepared.revision, rspack) {
-                                    current = status;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                adapting.store(true, Ordering::SeqCst);
-            }
-            let mut reopen_panel = false;
-            if !native_adapters_applied(&current, &prepared.revision, rspack) {
-                reopen_panel = current["pageVisible"] == true;
-                applying.store(true, Ordering::SeqCst);
-                publish_adapter_progress("applying", "正在统一应用适配，刷新 Codex 界面一次…", &features, None);
-                if automatic_reload_started {
-                    let loaded = wait_for_renderer_reload(&connection, events).await;
-                    let restored = connection.send("Network.setCacheDisabled", json!({"cacheDisabled":false})).await;
-                    loaded?;
-                    restored?;
-                } else {
-                    reload_renderer(&connection).await?;
-                }
-            }
+            // 每轮准备完毕后统一刷新一次，包括重连和手动重试。加载后的状态回读不启动新一轮。
+            let reopen_panel = current["pageVisible"] == true;
+            applying.store(true, Ordering::SeqCst);
+            publish_adapter_progress("applying", "正在统一应用适配，刷新 Codex 界面一次…", &features, None);
+            reload_renderer(&connection).await?;
             if let Some((source, identifier)) = legacy_script {
                 connection.evaluate(&source, None).await?;
                 connection.evaluate(&format!("window.__CODEX_PANEL_SCRIPT_IDENTIFIER__={identifier}"), None).await?;
             }
             if reopen_panel { request_panel_open(&connection, Duration::from_secs(15)).await?; }
             let status = bridge::status(&connection).await?;
-            if rspack && !native_adapters_applied(&status, &prepared.revision, true) {
+            if rspack && (status["nativeAdaptersRevision"] != prepared.revision || status["nativeAdaptersEntryWrapped"] != true) {
                 return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
             }
             for (name, feature) in &mut features {
@@ -1190,24 +1092,17 @@ async fn native_adapters(
             }
             awaiting_tabs = tabs_prepared && !tabs;
             publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs));
-            Ok::<_, ApiError>(false)
+            Ok::<_, ApiError>(())
         }.await;
         let was_applying = applying.swap(false, Ordering::SeqCst);
         adapting.store(false, Ordering::SeqCst);
-        match result {
-            Ok(true) => {
-                reload_requested = true;
-                continue;
+        if let Err(error) = result {
+            if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
+                emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
             }
-            Ok(false) => {}
-            Err(error) => {
-                if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
-                    emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
-                }
-                publish_adapter_progress("failed", &error.message, &features, None);
-            }
+            publish_adapter_progress("failed", &error.message, &features, None);
         }
-        tokio::select! { _ = retry.notified() => { reload_requested = true; }, _ = async {
+        tokio::select! { _ = retry.notified() => {}, _ = async {
             while !connection.is_closed() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 // 侧栏可能延迟挂载；失败后仍回读真实状态，恢复时同步更新启动器。
@@ -2140,7 +2035,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                             },Err(error)=>Err(error)};
                             match result {
                                 Ok(target)=>{
-                                    // 更新只接续首次挂载，后续断线重连不发起自动刷新。
+                                    // 更新后的预热只用于首次启动。
                                     options.apply_adapters_after_update = false;
                                     let policy_manager=policies.clone();let rpc=bridge::native_automation_rpc(&target.connection);
                                     tokio::spawn(async move{if let Err(error)=policy_manager.restore(rpc).await{eprintln!("Panel automation policy restore: {}",error.message);}});

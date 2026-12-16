@@ -1050,7 +1050,7 @@ fn build_services(
 fn build_update(catalog: &Catalog, context: &super::features::Context) -> Result<Value, ApiError> {
     let mut plan = empty_plan();
     let native = super::update_bindings::build(catalog, context)?;
-    for kind in ["subscription", "channel", "restartBlockers"] {
+    for kind in ["subscription", "channel"] {
         if let Some(id) = native[kind]["id"].as_str() {
             plan["chunks"][id] = json!(catalog.modules[id].variants[0].chunks);
         }

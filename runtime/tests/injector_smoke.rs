@@ -46,7 +46,6 @@ struct Page {
     reloading: bool,
     hidden_target_polls: usize,
     fetch_enabled: bool,
-    cache_disabled: bool,
     fetch_enables: usize,
     fetch_disables: usize,
     fulfilled_scripts: usize,
@@ -59,7 +58,6 @@ struct Fake {
     page: Arc<Mutex<Page>>,
     port: u16,
     disconnect: Arc<tokio::sync::Notify>,
-    reload_probe: Arc<tokio::sync::Notify>,
 }
 
 async fn targets(State(state): State<Fake>) -> Json<Value> {
@@ -134,7 +132,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
             };
             let Some(Ok(Message::Text(text)))=message else{break;};
             let request:Value=serde_json::from_str(text.as_str()).unwrap();
-            let mut reload = request["method"] == "Page.reload";
+            let reload = request["method"] == "Page.reload";
             let result=match request["method"].as_str().unwrap_or(""){
                 "Page.getFrameTree"=>json!({"frameTree":{"frame":{"id":"frame","url":"app://-/index.html"}}}),
                 "Page.createIsolatedWorld"=>json!({"executionContextId":1}),
@@ -150,7 +148,6 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                 "Page.setBypassCSP"=>{state.page.lock().unwrap().csp_bypassed=request["params"]["enabled"]==true;json!({})},
                 "Fetch.enable"=>{let mut page=state.page.lock().unwrap();page.fetch_enabled=true;page.fetch_enables+=1;json!({})},
                 "Fetch.disable"=>{let mut page=state.page.lock().unwrap();page.fetch_enabled=false;page.fetch_disables+=1;json!({})},
-                "Network.setCacheDisabled"=>{state.page.lock().unwrap().cache_disabled=request["params"]["cacheDisabled"]==true;json!({})},
                 "Fetch.fulfillRequest"=>{
                     let source=base64::engine::general_purpose::STANDARD.decode(request["params"]["body"].as_str().unwrap()).unwrap();
                     let delay={
@@ -188,12 +185,6 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                     let value=if expression.contains("readyState:document.readyState"){json!({"readyState":"complete","href":"app://-/index.html"})}
                     else if expression.contains("document.querySelectorAll('script[type=\"module\"][src]')"){json!(["app://-/assets/main.js"])}
                     else if expression.contains("sourceHash: window.__codexPanelInjection__"){json!({"sourceHash":page.hash,"startupToken":page.startup,"entryMounted":page.mounted,"heartbeatAt":page.heartbeat,"pageVisible":page.visible,"frameReady":page.visible&&page.csp_bypassed,"scriptIdentifier":page.script_identifier,"nativeAdaptersRevision":page.native_revision,"nativeAdaptersEntryWrapped":page.native_entry_wrapped,"nativeAdaptersPrepared":page.native_prepared,"threadTabsReady":page.native_entry_wrapped&&page.native_prepared["tabs"]==true&&page.tabs_mounted})}
-                    else if expression.contains("reloadNativeAdaptersIfSafe"){
-                        assert!(page.cache_disabled, "a script-initiated reload must bypass the cache");
-                        reload = !page.submission_pending;
-                        state.reload_probe.notify_one();
-                        json!(reload)
-                    }
                     else if let Some((_, call)) = expression.split_once(r#"const method = "thread/read", params = "#) {
                         let (params, _) = call.split_once(';').unwrap();
                         let params: Value = serde_json::from_str(params).unwrap();
@@ -209,6 +200,7 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                 _=>json!({}),
             };
             if reload {
+                assert_eq!(request["params"]["ignoreCache"], true);
                 let mut page = state.page.lock().unwrap();
                 if page.submission_pending {
                     page.submission_pending = false;
@@ -338,12 +330,12 @@ async fn injector_startup_waits_for_navigation_and_allows_private_frame_scripts(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn injector_adapts_after_connecting_and_reuses_revision_across_reconnect() {
+async fn injector_reloads_once_per_adaptation_including_reconnect() {
     run_smoke(Smoke::Adapters).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_update_applies_prepared_adapters_once_submission_is_confirmed() {
+async fn codex_update_applies_prepared_adapters_without_waiting_for_submission() {
     run_smoke(Smoke::AfterUpdate).await;
 }
 
@@ -407,7 +399,6 @@ async fn run_smoke(scenario: Smoke) {
         })),
         port,
         disconnect: Arc::new(tokio::sync::Notify::new()),
-        reload_probe: Arc::new(tokio::sync::Notify::new()),
     };
     let router = Router::new()
         .route("/json/list", get(targets))
@@ -451,7 +442,7 @@ async fn run_smoke(scenario: Smoke) {
             ])
             .arg(&app)
             .args(after_update.then_some("--apply-adapters-after-update"))
-            .args(if delayed_navigation {
+            .args(if delayed_navigation || scenario == Smoke::Adapters {
                 vec!["--open"]
             } else {
                 vec![]
@@ -740,10 +731,6 @@ fn adapters_finished(event: &Value) -> bool {
             })
 }
 
-fn adapters_pending_startup(event: &Value) -> bool {
-    event["launcherEvent"] == "nativeAdaptersStatus" && event["phase"] == "pendingStartup"
-}
-
 async fn wait_adapter_events(
     child: &mut Child,
     log: &EventLog,
@@ -776,15 +763,6 @@ async fn verify_adapters_after_update(
     descriptor: &Path,
     log: &EventLog,
 ) {
-    tokio::time::timeout(Duration::from_secs(5), state.reload_probe.notified())
-        .await
-        .expect("the update must check whether the page can reload");
-    {
-        let mut page = state.page.lock().unwrap();
-        assert_eq!(page.reloads, 0);
-        assert!(page.submission_pending && !page.submission_interrupted);
-        page.submission_pending = false;
-    }
     wait_adapter_events(child, log, 1, adapters_finished).await;
     assert_eq!(
         exchange(descriptor, "status").await.unwrap()["status"]["threadTabsReady"],
@@ -794,18 +772,16 @@ async fn verify_adapters_after_update(
         let mut page = state.page.lock().unwrap();
         assert_eq!(page.reloads, 1);
         assert_eq!(page.fulfilled_scripts, 1);
-        assert!(!page.cache_disabled, "restore the original cache behavior after reloading");
-        assert!(page.rewritten_entry && !page.submission_interrupted);
+        assert!(page.rewritten_entry && page.submission_interrupted);
         page.native_entry_wrapped = false;
     }
-    let pending = log.snapshot().iter().filter(|event| adapters_pending_startup(event)).count();
     state.disconnect.notify_one();
-    wait_adapter_events(child, log, pending + 1, adapters_pending_startup).await;
-    assert_eq!(state.page.lock().unwrap().reloads, 1);
+    wait_adapter_events(child, log, 2, adapters_finished).await;
+    assert_eq!(state.page.lock().unwrap().reloads, 2);
 }
 
 async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log: &EventLog, app: &Path) {
-    let events = wait_adapter_events(child, log, 1, adapters_pending_startup).await;
+    let events = wait_adapter_events(child, log, 1, adapters_finished).await;
     let connected = events
         .iter()
         .position(|event| {
@@ -837,22 +813,10 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
     );
     let status = exchange(descriptor, "status").await.unwrap();
     assert_eq!(status["ready"], true, "base connection must remain ready");
-    {
-        let mut page = state.page.lock().unwrap();
-        assert_eq!(page.reloads, 0, "preparing adapters must leave the main window intact");
-        assert!(
-            page.submission_pending && !page.submission_interrupted,
-            "startup adaptation must preserve the first renderer request"
-        );
-        page.submission_pending = false;
-    }
-    // 模拟用户收到回复后，从运行概览手动重试会话菜单。
-    exchange(descriptor, "open").await.unwrap();
-    assert_eq!(exchange(descriptor, "retry-thread-tabs").await.unwrap()["retrying"], true);
-    wait_adapter_events(child, log, 1, adapters_finished).await;
     let (revision, fetch_enables) = {
         let page = state.page.lock().unwrap();
-        assert!(page.visible, "applying must restore Panel if opened during preparation");
+        assert!(page.visible, "applying must restore the open Panel");
+        assert!(page.submission_interrupted, "startup must not wait for a pending submission");
         assert_eq!(
             page.reloads, 1,
             "all prepared modules share one renderer reload"
@@ -876,10 +840,7 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
         assert!(page.fetch_enabled);
         assert!(page.native_entry_wrapped, "the complete plan must precede native module registration");
         assert_eq!(page.fetch_disables, 0);
-        assert_eq!(
-            page.fetch_enables, 2,
-            "retrying the failed menu must reprepare the plan before reloading"
-        );
+        assert_eq!(page.fetch_enables, 1, "apply the prepared plan without a manual retry");
         (page.native_revision.clone().expect("native adapter revision"), page.fetch_enables)
     };
 
@@ -893,8 +854,8 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
     assert_eq!(page.scripts.len(), 1, "reconnect must retain the new document script");
     assert_eq!(page.native_revision.as_deref(), Some(revision.as_str()));
     assert_eq!(
-        page.reloads, 1,
-        "reconnecting with the same revision must not reload again"
+        page.reloads, 2,
+        "reconnection must refresh once even with the current revision"
     );
     assert_eq!(
         page.fetch_enables, fetch_enables + 1,
@@ -905,34 +866,35 @@ async fn verify_adapters(child: &mut Child, state: &Fake, descriptor: &Path, log
     page.native_entry_wrapped = false;
     drop(page);
     state.disconnect.notify_one();
-    wait_adapter_events(child, log, 2, adapters_pending_startup).await;
-    assert_eq!(state.page.lock().unwrap().reloads, 1);
-    exchange(descriptor, "retry-thread-tabs").await.unwrap();
     wait_adapter_events(child, log, 3, adapters_finished).await;
     let page = state.page.lock().unwrap();
-    assert_eq!(page.reloads, 2, "an unwrapped entry must not reuse the prepared revision");
+    assert_eq!(page.reloads, 3, "an unwrapped entry must not reuse the prepared revision");
     assert!(page.native_entry_wrapped);
     drop(page);
 
+    log.events.lock().unwrap().clear();
     write_archive(app, true);
-    exchange(descriptor, "retry-thread-tabs").await.unwrap();
-    let waiting = wait_adapter_events(child, log, 1, |event| {
+    assert_eq!(exchange(descriptor, "retry-thread-tabs").await.unwrap()["retrying"], true);
+    wait_adapter_events(child, log, 1, |event| {
         event["launcherEvent"] == "nativeAdaptersStatus"
             && event["phase"] == "applying"
-            && event["message"] == "正在确认会话菜单是否已加载…"
+            && event["features"].as_array().unwrap().iter().any(|feature| {
+                feature["feature"] == "tabs" && feature["phase"] == "applying"
+            })
     }).await;
-    let previous_finishes = waiting.iter().filter(|event| adapters_finished(event)).count();
+    assert_eq!(state.page.lock().unwrap().reloads, 4, "a manual retry must refresh once");
     let status = exchange(descriptor, "status").await.unwrap();
     assert_eq!(status["ready"], true, "base connection must stay ready while the menu mounts");
     assert_eq!(status["threadTabsReady"], false);
-    let timed_out = wait_adapter_events(child, log, previous_finishes + 1, adapters_finished).await;
+    let timed_out = wait_adapter_events(child, log, 1, adapters_finished).await;
     let timeout = timed_out.iter().rev().find(|event| adapters_finished(event)).unwrap();
     assert_eq!(timeout["phase"], "partial");
     assert!(timeout["features"].as_array().unwrap().iter().any(|feature| {
         feature["feature"] == "tabs" && feature["message"] == "原生会话菜单或侧栏未生效，请重试加载"
     }));
     state.page.lock().unwrap().tabs_mounted = true;
-    let recovered = wait_adapter_events(child, log, previous_finishes + 2, adapters_finished).await;
+    let recovered = wait_adapter_events(child, log, 2, adapters_finished).await;
+    assert_eq!(state.page.lock().unwrap().reloads, 4, "late menu mounting must not refresh again");
     let recovery = recovered.iter().rev().find(|event| adapters_finished(event)).unwrap();
     assert_eq!(recovery["phase"], "partial", "unrelated adapter failures still apply");
     assert!(recovery["features"].as_array().unwrap().iter().any(|feature| {

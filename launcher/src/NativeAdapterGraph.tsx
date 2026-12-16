@@ -266,7 +266,7 @@ export function NativeAdapterGraph({ enabled, phase, message, progress, features
   }
 
   const failed = modules.filter(module => module.phase === "failed");
-  if (enabled && (phase === "failed" || phase === "partial" || (phase === "pendingStartup" && failed.length > 0))) {
+  if (enabled && (phase === "failed" || phase === "partial")) {
     return <Callout.Root className="native-adapter-notice" role="alert" color={phase === "failed" ? "red" : "amber"} size="1">
       <Callout.Icon><LinearIcon name="alert" /></Callout.Icon>
       <Box>

@@ -126,9 +126,7 @@ export function App() {
     showSavedRestartReminder && `${restartReminder} 设置已保存。`,
     showUltrafastRestartNotice && "当前 Codex 进程尚未加载 Panel 的 Fast / Ultrafast 支持。",
   ].filter(Boolean).join(" ");
-  const pendingAdapterStartup = ready && snapshot.nativeAdaptersPhase === "pendingStartup";
-  const showThreadTabsRetry = (pendingAdapterStartup || snapshot.threadTabsPhase !== "ready")
-    && snapshot.nativeAdaptersPhase !== "applying";
+  const showThreadTabsRetry = snapshot.threadTabsPhase === "failed";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
   const codexUpdateOptions = [...codexUpdateVersions].sort((left, right) =>
@@ -479,7 +477,6 @@ export function App() {
                     </Box>
                   </Flex>
                   <Text as="p" id="message" size="2" color="gray" mt="2" aria-live="polite">{snapshot.message}</Text>
-                  {pendingAdapterStartup && <Text as="p" size="2" color="gray" mt="3" role="status">{snapshot.nativeAdaptersMessage}</Text>}
                 </Box>
                 <NativeAdapterGraph
                   enabled={!["error", "restart_required", "stopped"].includes(snapshot.phase)}
@@ -516,7 +513,7 @@ export function App() {
                     <Flex align="center" gap="2"><Text size="2" weight="medium">会话菜单</Text><Badge size="1" color={snapshot.threadTabsPhase === "failed" ? "red" : snapshot.threadTabsPhase === "ready" ? "green" : "gray"}>{threadTabsLabels[snapshot.threadTabsPhase] || "等待连接"}</Badge></Flex>
                     <Text as="p" size="1" color="gray" mt="1">新标签页与并排会话</Text>
                     {snapshot.threadTabsMessage && <Text as="p" size="1" color="gray" mt="2">{snapshot.threadTabsMessage}</Text>}
-                    {showThreadTabsRetry && <Text as="p" size="1" color="gray" mt="1">加载成功时可能刷新一次 Codex 界面。</Text>}
+                    {showThreadTabsRetry && <Text as="p" size="1" color="gray" mt="1">重试会在适配完成后刷新一次 Codex 界面。</Text>}
                   </div>
                   {showThreadTabsRetry && <Flex className="card-actions">{cardAction("retryThreadTabs", "retry_thread_tabs", "重试加载", <span className="action-icon" aria-hidden="true">↻</span>, !ready || snapshot.threadTabsPhase === "loading")}</Flex>}
                 </div>
