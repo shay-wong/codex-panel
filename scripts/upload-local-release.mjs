@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export const releaseRepository = "shay-wong/codex-panel";
 const host = "github.com";
@@ -86,10 +87,33 @@ function remainingAssets(release, expected) {
   return { files, emptyUploads };
 }
 
+async function verifyUploadedDraft(tag, draft, expected, uploadError) {
+  // The release list can lag behind creation or upload. Only repeat reads.
+  let missing;
+  for (const wait of [0, 1000, 2000, 4000, 8000, 15000]) {
+    if (wait) {
+      console.log(`Waiting for GitHub to show the draft and all assets for ${tag} (${wait / 1000}s)`);
+      await delay(wait);
+    }
+    const current = findRelease(tag);
+    if (!current) continue;
+    const sameDraft = draft.id != null ? current.id === draft.id : current.html_url === draft.html_url;
+    if (!sameDraft || !current.draft || current.prerelease) {
+      throw new Error(`GitHub Release draft changed during upload (${tag})`);
+    }
+    missing = remainingAssets(current, expected).files;
+    if (!missing.length) return current;
+    if (uploadError) break;
+  }
+  if (!missing) throw new Error(`GitHub did not list the release draft for ${tag} after upload (${draft.html_url})`);
+  throw new Error(`GitHub Release assets are missing (${missing.map(file => path.basename(file)).join(", ")})`, { cause: uploadError });
+}
+
 export async function uploadLocalRelease({ tag, commit, assets, notesPath, publish }) {
   const repo = ["--repo", `${host}/${releaseRepository}`];
   let draft = findRelease(tag);
   if (draft && !draft.draft) throw new Error(`GitHub Release ${tag} is already published`);
+  if (draft?.prerelease) throw new Error(`Expected a release draft for ${tag}`);
 
   const files = await Promise.all(assets.map(localAsset));
   const expected = new Map(files.map(asset => [asset.name, asset]));
@@ -98,41 +122,33 @@ export async function uploadLocalRelease({ tag, commit, assets, notesPath, publi
   }
   if (releaseTagCommit(tag) !== commit) throw new Error(`GitHub tag changed during packaging (${tag})`);
 
-  if (!draft) {
-    gh(["release", "create", tag, ...repo, "--verify-tag", "--target", commit,
-      "--draft", "--title", `Codex Panel ${tag}`, "--notes-file", notesPath]);
-    draft = findRelease(tag);
-  }
-  if (!draft?.draft || draft.prerelease) throw new Error(`Expected a release draft for ${tag}`);
-
-  const pending = remainingAssets(draft, expected);
-  for (const id of pending.emptyUploads) {
-    gh(["api", "--hostname", host, "--method", "DELETE", `repos/${releaseRepository}/releases/assets/${id}`, "--silent"]);
-  }
   let uploadError;
-  if (pending.files.length > 0) {
-    try {
-      gh(["release", "upload", tag, ...repo, ...pending.files]);
-    } catch (error) {
-      uploadError = error;
+  if (!draft) {
+    // gh uploads via the URL returned by creation without rediscovering the draft by tag.
+    const url = gh(["release", "create", tag, ...assets, ...repo, "--verify-tag", "--target", commit,
+      "--draft", "--title", `Codex Panel ${tag}`, "--notes-file", notesPath], true).trim();
+    draft = { html_url: url };
+  } else {
+    const pending = remainingAssets(draft, expected);
+    for (const id of pending.emptyUploads) {
+      gh(["api", "--hostname", host, "--method", "DELETE", `repos/${releaseRepository}/releases/assets/${id}`, "--silent"]);
+    }
+    if (pending.files.length > 0) {
+      try {
+        gh(["release", "upload", tag, ...repo, ...pending.files]);
+      } catch (error) {
+        uploadError = error;
+      }
     }
   }
 
-  const verified = findRelease(tag);
-  if (!verified?.draft || verified.id !== draft.id) {
-    throw new Error(`GitHub Release draft changed during upload (${tag})`);
-  }
-  const missing = remainingAssets(verified, expected).files;
-  if (missing.length > 0) {
-    throw new Error(`GitHub Release assets are missing (${missing.map(file => path.basename(file)).join(", ")})`, { cause: uploadError });
-  }
+  const verified = await verifyUploadedDraft(tag, draft, expected, uploadError);
   if (!publish) return verified.html_url;
 
   if (releaseTagCommit(tag) !== commit) throw new Error(`GitHub tag changed during upload (${tag})`);
-  gh(["api", "--hostname", host, "--method", "PATCH",
-    `repos/${releaseRepository}/releases/${verified.id}`, "-F", "draft=false", "-f", "make_latest=true"], true);
-  const published = findRelease(tag);
-  if (published?.draft !== false || published.prerelease || published.id !== verified.id
+  const published = JSON.parse(gh(["api", "--hostname", host, "--method", "PATCH",
+    `repos/${releaseRepository}/releases/${verified.id}`, "-F", "draft=false", "-f", "make_latest=true"], true));
+  if (published.tag_name !== tag || published.draft !== false || published.prerelease || published.id !== verified.id
     || remainingAssets(published, expected).files.length > 0) {
     throw new Error(`Could not verify published GitHub Release ${tag}`);
   }

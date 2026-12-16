@@ -527,7 +527,9 @@ npm run package
 
 在 Git 忽略的仓库根目录 `.env` 中用 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向现有 Fork 更新签名私钥文件。加密私钥另用 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH` 指向口令文件。两项都接受绝对路径或相对仓库根目录的路径。命令环境中提供的 `TAURI_SIGNING_PRIVATE_KEY` 或 `TAURI_SIGNING_PRIVATE_KEY_PATH` 优先，配套口令可通过 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供。
 
-脚本给当前提交打上带 `Codex-Panel-Packaging: local` 附注的标签，并把标签和需要快进的 `main` 一并推送到 GitHub。标签触发 Actions 构建 Windows x64。脚本按标签和提交查找并等待该次运行的 `.exe` 与 `.sig`，沿用同一个 Build 号，在本机临时检出中编译 macOS 通用包。安装包与更新资产验签通过后，脚本上传六项资产，核对远端文件的 SHA-256，再公开 Release。
+脚本给当前提交打上带 `Codex-Panel-Packaging: local` 附注的标签，并把标签和需要快进的 `main` 一并推送到 GitHub。标签触发 Actions 构建 Windows x64。脚本按标签和提交查找并等待该次运行的 `.exe` 与 `.sig`，沿用同一个 Build 号，在本机临时检出中编译 macOS 通用包。
+
+验签通过后，`gh release create --draft` 在创建草稿时直接上传六项资产。已有草稿只补传缺失文件。若 GitHub 列表暂时查不到草稿或文件尚未列全，脚本只重试查询，累计等待最多 30 秒。核对草稿、标签和六项资产的大小及 SHA-256 后才发布，发布结果以 GitHub 返回的 Release 为准。[回归测试](test/upload-local-release.test.mjs)
 
 本地和 Actions 共用 [macOS 更新包脚本](scripts/create-macos-updater.mjs)。Tauri 解压时去掉第一层路径，因此归档顶层只能有 `Codex Panel.app`。打包时禁用 AppleDouble 元数据并排除已有的 `._*` 文件。更新签名前用 `tar:!mac-ext` 解压，确保这些文件不会被 macOS 自动隐藏，再检查目录结构、应用签名和运行时。合并时保留这项验证，可用 `git log -S'tar:!mac-ext' -- scripts/create-macos-updater.mjs` 定位。
 
