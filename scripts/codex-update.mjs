@@ -271,11 +271,14 @@ export async function downloadCodexUpdate(cdp, download, targetBuild) {
   const current = download.status();
   if (current?.ready || current?.downloading || current?.phase === "paused") return current;
   const result = updateChecks.get(cdp)?.result;
-  if (result?.versions || targetBuild != null) {
+  if ((result?.status === "available" && result.versions) || targetBuild != null) {
+    const versions = result?.versions ?? [];
+    const downloadable = versions.filter(version => version.canDownload !== false);
     const selected = targetBuild == null
-      ? result.versions.find(version => version.verified) ?? result.versions[0]
-      : result?.versions?.find(version => version.build === targetBuild);
+      ? downloadable.find(version => version.verified) ?? downloadable[0]
+      : versions.find(version => version.build === targetBuild);
     if (!selected) throw new Error("当前更新清单没有所选版本，请重新检查更新");
+    if (selected.canDownload === false) throw new Error("官方未提供适用于所选版本的增量包");
     const native = await readCodexUpdateState(cdp);
     if (native.ready || native.downloading) throw new Error("Codex 自带更新正在下载或等待安装，请先处理自带更新");
     if (updateChecks.get(cdp)?.result !== result) throw new Error("更新清单已变化，请重新选择版本");

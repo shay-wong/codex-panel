@@ -1435,7 +1435,8 @@ async fn control_action(
         | "download-codex-update"
         | "pause-codex-update"
         | "resume-codex-update"
-        | "cancel-codex-update" => {
+        | "cancel-codex-update"
+        | "discard-staged-codex-update" => {
             update_action(request, targets, updates, checks, preferences_file).await
         }
         "pet-selection" | "use-lumi" | "cancel-lumi" | "use-pet" | "cancel-pet" => {
@@ -1523,9 +1524,18 @@ async fn update_action(
             "cancel-codex-update" => Some(updates.cancel().await?.ok_or_else(|| {
                 ApiError::new(409, "UPDATE_STATE", "当前没有可取消的 Codex 下载")
             })?),
+            "discard-staged-codex-update" => {
+                let build = request["targetBuild"].as_str()
+                    .ok_or_else(|| ApiError::new(400, "UPDATE_STATE", "缺少已下载的 Codex 构建号"))?;
+                Some(updates.discard_staged(build).await?)
+            }
             _ => None,
         };
-    let status = if let Some(status) = direct {
+    let current = match action {
+        "codex-update-status" | "check-codex-updates" => updates.current().await,
+        _ => None,
+    };
+    let mut status = if let Some(status) = direct {
         status
     } else {
         let target = targets
@@ -1537,8 +1547,10 @@ async fn update_action(
             updates
                 .begin(request["targetBuild"].as_str(), &native)
                 .await?
-        } else if action == "codex-update-status" && updates.current().await.is_some() {
-            updates.current().await.unwrap()
+        } else if let Some(current) = current.as_ref().filter(|status| {
+            action == "codex-update-status" && !status["stagedBuild"].is_string()
+        }) {
+            current.clone()
         } else {
             let native = update_bindings::native_state(&target.connection)
                 .await
@@ -1617,8 +1629,12 @@ async fn update_action(
                         "当前版本 {}",
                         result["installedVersion"].as_str().unwrap_or("")
                     ),
+                    Some("rollback_available") => format!(
+                        "当前版本 {}，可选择较旧版本",
+                        result["installedVersion"].as_str().unwrap_or("")
+                    ),
                     Some("up_to_date") => "当前已是最新版".into(),
-                    Some("no_delta") => "有新版本，官方未提供适用于当前构建的增量包".into(),
+                    Some("no_package") => "有新版本，官方未提供适用的更新包".into(),
                     _ => format!(
                         "暂时无法检查更新{}",
                         result["error"]
@@ -1629,10 +1645,50 @@ async fn update_action(
                 }
             };
             // 官方清单仅供管理器保留；前端只得到版本和显示状态。
-            json!({"ready":native["ready"],"available":result["status"]=="available","downloading":native["downloading"],"checking":checking&&native["ready"]!=true&&native["downloading"]!=true,"message":message,"versions":if native["ready"]==true||native["downloading"]==true{json!([])}else{result["versions"].clone()}})
+            json!({"ready":native["ready"],"available":matches!(result["status"].as_str(), Some("available" | "rollback_available")),"downloading":native["downloading"],"checking":checking&&native["ready"]!=true&&native["downloading"]!=true,"message":message,"versions":if native["ready"]==true||native["downloading"]==true{json!([])}else{result["versions"].clone()}})
         }
     };
-    let mut response = json!({"ready":true,"codexUpdateReady":status["ready"],"codexUpdateAvailable":status["available"],"codexUpdateDownloading":status["downloading"],"codexUpdatePhase":status.get("phase").cloned().unwrap_or(json!("")),"codexUpdateMessage":status["message"],"codexUpdateChecking":status.get("checking").cloned().unwrap_or(json!(false)),"codexUpdateVersions":status["versions"].as_array().cloned().unwrap_or_default()});
+    if let Some(staged) = current.filter(|status| status["stagedBuild"].is_string()) {
+        status = staged;
+    }
+    if status["stagedBuild"].is_string() {
+        // 检查版本时保留已下载包的安装入口，并提供同一份检查结果供重新选档。
+        let state = checks.lock().await;
+        status["checking"] = json!(state.working);
+        if let Some(result) = &state.result {
+            if let Some(published) = result["versions"].as_array() {
+                let mut versions = published.clone();
+                if let Some(staged) = status["versions"].get(0) {
+                    if !versions.iter().any(|row| row["build"] == staged["build"]) {
+                        versions.push(staged.clone());
+                    }
+                }
+                status["versions"] = json!(versions);
+            }
+            if let Some(error) = result["error"].as_str() {
+                status["message"] = json!(format!(
+                    "{} · 暂时无法检查更新：{error}",
+                    status["message"].as_str().unwrap_or("")
+                ));
+            }
+        }
+    }
+    let mut versions = status["versions"].as_array().cloned().unwrap_or_default();
+    if let Some(installed) = updates.installed_version_row().await {
+        versions.retain(|row| row["build"] != installed["build"]);
+        versions.push(installed);
+    }
+    let mut response = json!({
+        "ready": true,
+        "codexUpdateReady": status["ready"],
+        "codexUpdateAvailable": status["available"],
+        "codexUpdateDownloading": status["downloading"],
+        "codexUpdatePhase": status.get("phase").cloned().unwrap_or(json!("")),
+        "codexUpdateMessage": status["message"],
+        "codexUpdateChecking": status.get("checking").cloned().unwrap_or(json!(false)),
+        "codexUpdateVersions": versions,
+        "codexUpdateStagedBuild": status["stagedBuild"],
+    });
     if action == "codex-update-status" {
         let native = match targets
             .values()
@@ -1647,7 +1703,6 @@ async fn update_action(
         response["ready"] = json!(status["ready"] == true || native["ready"] == true);
         response["codexUpdateNativeReady"] = json!(native["ready"] == true);
         response["codexUpdateNativeDownloading"] = json!(native["downloading"] == true);
-        response["codexUpdateStagedBuild"] = status["stagedBuild"].clone();
     }
     Ok(response)
 }
@@ -2377,7 +2432,11 @@ mod tests {
                         _ => json!({"beta":false}),
                     }
                 } else if expression.contains("\"account/read\"") {
-                    json!({"ok":false,"error":"fixture stops before checking the official feed"})
+                    if peer_phase.load(Ordering::SeqCst) == 3 {
+                        json!({"ok":true,"result":{"account":{"planType":"plus"}}})
+                    } else {
+                        json!({"ok":false,"error":"fixture stops before checking the official feed"})
+                    }
                 } else if expression.contains("window.__codexPanelInjection__") {
                     json!({"sourceHash":"fixture","startupToken":null,"entryMounted":true,"pageVisible":true,"threadTabsReady":true,"heartbeatAt":chrono::Utc::now().timestamp_millis()})
                 } else { json!({"needsNativeUpdateBinding":true}) };
@@ -2468,6 +2527,127 @@ mod tests {
         let status = request(&poll).await.unwrap();
         assert_eq!(status["codexUpdateMessage"], "暂时无法检查更新：fixture stops before checking the official feed");
         assert!(!checks.lock().await.working);
+
+        let contents = directory.path().join("Codex.app/Contents");
+        tokio::fs::create_dir_all(&contents).await.unwrap();
+        tokio::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+            <key>CFBundleShortVersionString</key><string>26.1204.1</string>
+            <key>CFBundleVersion</key><string>36969</string>
+            </dict></plist>"#,
+        )
+        .await
+        .unwrap();
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use std::os::unix::fs::PermissionsExt;
+        let framework = contents.join("Frameworks/Sparkle.framework");
+        tokio::fs::create_dir_all(&framework).await.unwrap();
+        let sparkle = framework.join("Sparkle");
+        tokio::fs::write(&sparkle, b"fixture").await.unwrap();
+        tokio::fs::set_permissions(sparkle, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
+        let tools = directory.path().join("assets/tools");
+        tokio::fs::create_dir_all(&tools).await.unwrap();
+        let transport = tools.join("CodexTransport");
+        // 测试传输只写入本地清单，完全不读取请求地址。
+        let signature = STANDARD.encode([0; 64]);
+        tokio::fs::write(
+            &transport,
+            format!(r#"#!/bin/sh
+/bin/cat > "$2" <<'APPCAST'
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+  <item><sparkle:version>40556</sparkle:version><sparkle:shortVersionString>26.1209.41427</sparkle:shortVersionString>
+    <sparkle:deltas><enclosure url="https://updates.oaistatic.com/40556.delta" length="42" sparkle:edSignature="{signature}" sparkle:deltaFrom="36969"/></sparkle:deltas></item>
+  <item><sparkle:version>41015</sparkle:version><sparkle:shortVersionString>26.1212.21740</sparkle:shortVersionString>
+    <enclosure url="https://persistent.oaistatic.com/41015.zip" length="420" sparkle:edSignature="{signature}"/></item>
+</channel></rss>
+APPCAST
+"#),
+        )
+        .await
+        .unwrap();
+        tokio::fs::set_permissions(&transport, std::fs::Permissions::from_mode(0o700))
+            .await
+            .unwrap();
+
+        let installed = json!({
+            "version":"26.1204.1", "build":"36969", "verified":false, "canDownload":false, "installed":true
+        });
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateVersions"], json!([installed]));
+
+        updates
+            .seed_staged_fixture("26.1208.1", "40000", false)
+            .await;
+        channel_phase.store(3, Ordering::SeqCst);
+        for automatic_checks_blocked in [true, false] {
+            tokio::fs::write(
+                &preferences,
+                json!({"disableCodexAutoUpdateCheck":automatic_checks_blocked}).to_string(),
+            )
+            .await
+            .unwrap();
+            *checks.lock().await = UpdateCheck { started: None, result: None, working: false };
+
+            let mut status = request(&poll).await.unwrap();
+            if automatic_checks_blocked {
+                assert_eq!(status["codexUpdateChecking"], false);
+                assert_eq!(status["codexUpdateReady"], true);
+                assert_eq!(status["codexUpdateVersions"], json!([
+                    {"version":"26.1208.1","build":"40000","verified":false,"canDownload":false},
+                    installed,
+                ]));
+                assert!(checks.lock().await.started.is_none());
+                status = request(&manual_check).await.unwrap();
+            }
+            assert_eq!(status["codexUpdateChecking"], true);
+            assert_eq!(status["codexUpdateStagedBuild"], "40000");
+
+            wait_for_check(3).await;
+            let status = request(&poll).await.unwrap();
+            assert_eq!(status["codexUpdateChecking"], false);
+            assert_eq!(status["codexUpdateReady"], true);
+            assert_eq!(status["codexUpdateStagedBuild"], "40000");
+            assert_eq!(status["codexUpdateVersions"], json!([
+                {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
+                {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true},
+                {"version":"26.1208.1","build":"40000","verified":false,"canDownload":false},
+                installed,
+            ]));
+        }
+
+        let staged = directory.path().join("data/codex-update/staged");
+        tokio::fs::create_dir_all(&staged).await.unwrap();
+        tokio::fs::write(staged.join("metadata.json"), br#"{"availableBuildVersion":"40000"}"#)
+            .await
+            .unwrap();
+        let neighboring_download = staged.with_file_name(".download-fixture");
+        tokio::fs::create_dir(&neighboring_download).await.unwrap();
+        let wrong_build = json!({"action":"discard-staged-codex-update","targetBuild":"40556"});
+        let stale = request(&wrong_build).await.unwrap_err();
+        assert_eq!(stale.status, 409);
+        assert!(staged.exists());
+
+        let discard = json!({"action":"discard-staged-codex-update","targetBuild":"40000"});
+        let discarded = request(&discard).await.unwrap();
+        assert_eq!(discarded["codexUpdateReady"], false);
+        assert!(discarded["codexUpdateStagedBuild"].is_null());
+        assert_eq!(discarded["codexUpdateMessage"], "已删除下载的 Codex 26.1208.1");
+        assert_eq!(discarded["codexUpdateAvailable"], true);
+        let official_versions = json!([
+            {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
+            {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true},
+            installed,
+        ]);
+        assert_eq!(discarded["codexUpdateVersions"], official_versions);
+        assert!(!staged.exists());
+        assert!(neighboring_download.is_dir());
+        assert!(contents.join("Info.plist").is_file());
+        let status = request(&poll).await.unwrap();
+        assert_eq!(status["codexUpdateReady"], false);
+        assert_eq!(status["codexUpdateVersions"], official_versions);
         assert_eq!(managed_status(&BTreeMap::new(), "fixture", None).await.unwrap()["pageVisible"], false);
         connection.close();
         peer.await.unwrap();

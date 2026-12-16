@@ -169,6 +169,7 @@ struct StagedMetadata {
     version: u32,
     available_version: String,
     available_build_version: String,
+    installed_build_version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +182,8 @@ pub(super) struct StagedUpdate {
     source: PathBuf,
     work_directory: PathBuf,
     expected_version: BundleVersion,
+    installed_version: BundleVersion,
+    downgrade: bool,
 }
 
 impl StagedUpdate {
@@ -190,6 +193,10 @@ impl StagedUpdate {
 
     pub(super) fn build(&self) -> &str {
         &self.expected_version.build
+    }
+
+    pub(super) fn is_downgrade(&self) -> bool {
+        self.downgrade
     }
 }
 
@@ -301,8 +308,21 @@ pub(super) fn prepare_staged_installation(
         build: metadata.available_build_version,
     };
     verify_staged_app(&source, &expected_version, &verify)?;
-    if build_number(&expected_version.build)? <= build_number(&bundle_version(app)?.build)? {
-        return Err("暂存的 Codex 更新不高于当前版本，请重新检查更新".into());
+    let installed_version = bundle_version(app)?;
+    let target_build = build_number(&expected_version.build)?;
+    let installed_build = build_number(&installed_version.build)?;
+    if target_build == installed_build {
+        return Err("已安装所选 Codex 构建，请重新检查更新".into());
+    }
+    let downgrade = target_build < installed_build;
+    let downloaded_from = metadata
+        .installed_build_version
+        .as_deref()
+        .map(build_number)
+        .transpose()?;
+    let downloaded_to_downgrade = downloaded_from.as_ref().is_some_and(|source| &target_build < source);
+    if (downgrade || downloaded_to_downgrade) && downloaded_from.as_ref() != Some(&installed_build) {
+        return Err("当前 Codex 构建与下载时不同，请重新选择并下载要回退的版本".into());
     }
     let parent = app.parent().ok_or("无法定位 Codex 安装目录")?;
     reject_symlink(parent)?;
@@ -317,6 +337,8 @@ pub(super) fn prepare_staged_installation(
         source,
         work_directory,
         expected_version,
+        installed_version,
+        downgrade,
     }))
 }
 
@@ -364,7 +386,7 @@ pub(super) fn install_staged_update(
         // Sparkle 可能在 Codex 退出时完成安装，只接受与用户选择完全一致的版本。
         verify(app)?;
     } else {
-        if build_number(&installed.build)? >= build_number(&update.expected_version.build)? {
+        if installed != update.installed_version {
             return Err(format!(
                 "Codex 已安装 {}（{}），与选定的 {}（{}）不一致",
                 installed.version, installed.build, update.expected_version.version, update.expected_version.build
@@ -512,31 +534,37 @@ mod tests {
 
     #[test]
     fn staged_installation_reads_metadata_and_installs_disposable_bundle() {
-        let (root, app, _) = fixture();
-        let data = root.join("data");
-        let staged = data.join("codex-update/staged");
-        let source = staged.join("ChatGPT.app");
         let write_plist = |bundle: &Path, build: u32| {
             fs::create_dir_all(bundle.join("Contents")).unwrap();
             fs::write(bundle.join("Contents/Info.plist"), format!(
                 "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>26.1.1</string><key>CFBundleVersion</key><string>{build}</string></dict></plist>"
             )).unwrap();
         };
-        write_plist(&app, 1);
-        write_plist(&source, 2);
-        fs::write(
-            staged.join("metadata.json"),
-            r#"{"version":1,"availableVersion":"26.1.1","availableBuildVersion":"2"}"#,
-        )
-        .unwrap();
-        let update = prepare_staged_installation(&data, &app, |_| Ok(()))
-            .unwrap()
-            .unwrap();
-        install_staged_update(&update, &app, |_| Ok(())).unwrap();
-        assert_eq!(bundle_version(&app).unwrap().build, "2");
-        assert!(!staged.exists());
-        drop(update);
-        fs::remove_dir_all(root).unwrap();
+        for (installed, target) in [(1, 2), (41015, 40556)] {
+            let (root, app, _) = fixture();
+            let data = root.join("data");
+            let staged = data.join("codex-update/staged");
+            write_plist(&app, installed);
+            write_plist(&staged.join("ChatGPT.app"), target);
+            let mut metadata = serde_json::json!({
+                "version": 1,
+                "availableVersion": "26.1.1",
+                "availableBuildVersion": target.to_string(),
+            });
+            if target < installed {
+                metadata["installedBuildVersion"] = installed.to_string().into();
+            }
+            fs::write(staged.join("metadata.json"), metadata.to_string()).unwrap();
+            let update = prepare_staged_installation(&data, &app, |_| Ok(()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(update.is_downgrade(), target < installed);
+            install_staged_update(&update, &app, |_| Ok(())).unwrap();
+            assert_eq!(bundle_version(&app).unwrap().build, target.to_string());
+            assert!(!staged.exists());
+            drop(update);
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -556,6 +584,11 @@ mod tests {
                     version: "26.1.1".into(),
                     build: "2".into(),
                 },
+                installed_version: BundleVersion {
+                    version: "26.1.0".into(),
+                    build: "1".into(),
+                },
+                downgrade: false,
             };
             let result = install_staged_update(&update, &app, |candidate| {
                 assert_eq!(candidate, app);

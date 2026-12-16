@@ -123,7 +123,7 @@ test('checks the official feed despite a skipped native update and preserves the
   const result = await readCodexUpdateStatus(cdp, { download });
   assert.equal(result.available, true);
   assert.match(result.message, /当前版本 26.1027.61615/);
-  assert.deepEqual(result.versions, [{ version: '26.1029.61003', build: '24614', verified: false }]);
+  assert.deepEqual(result.versions, [{ version: '26.1029.61003', build: '24614', verified: false, canDownload: true }]);
   assert.equal(setup.requests[0].searchParams.get('beta'), 'true');
   assert.equal(setup.requests[0].searchParams.get('plan_type'), 'pro');
   assert.equal(setup.requests.length, 1);
@@ -131,20 +131,24 @@ test('checks the official feed despite a skipped native update and preserves the
   setup.installedBuild(target.availableBuildVersion);
   assert.equal((await readCodexUpdateStatus(cdp, { download, force: true })).checking, true);
   await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
-  assert.match((await readCodexUpdateStatus(cdp, { download })).message, /当前已是最新版/);
+  const latest = await readCodexUpdateStatus(cdp, { download });
+  assert.match(latest.message, /当前已是最新版/);
+  assert.deepEqual(latest.versions, []);
   assert.equal(setup.requests.length, 2);
   assert.deepEqual(await readdir(path.join(setup.options.dataDirectory, 'codex-update')), []);
 });
 
-test('selects the verified older target from the checked rollout and omits builds without a matching delta', { skip: process.platform !== 'darwin' }, async t => {
+test('lists compatible newer builds and downloads the verified target with an exact delta from the checked rollout', { skip: process.platform !== 'darwin' }, async t => {
   let checks = 0;
   const setup = await fixture(t, { feed: archive => {
     checks++;
     if (checks === 1) return appcast;
     if (checks > 2) return '<rss><channel/></rss>';
     const newer = '<item><sparkle:version>33200</sparkle:version><sparkle:shortVersionString>26.1124.1</sparkle:shortVersionString></item>';
-    const verified = '<item><sparkle:version>33106</sparkle:version><sparkle:shortVersionString>26.1123.101703</sparkle:shortVersionString></item>';
-    return appcast.replace('</channel>', `${addDelta(verified, archive)}${addDelta(newer, archive, 'latest')}</channel>`);
+    const verified = '<item><sparkle:version>32874</sparkle:version><sparkle:shortVersionString>26.1123.92249</sparkle:shortVersionString></item>';
+    const verifiedWithoutDelta = '<item><sparkle:version>33106</sparkle:version><sparkle:shortVersionString>26.1123.101703</sparkle:shortVersionString></item>';
+    const duplicateDeltas = '<item><sparkle:version>33300</sparkle:version><sparkle:shortVersionString>26.1125.1</sparkle:shortVersionString></item>';
+    return appcast.replace('</channel>', `${addDelta(verified, archive)}${verifiedWithoutDelta}${addDelta(newer, archive, 'latest')}${addDelta(addDelta(duplicateDeltas, archive), archive, 'duplicate')}</channel>`);
   } });
   const download = createCodexUpdateDownload(setup.options, { ...setup.dependencies, selectArchive: selectCodexUpdateArchive });
   const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
@@ -154,20 +158,26 @@ test('selects the verified older target from the checked rollout and omits build
   const noDelta = await readCodexUpdateStatus(cdp, { download });
   assert.equal(noDelta.available, false);
   assert.match(noDelta.message, /未提供.*增量包/);
+  assert.deepEqual(noDelta.versions, [{ version: '26.1029.61003', build: '24614', verified: false, canDownload: false }]);
   assert.equal((await readCodexUpdateStatus(cdp, { force: true, download })).checking, true);
   await waitFor(async () => (await readCodexUpdateStatus(cdp, { download })).available);
   assert.deepEqual((await readCodexUpdateStatus(cdp, { download })).versions, [
-    { version: '26.1124.1', build: '33200', verified: false },
-    { version: '26.1123.101703', build: '33106', verified: true },
+    { version: '26.1125.1', build: '33300', verified: false, canDownload: false },
+    { version: '26.1124.1', build: '33200', verified: false, canDownload: true },
+    { version: '26.1123.101703', build: '33106', verified: true, canDownload: false },
+    { version: '26.1123.92249', build: '32874', verified: true, canDownload: true },
+    { version: '26.1029.61003', build: '24614', verified: false, canDownload: false },
   ]);
-  await assert.rejects(downloadCodexUpdate(cdp, download, '24614'), /没有所选版本/);
-  setup.offeredTarget({ availableVersion: '26.1123.101703', availableBuildVersion: '33106' });
-  await downloadCodexUpdate(cdp, download, '33106');
+  await assert.rejects(downloadCodexUpdate(cdp, download, '24613'), /没有所选版本/);
+  await assert.rejects(downloadCodexUpdate(cdp, download, '33106'), /未提供.*增量包/);
+  await assert.rejects(downloadCodexUpdate(cdp, download, '33300'), /未提供.*增量包/);
+  setup.offeredTarget({ availableVersion: '26.1123.92249', availableBuildVersion: '32874' });
+  await downloadCodexUpdate(cdp, download);
   await download.wait();
   assert.equal(checks, 2, 'only the two explicit checks request the rollout feed');
   assert.equal(setup.requests.at(-1).pathname, '/checked.delta');
   assert.equal(download.status().ready, true);
-  assert.equal(download.status().stagedBuild, '33106');
+  assert.equal(download.status().stagedBuild, '32874');
   assert.equal(setup.applied.length, 1);
 });
 

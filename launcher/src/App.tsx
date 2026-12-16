@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import ReactMarkdown from "react-markdown";
 import { AlertDialog, Badge, Box, Button, Callout, Dialog, Flex, Heading, IconButton, Select, Separator, Switch, Tabs, Text, TextField, Tooltip } from "@radix-ui/themes";
 import { LinearIcon } from "../../web/src/components/LinearIcon";
+import { DeleteIcon } from "../../web/src/components/SemanticIcons";
 import { ModelContextSettings } from "./ModelContextSettings";
 import { PetAnimationSettings } from "./PetAnimationSettings";
 import { NativeAdapterGraph } from "./NativeAdapterGraph";
@@ -35,7 +36,8 @@ export type LauncherSnapshot = {
   codexUpdatePhase: string;
   codexUpdateMessage: string;
   codexUpdateChecking: boolean;
-  codexUpdateVersions?: { version: string; build: string; verified: boolean }[];
+  codexUpdateVersions?: { version: string; build: string; verified: boolean; installed?: boolean; canDownload?: boolean; packageKind?: "full"; downgrade?: boolean }[];
+  codexUpdateStagedBuild?: string | null;
   appPath: string | null;
 };
 export type NativeSettingsMode = "system" | "dialog" | "page";
@@ -129,15 +131,34 @@ export function App() {
     && snapshot.nativeAdaptersPhase !== "applying";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
-  // 优先选有源码适配记录的版本，同时允许手动选择其他可下载构建。
-  const targetCodexBuild = codexUpdateVersions.find(({ build }) => build === selectedCodexBuild)?.build
-    ?? codexUpdateVersions.find(({ verified }) => verified)?.build ?? codexUpdateVersions[0]?.build;
+  const codexUpdateOptions = [...codexUpdateVersions].sort((left, right) =>
+    right.version.localeCompare(left.version, "en", { numeric: true }) ||
+    right.build.localeCompare(left.build, "en", { numeric: true })
+  );
+  const latestCodexUpdate = codexUpdateOptions.find(({ downgrade, installed }) => !downgrade && !installed);
+  const stagedCodexBuild = snapshot.codexUpdateReady ? snapshot.codexUpdateStagedBuild : null;
+  const selectableCodexVersions = codexUpdateOptions.filter(({ build, canDownload, installed }) =>
+    !installed && (canDownload !== false || build === stagedCodexBuild)
+  );
+  const upgradeCodexVersions = selectableCodexVersions.filter(({ downgrade }) => !downgrade);
+  const targetCodexVersion = selectableCodexVersions.find(({ build }) => build === selectedCodexBuild)
+    ?? selectableCodexVersions.find(({ build }) => build === stagedCodexBuild)
+    ?? upgradeCodexVersions.find(({ verified }) => verified)
+    ?? upgradeCodexVersions[0];
+  const targetCodexBuild = targetCodexVersion?.build;
+  const displayedCodexBuild = targetCodexBuild ?? codexUpdateOptions.find(({ installed }) => installed)?.build;
   const codexDownloadInProgress = ["preparing", "downloading", "paused", "verifying"].includes(snapshot.codexUpdatePhase);
-  const showCodexDownloadAction = ready && snapshot.codexUpdatePhase !== "failed"
-    && (snapshot.codexUpdateAvailable || snapshot.codexUpdateDownloading);
-  const canChooseCodexBuild = ready && snapshot.codexUpdateAvailable && !snapshot.codexUpdateReady
-    && !snapshot.codexUpdateChecking && !snapshot.codexUpdateDownloading
-    && !codexDownloadInProgress && snapshot.codexUpdatePhase !== "failed" && targetCodexBuild;
+  const canChooseCodexUpdate = ready && !snapshot.codexUpdateChecking && !snapshot.codexUpdateDownloading
+    && !codexDownloadInProgress && snapshot.codexUpdatePhase !== "failed";
+  const selectedCodexVersionIsStaged = !!targetCodexBuild && targetCodexBuild === stagedCodexBuild;
+  const nativeCodexUpdateReady = snapshot.codexUpdateReady && !stagedCodexBuild
+    && codexUpdateOptions.every(({ installed }) => installed);
+  const showCodexDownloadAction = canChooseCodexUpdate && !!targetCodexBuild && !selectedCodexVersionIsStaged;
+  const showCodexInstallAction = canChooseCodexUpdate && (selectedCodexVersionIsStaged || nativeCodexUpdateReady);
+  const showCodexCheckAction = !nativeCodexUpdateReady && !snapshot.codexUpdateDownloading
+    && (!!stagedCodexBuild || !showCodexDownloadAction || !upgradeCodexVersions.length || preferences?.disableCodexAutoUpdateCheck);
+  const codexDownloadLabel = stagedCodexBuild || targetCodexVersion?.downgrade ? "下载所选版本" : "下载更新";
+  const codexInstallLabel = targetCodexVersion?.downgrade ? "回退 Codex 并重启" : "安装 Codex 更新并重启";
   const needsRestart = snapshot.phase === "restart_required";
   const needsStart = snapshot.phase === "stopped" || snapshot.phase === "error";
   const opening = !needsStart && snapshot.openRequestPending && ready;
@@ -504,14 +525,23 @@ export function App() {
                     <div className="status-row-copy">
                       <Text size="2" weight="medium">Codex 更新</Text>
                       {!isWindowsCodex && <Text as="p" size="1" color="gray" mt="1">{!ready ? "连接 Codex 后读取更新状态" : snapshot.codexUpdateMessage || "正在读取更新状态…"}</Text>}
-                      {!isWindowsCodex && canChooseCodexBuild && <Flex align="center" wrap="wrap" gap="2" mt="2">
+                      {!isWindowsCodex && canChooseCodexUpdate && latestCodexUpdate?.canDownload === false && latestCodexUpdate.build !== stagedCodexBuild &&
+                        <Text as="p" size="1" color="gray" mt="1">
+                          最新版本 {latestCodexUpdate.version} · Build {latestCodexUpdate.build}{(targetCodexBuild || stagedCodexBuild) ? " · 无可用更新包" : ""}
+                        </Text>}
+                      {!isWindowsCodex && canChooseCodexUpdate && codexUpdateOptions.length > 0 && <Flex align="center" wrap="wrap" gap="2" mt="2">
                         <Text as="label" htmlFor="codexUpdateVersion" size="1" color="gray">目标版本</Text>
-                        <Select.Root value={targetCodexBuild} onValueChange={setSelectedCodexBuild} disabled={busy} size="2">
-                          <Select.Trigger id="codexUpdateVersion" />
+                        <Select.Root value={displayedCodexBuild ?? ""} onValueChange={setSelectedCodexBuild} disabled={busy} size="2">
+                          <Select.Trigger id="codexUpdateVersion" placeholder="未获取当前版本" />
                           <Select.Content position="popper">
-                            {codexUpdateVersions.map(({ version, build, verified }) => <Select.Item key={build} value={build}>
-                              {version} · Build {build}{verified ? " · 已验证源码适配" : ""}
-                            </Select.Item>)}
+                            {codexUpdateOptions.map(({ version, build, verified, canDownload, packageKind, downgrade, installed }) => {
+                              const unavailable = canDownload === false && build !== stagedCodexBuild;
+                              return <Select.Item key={build} value={build} disabled={installed || unavailable}>
+                                {installed ? "当前版本 · " : ""}{version} · Build {build}{verified ? " · 已验证源码适配" : ""}
+                                {!installed && (unavailable ? " · 无可用更新包" : packageKind === "full" ? " · 完整包" : "")}
+                                {!installed && downgrade && !unavailable ? " · 可回退" : ""}
+                              </Select.Item>;
+                            })}
                           </Select.Content>
                         </Select.Root>
                       </Flex>}
@@ -521,12 +551,47 @@ export function App() {
                         {snapshot.codexUpdatePhase === "downloading" && <Tooltip content="暂停下载"><IconButton id="pauseCodexUpdate" aria-label="暂停下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "pause" })}><LinearIcon name="pause" /></IconButton></Tooltip>}
                         {snapshot.codexUpdatePhase === "paused" && <Tooltip content="继续下载"><IconButton id="resumeCodexUpdate" aria-label="继续下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "resume" })}><LinearIcon name="play" /></IconButton></Tooltip>}
                         <Tooltip content="取消下载"><IconButton id="cancelCodexUpdate" aria-label="取消下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "cancel" })}><LinearIcon name="close" /></IconButton></Tooltip>
-                      </> : ready && snapshot.codexUpdateReady ? cardAction("installCodexUpdate", "install_codex_update", "安装 Codex 更新并重启", <LinearIcon name="package" />)
-                        : <>
-                          {(!showCodexDownloadAction || (preferences?.disableCodexAutoUpdateCheck && !snapshot.codexUpdateDownloading)) &&
+                      </> : <>
+                          {showCodexCheckAction &&
                             <Tooltip content={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"}><IconButton id="checkCodexUpdates" aria-label={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"} size="2" variant="soft" {...actionProps("check_codex_updates", !ready || snapshot.codexUpdateChecking)} loading={busyAction === "check_codex_updates" || snapshot.codexUpdateChecking}><span className="action-icon" aria-hidden="true">↻</span></IconButton></Tooltip>}
                           {showCodexDownloadAction &&
-                            <Tooltip content={snapshot.codexUpdateDownloading ? "正在下载并验证官方更新包" : "直接下载更新，完成后可安装并重启"}><IconButton id="downloadCodexUpdate" aria-label={snapshot.codexUpdateDownloading ? "正在下载更新…" : "下载更新"} size="2" variant="soft" {...actionProps("download_codex_update", snapshot.codexUpdateDownloading || snapshot.codexUpdateChecking, targetCodexBuild ? { targetBuild: targetCodexBuild } : undefined)} loading={busyAction === "download_codex_update" || snapshot.codexUpdateDownloading}><LinearIcon name="download" /></IconButton></Tooltip>}
+                            <Tooltip content="直接下载所选版本，完成后可安装并重启">
+                              <IconButton id="downloadCodexUpdate" aria-label={codexDownloadLabel} size="2" variant="soft"
+                                {...actionProps("download_codex_update", false, { targetBuild: targetCodexBuild })}>
+                                <LinearIcon name="download" />
+                              </IconButton>
+                            </Tooltip>}
+                          {showCodexInstallAction && <Tooltip content={codexInstallLabel}>
+                            <IconButton id="installCodexUpdate" aria-label={codexInstallLabel} size="2" variant="soft"
+                              {...actionProps("install_codex_update", false, targetCodexBuild ? { targetBuild: targetCodexBuild } : undefined)}>
+                              <LinearIcon name="package" />
+                            </IconButton>
+                          </Tooltip>}
+                          {canChooseCodexUpdate && selectedCodexVersionIsStaged && targetCodexVersion &&
+                            <AlertDialog.Root key={targetCodexVersion.build}>
+                              <Tooltip content="删除安装包">
+                                <AlertDialog.Trigger>
+                                  <IconButton id="discardCodexUpdate" aria-label="删除安装包" size="2" variant="soft" disabled={busy}>
+                                    <DeleteIcon color="currentColor" />
+                                  </IconButton>
+                                </AlertDialog.Trigger>
+                              </Tooltip>
+                              <AlertDialog.Content maxWidth="400px">
+                                <AlertDialog.Title>删除安装包</AlertDialog.Title>
+                                <AlertDialog.Description size="2">
+                                  删除已下载的 Codex {targetCodexVersion.version}（Build {targetCodexVersion.build}）安装包？
+                                </AlertDialog.Description>
+                                <Flex gap="2" justify="end" mt="4">
+                                  <AlertDialog.Cancel><Button variant="soft">取消</Button></AlertDialog.Cancel>
+                                  <AlertDialog.Action>
+                                    <Button color="red" onClick={() => {
+                                      setSelectedCodexBuild(targetCodexVersion.build);
+                                      void run("control_codex_update_download", { action: "discard", targetBuild: targetCodexVersion.build });
+                                    }}>删除</Button>
+                                  </AlertDialog.Action>
+                                </Flex>
+                              </AlertDialog.Content>
+                            </AlertDialog.Root>}
                         </>}
                     </Flex>}
                   </Flex>

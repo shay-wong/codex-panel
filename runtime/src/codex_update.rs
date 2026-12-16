@@ -3,9 +3,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use std::{
+    cmp::Ordering,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
@@ -38,7 +39,7 @@ fn version(value: &str) -> bool {
     let parts = value.split('.').collect::<Vec<_>>();
     (2..=5).contains(&parts.len()) && parts.iter().all(|v| digits(v))
 }
-fn cmp_build(left: &str, right: &str) -> std::cmp::Ordering {
+fn cmp_build(left: &str, right: &str) -> Ordering {
     let l = left.trim_start_matches('0');
     let r = right.trim_start_matches('0');
     l.len().cmp(&r.len()).then_with(|| l.cmp(r))
@@ -51,8 +52,8 @@ fn system_at_least(current: &str, required: &str) -> Result<bool, ApiError> {
     let right = required.split('.').collect::<Vec<_>>();
     for i in 0..left.len().max(right.len()) {
         match cmp_build(left.get(i).unwrap_or(&"0"), right.get(i).unwrap_or(&"0")) {
-            std::cmp::Ordering::Equal => {}
-            std::cmp::Ordering::Less => return Ok(false),
+            Ordering::Equal => {}
+            Ordering::Less => return Ok(false),
             _ => return Ok(true),
         }
     }
@@ -94,19 +95,35 @@ fn document(xml: &str) -> Result<roxmltree::Document<'_>, ApiError> {
 }
 
 #[derive(Clone)]
+enum ArchiveKind {
+    Delta,
+    Full,
+}
+
+#[derive(Clone)]
 struct Archive {
+    kind: ArchiveKind,
     url: String,
     length: u64,
     signature: String,
-    executable_size: Option<u64>,
-    locales: Vec<String>,
 }
+
+impl Archive {
+    fn file_name(&self) -> &'static str {
+        match self.kind {
+            ArchiveKind::Delta => "update.delta",
+            ArchiveKind::Full => "update.zip",
+        }
+    }
+}
+
 fn select_archive(
     xml: &str,
     version: &str,
     build: &str,
     arch: &str,
     installed: &str,
+    app: &Path,
 ) -> Result<Archive, ApiError> {
     let document = document(xml)?;
     let items = document
@@ -130,7 +147,24 @@ fn select_archive(
     {
         return Err(error("Codex 官方更新安装包的架构不匹配"));
     }
-    let deltas = items[0]
+    archive_for_item(items[0], build, installed, app)
+}
+
+fn archive_for_item(
+    item: roxmltree::Node<'_, '_>,
+    build: &str,
+    installed: &str,
+    app: &Path,
+) -> Result<Archive, ApiError> {
+    match cmp_build(build, installed) {
+        Ordering::Less => {
+            return read_full_archive(item)
+                .unwrap_or_else(|| Err(error("官方未提供适用的 Codex 完整包")));
+        }
+        Ordering::Equal => return Err(error("该 Codex 版本已安装")),
+        Ordering::Greater => {}
+    }
+    let mut deltas = item
         .children()
         .filter(|n| n.is_element() && n.tag_name().name() == "deltas")
         .flat_map(|n| n.children())
@@ -138,28 +172,46 @@ fn select_archive(
             n.is_element()
                 && n.tag_name().name() == "enclosure"
                 && attribute(*n, "deltaFrom") == Some(installed)
-        })
-        .collect::<Vec<_>>();
-    if deltas.len() != 1 {
-        return Err(error("官方未提供从当前 Codex 版本到目标版本的增量包"));
+        });
+    let delta = match (deltas.next(), deltas.next()) {
+        (Some(enclosure), None) => read_delta(enclosure, app),
+        _ => Err(error("官方未提供适用的 Codex 更新包")),
+    };
+    if delta.is_ok() {
+        return delta;
     }
-    let delta = deltas[0];
-    let url = official_url(attribute(delta, "url").unwrap_or(""))?;
-    if !url.path().ends_with(".delta") {
-        return Err(error("Codex 官方更新未提供有效的增量包"));
+    read_full_archive(item).unwrap_or(delta)
+}
+
+fn read_full_archive(item: roxmltree::Node<'_, '_>) -> Option<Result<Archive, ApiError>> {
+    let mut full = item.children().filter(|n| {
+        n.is_element() && n.tag_name().name() == "enclosure" && attribute(*n, "deltaFrom").is_none()
+    });
+    match (full.next(), full.next()) {
+        (Some(enclosure), None) => Some(read_archive(enclosure, ArchiveKind::Full)),
+        _ => None,
     }
-    let length = attribute(delta, "length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| *v > 0 && *v <= 9_007_199_254_740_991)
-        .ok_or_else(|| error("Codex 官方更新安装包大小无效"))?;
-    let signature = attribute(delta, "edSignature").unwrap_or("").to_owned();
-    if STANDARD
-        .decode(&signature)
-        .ok()
-        .is_none_or(|v| v.len() != 64)
-    {
-        return Err(error("Codex 官方更新缺少有效的 Ed25519 签名"));
+}
+
+fn version_row(release: &str, build: &str, arch: &str, downgrade: bool, can_download: bool) -> Value {
+    let verified = arch == "arm64"
+        && matches!(
+            (release, build),
+            ("26.1117.31558", "29513")
+                | ("26.1123.92249", "32874")
+                | ("26.1123.101703", "33106")
+        );
+    let mut row = json!({
+        "version": release, "build": build, "verified": verified, "canDownload": can_download
+    });
+    if downgrade {
+        row["downgrade"] = json!(true);
     }
+    row
+}
+
+fn read_delta(delta: roxmltree::Node<'_, '_>, app: &Path) -> Result<Archive, ApiError> {
+    let archive = read_archive(delta, ArchiveKind::Delta)?;
     let executable_size = attribute(delta, "deltaFromSparkleExecutableSize")
         .filter(|v| !v.is_empty())
         .map(|v| {
@@ -169,29 +221,52 @@ fn select_archive(
                 .ok_or_else(|| error("当前 Codex 与官方增量包的基础文件不匹配"))
         })
         .transpose()?;
-    let locales = attribute(delta, "deltaFromSparkleLocales")
-        .unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let locales = attribute(delta, "deltaFromSparkleLocales").unwrap_or("");
+    assert_delta_base(app, executable_size, locales)?;
+    Ok(archive)
+}
+
+fn read_archive(enclosure: roxmltree::Node<'_, '_>, kind: ArchiveKind) -> Result<Archive, ApiError> {
+    let extension = match kind {
+        ArchiveKind::Delta => ".delta",
+        ArchiveKind::Full => ".zip",
+    };
+    let url = official_url(attribute(enclosure, "url").unwrap_or(""))?;
+    if !url.path().ends_with(extension) {
+        return Err(error("Codex 官方更新包格式无效"));
+    }
+    let length = attribute(enclosure, "length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0 && *v <= 9_007_199_254_740_991)
+        .ok_or_else(|| error("Codex 官方更新安装包大小无效"))?;
+    let signature = attribute(enclosure, "edSignature").unwrap_or("").to_owned();
+    if STANDARD
+        .decode(&signature)
+        .ok()
+        .is_none_or(|v| v.len() != 64)
+    {
+        return Err(error("Codex 官方更新缺少有效的 Ed25519 签名"));
+    }
     Ok(Archive {
+        kind,
         url: url.to_string(),
         length,
         signature,
-        executable_size,
-        locales,
     })
 }
 
-fn versions(xml: &str, arch: &str, system: &str, installed: &str) -> Result<Value, ApiError> {
+fn versions(
+    xml: &str,
+    arch: &str,
+    system: &str,
+    installed: &str,
+    app: &Path,
+) -> Result<Value, ApiError> {
     if !digits(installed) {
         return Err(error("当前 Codex 构建号无效"));
     }
     let document = document(xml)?;
     let mut versions = Vec::new();
-    let mut newer = false;
     for item in document
         .root_element()
         .children()
@@ -215,33 +290,29 @@ fn versions(xml: &str, arch: &str, system: &str, installed: &str) -> Result<Valu
                 "Codex 官方更新检查未提供完整的版本和构建号，请重新检查更新",
             ));
         }
-        if cmp_build(build, installed) != std::cmp::Ordering::Greater {
+        let direction = cmp_build(build, installed);
+        if direction == Ordering::Equal {
             continue;
         }
-        newer = true;
-        let deltas = item
-            .children()
-            .filter(|n| n.is_element() && n.tag_name().name() == "deltas")
-            .flat_map(|n| n.children())
-            .filter(|n| {
-                n.is_element()
-                    && n.tag_name().name() == "enclosure"
-                    && attribute(*n, "deltaFrom") == Some(installed)
-            })
-            .count();
-        if deltas == 1 {
-            let verified = arch == "arm64" && matches!(
-                (release, build),
-                ("26.1117.31558", "29513") | ("26.1123.92249", "32874")
-                    | ("26.1123.101703", "33106")
-            );
-            versions.push(json!({"version":release,"build":build,"verified":verified}));
+        let archive = archive_for_item(item, build, installed, app).ok();
+        let mut row = version_row(release, build, arch, direction == Ordering::Less, archive.is_some());
+        if archive.is_some_and(|archive| matches!(archive.kind, ArchiveKind::Full)) {
+            row["packageKind"] = json!("full");
         }
+        versions.push(row);
     }
     versions.sort_by(|a, b| cmp_build(b["build"].as_str().unwrap(), a["build"].as_str().unwrap()));
-    Ok(
-        json!({"status":if !versions.is_empty(){"available"}else if newer{"no_delta"}else{"up_to_date"},"versions":versions,"appcastXml":xml}),
-    )
+    let mut newer = versions.iter().filter(|version| version["downgrade"] != true);
+    let status = if newer.clone().any(|version| version["canDownload"] == true) {
+        "available"
+    } else if versions.iter().any(|version| version["downgrade"] == true && version["canDownload"] == true) {
+        "rollback_available"
+    } else if newer.next().is_some() {
+        "no_package"
+    } else {
+        "up_to_date"
+    };
+    Ok(json!({"status": status, "versions": versions, "appcastXml": xml}))
 }
 
 async fn command(
@@ -441,23 +512,80 @@ struct Session {
     cancel: CancellationToken,
     retryable: bool,
 }
+struct StagedUpdate {
+    release: String,
+    build: String,
+    downgrade: bool,
+}
+impl StagedUpdate {
+    fn ready_status(&self, notice: &str) -> Value {
+        let mut row = version_row(&self.release, &self.build, arch(), self.downgrade, false);
+        if self.downgrade {
+            row["packageKind"] = json!("full");
+        }
+        let mut ready = status(
+            "ready",
+            format!("{notice}Codex {} 已下载，可安装并重新连接", self.release),
+        );
+        ready["stagedBuild"] = json!(self.build);
+        ready["versions"] = json!([row]);
+        ready
+    }
+}
 struct Inner {
     status: Option<Value>,
+    staged: Option<StagedUpdate>,
     checked: Option<Value>,
     session: Option<Session>,
     task: Option<JoinHandle<()>>,
+}
+impl Inner {
+    fn checked_status(&self, phase: &str, message: impl Into<String>) -> Value {
+        let versions = self
+            .checked
+            .as_ref()
+            .and_then(|checked| checked["versions"].as_array());
+        let mut state = status(phase, message);
+        state["available"] = json!(versions.is_some_and(|rows| {
+            rows.iter().any(|version| version["canDownload"] == true)
+        }));
+        state["versions"] = json!(versions.cloned().unwrap_or_default());
+        state
+    }
 }
 pub struct UpdateManager {
     app: PathBuf,
     data_dir: PathBuf,
     root: PathBuf,
     assets: PathBuf,
+    installed_version: Mutex<Option<(SystemTime, Value)>>,
     inner: Mutex<Inner>,
     control: Mutex<()>,
 }
 
 fn status(phase: &str, message: impl Into<String>) -> Value {
     json!({"phase":phase,"ready":phase=="ready","available":true,"downloading":(["preparing","downloading","verifying"].contains(&phase)),"checking":false,"message":message.into()})
+}
+
+#[cfg(target_os = "macos")]
+fn swap_staged_update(candidate: &Path, staged: &Path) -> Result<(), ApiError> {
+    use std::{ffi::CString, io::Error, os::unix::ffi::OsStrExt};
+
+    let path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| error("Codex 更新暂存路径无效"))
+    };
+    let candidate = path(candidate)?;
+    let staged = path(staged)?;
+    // The C strings remain valid for this call. Both directories share the private update root.
+    if unsafe { libc::renamex_np(candidate.as_ptr(), staged.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn swap_staged_update(_candidate: &Path, _staged: &Path) -> Result<(), ApiError> {
+    Err(error("直接下载 Codex 更新目前仅支持 macOS"))
 }
 
 impl UpdateManager {
@@ -467,14 +595,34 @@ impl UpdateManager {
             root: data.join("codex-update"),
             data_dir: data,
             assets,
+            installed_version: Mutex::new(None),
             control: Mutex::new(()),
             inner: Mutex::new(Inner {
                 status: None,
+                staged: None,
                 checked: None,
                 session: None,
                 task: None,
             }),
         })
+    }
+    pub(crate) async fn installed_version_row(&self) -> Option<Value> {
+        let modified = tokio::fs::metadata(self.app.join("Contents/Info.plist"))
+            .await.ok()?.modified().ok()?;
+        let mut cached = self.installed_version.lock().await;
+        if let Some((_, version)) = cached.as_ref().filter(|(time, _)| *time == modified) {
+            return Some(version.clone());
+        }
+        let info = app_info(&self.app).await.ok()?;
+        let row = json!({
+            "version": info["CFBundleShortVersionString"],
+            "build": info["CFBundleVersion"],
+            "verified": false,
+            "canDownload": false,
+            "installed": true,
+        });
+        *cached = Some((modified, row.clone()));
+        Some(row)
     }
     pub async fn restore(&self) -> Result<(), ApiError> {
         if !cfg!(target_os = "macos") {
@@ -497,20 +645,44 @@ impl UpdateManager {
             .filter(|v| digits(v))
             .ok_or_else(|| error("Codex 暂存更新信息无效"))?;
         let installed = app_info(&self.app).await?;
-        if cmp_build(installed["CFBundleVersion"].as_str().unwrap(), build)
-            != std::cmp::Ordering::Less
+        let installed_build = installed["CFBundleVersion"].as_str().unwrap();
+        let direction = cmp_build(build, installed_build);
+        let downgrade = direction == Ordering::Less;
+        let staged_with_downgrade = metadata["installedBuildVersion"]
+            .as_str()
+            .filter(|source| digits(source))
+            .is_some_and(|source| cmp_build(build, source) == Ordering::Less);
+        if direction == Ordering::Equal
+            || ((downgrade || staged_with_downgrade)
+                && metadata["installedBuildVersion"] != installed_build)
         {
             tokio::fs::remove_dir_all(&staged).await?;
             return Ok(());
         }
         verify_app(&staged.join("ChatGPT.app"), release, build).await?;
-        let mut ready = status("ready", format!("更新 {release} 已下载，可安装并重新连接"));
-        ready["stagedBuild"] = json!(build);
-        self.inner.lock().await.status = Some(ready);
+        let recovered = StagedUpdate {
+            release: release.to_owned(),
+            build: build.to_owned(),
+            downgrade,
+        };
+        let mut inner = self.inner.lock().await;
+        inner.status = Some(recovered.ready_status(""));
+        inner.staged = Some(recovered);
         Ok(())
     }
     pub async fn current(&self) -> Option<Value> {
         self.inner.lock().await.status.clone()
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) async fn seed_staged_fixture(&self, release: &str, build: &str, downgrade: bool) {
+        let staged = StagedUpdate {
+            release: release.to_owned(),
+            build: build.to_owned(),
+            downgrade,
+        };
+        let mut inner = self.inner.lock().await;
+        inner.status = Some(staged.ready_status(""));
+        inner.staged = Some(staged);
     }
     pub async fn clear_inactive_download_status(&self) {
         let mut inner = self.inner.lock().await;
@@ -566,6 +738,7 @@ impl UpdateManager {
                 arch(),
                 &system,
                 installed["CFBundleVersion"].as_str().unwrap(),
+                &self.app,
             )?;
             result["installedVersion"] = installed["CFBundleShortVersionString"].clone();
             Ok::<_, ApiError>(result)
@@ -587,9 +760,15 @@ impl UpdateManager {
             return Err(error("Codex 自带更新正在下载或等待安装，请先处理自带更新"));
         }
         let mut inner = self.inner.lock().await;
+        let already_staged = inner.staged.as_ref().is_some_and(|staged| match build {
+            Some(build) => staged.build == build,
+            None => !staged.downgrade,
+        });
         if let Some(current) = inner.status.as_ref().filter(|v| {
-            ["preparing", "downloading", "paused", "verifying", "ready"]
-                .contains(&v["phase"].as_str().unwrap_or(""))
+            matches!(
+                v["phase"].as_str(),
+                Some("preparing" | "downloading" | "paused" | "verifying")
+            ) || (v["phase"] == "ready" && already_staged)
         }) {
             return Ok(current.clone());
         }
@@ -600,16 +779,27 @@ impl UpdateManager {
         let versions = checked["versions"]
             .as_array()
             .ok_or_else(|| error("当前没有可下载更新"))?;
+        let mut downloadable = versions
+            .iter()
+            .filter(|version| version["canDownload"] == true);
         let selected = if let Some(build) = build {
-            versions.iter().find(|v| v["build"] == build)
+            downloadable
+                .find(|v| v["build"] == build)
+                .ok_or_else(|| error("当前更新清单没有可下载的所选版本，请重新检查更新"))?
         } else {
-            versions
-                .iter()
+            let mut downloadable = downloadable.filter(|version| version["downgrade"] != true);
+            downloadable
+                .clone()
                 .find(|v| v["verified"] == true)
-                .or_else(|| versions.first())
-        }
-        .ok_or_else(|| error("当前更新清单没有所选版本，请重新检查更新"))?;
-        let offer = json!({"availableVersion":selected["version"],"availableBuildVersion":selected["build"],"appcastXml":checked["appcastXml"]});
+                .or_else(|| downloadable.next())
+                .ok_or_else(|| error("当前没有可下载更新"))?
+        };
+        let offer = json!({
+            "availableVersion": selected["version"],
+            "availableBuildVersion": selected["build"],
+            "downgrade": selected["downgrade"] == true,
+            "appcastXml": checked["appcastXml"],
+        });
         let previous = inner.session.take();
         let old_task = inner.task.take();
         drop(inner);
@@ -620,6 +810,7 @@ impl UpdateManager {
             s.retryable
                 && s.offer["availableVersion"] == offer["availableVersion"]
                 && s.offer["availableBuildVersion"] == offer["availableBuildVersion"]
+                && s.offer["downgrade"] == offer["downgrade"]
         });
         let mut session = if resume {
             previous.unwrap()
@@ -714,18 +905,55 @@ impl UpdateManager {
             session.cancel.cancel();
         }
         let task = inner.task.take();
-        inner.status = Some(status("cancelled", "已取消下载"));
+        inner.status = Some(inner.checked_status("cancelled", "已取消下载"));
         drop(inner);
         if let Some(task) = task {
             let _ = task.await;
         }
         let mut inner = self.inner.lock().await;
+        if let Some(staged) = &inner.staged {
+            inner.status = Some(staged.ready_status("已取消下载所选版本。"));
+        }
         if let Some(session) = inner.session.take() {
             if session.temporary.try_exists()? {
                 tokio::fs::remove_dir_all(session.temporary).await?;
             }
         }
         Ok(inner.status.clone())
+    }
+    pub async fn discard_staged(&self, build: &str) -> Result<Value, ApiError> {
+        let _control = self.control.lock().await;
+        let mut inner = self.inner.lock().await;
+        if !inner.status.as_ref().is_some_and(|status| status["phase"] == "ready") {
+            return Err(ApiError::new(409, "UPDATE_STATE", "当前没有可删除的 Codex 安装包"));
+        }
+        let changed = || ApiError::new(409, "UPDATE_STATE", "已下载的 Codex 版本已变化，请重新检查");
+        let staged = inner.staged.as_ref().filter(|update| update.build == build).ok_or_else(changed)?;
+        let path = self.root.join("staged");
+        let metadata_path = path.join("metadata.json");
+        for path in [&self.data_dir, &self.root, &path, &metadata_path] {
+            if tokio::fs::symlink_metadata(path).await?.file_type().is_symlink() {
+                return Err(error("Codex 暂存更新路径无效"));
+            }
+        }
+        let metadata: Value = serde_json::from_slice(&tokio::fs::read(&metadata_path).await?)?;
+        if metadata["availableBuildVersion"] != build {
+            return Err(changed());
+        }
+        let response = inner.checked_status("", format!("已删除下载的 Codex {}", staged.release));
+        // Detach the package before deletion so a partial failure cannot leave it installable.
+        let discarded = path.with_file_name(format!(".discard-{}", uuid::Uuid::new_v4()));
+        tokio::fs::rename(path, &discarded).await?;
+        inner.staged = None;
+        inner.status = None;
+        drop(inner);
+        tokio::fs::remove_dir_all(&discarded).await.map_err(|failure| {
+            error(format!(
+                "已移除待安装包，部分文件未能删除。剩余目录：{}。{failure}",
+                discarded.display(),
+            ))
+        })?;
+        Ok(response)
     }
     async fn set_status(&self, id: &str, value: Value) -> bool {
         let mut inner = self.inner.lock().await;
@@ -746,19 +974,15 @@ impl UpdateManager {
             return;
         }
         if let Err(failure) = result {
-            let size = tokio::fs::metadata(session.temporary.join("update.delta"))
-                .await
-                .ok()
-                .map(|m| m.len())
-                .unwrap_or(0);
-            session.retryable = failure
-                .details
-                .as_ref()
-                .is_some_and(|d| d["retryable"] == true)
-                && session
-                    .archive
+            if let Some(archive) = &session.archive {
+                session.retryable = failure
+                    .details
                     .as_ref()
-                    .is_some_and(|a| size > 0 && size <= a.length);
+                    .is_some_and(|details| details["retryable"] == true)
+                    && tokio::fs::metadata(session.temporary.join(archive.file_name()))
+                        .await
+                        .is_ok_and(|file| file.len() > 0 && file.len() <= archive.length);
+            }
             if !session.retryable && session.temporary.try_exists().unwrap_or(false) {
                 let _ = tokio::fs::remove_dir_all(&session.temporary).await;
                 session.archive = None;
@@ -769,7 +993,10 @@ impl UpdateManager {
                 && inner.session.as_ref().is_some_and(|s| s.id == session.id)
             {
                 inner.session = Some(session);
-                inner.status = Some(status("failed", format!("Codex 更新下载失败：{failure}")));
+                inner.status = Some(match &inner.staged {
+                    Some(staged) => staged.ready_status("下载所选版本失败。"),
+                    None => status("failed", format!("Codex 更新下载失败：{failure}")),
+                });
             }
         }
     }
@@ -789,10 +1016,13 @@ impl UpdateManager {
                 return Err(error("直接下载 Codex 更新目前仅支持 macOS"));
             }
             let installed = app_info_cancel(&self.app, Some(&session.cancel)).await?;
-            if cmp_build(installed["CFBundleVersion"].as_str().unwrap(), &build)
-                != std::cmp::Ordering::Less
-            {
-                return Err(error("该 Codex 更新已经安装，请重新检查更新"));
+            let installed_build = installed["CFBundleVersion"].as_str().unwrap();
+            let direction = cmp_build(&build, installed_build);
+            if direction == Ordering::Equal {
+                return Err(error("该 Codex 版本已安装，请重新检查更新"));
+            }
+            if (direction == Ordering::Less) != (session.offer["downgrade"] == true) {
+                return Err(error("当前 Codex 版本已变化，请重新检查更新"));
             }
             private_dir(&self.root).await?;
             private_dir(&session.temporary).await?;
@@ -805,9 +1035,9 @@ impl UpdateManager {
                 &release,
                 &build,
                 arch(),
-                installed["CFBundleVersion"].as_str().unwrap(),
+                installed_build,
+                &self.app,
             )?;
-            assert_delta_base(&self.app, &archive).await?;
             session.archive = Some(archive);
             session.installed = Some(installed);
             let mut inner = self.inner.lock().await;
@@ -819,7 +1049,7 @@ impl UpdateManager {
             inner.session = Some(session.clone());
         }
         let archive = session.archive.as_ref().unwrap();
-        let path = session.temporary.join("update.delta");
+        let path = session.temporary.join(archive.file_name());
         let downloaded = match tokio::fs::metadata(&path).await {
             Ok(m) => m.len(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
@@ -853,11 +1083,15 @@ impl UpdateManager {
         if tokio::fs::metadata(&path).await?.len() != archive.length {
             return Err(error("Codex 更新安装包下载不完整"));
         }
-        self.set_status(
-            &session.id,
-            status("verifying", "正在验证 Codex 更新安装包…"),
-        )
-        .await;
+        if !self
+            .set_status(
+                &session.id,
+                status("verifying", "正在验证 Codex 更新安装包…"),
+            )
+            .await
+        {
+            return Err(error("下载已取消"));
+        }
         let key = STANDARD
             .decode(
                 session.installed.as_ref().unwrap()["SUPublicEDKey"]
@@ -879,14 +1113,21 @@ impl UpdateManager {
         if destination.try_exists()? {
             tokio::fs::remove_dir_all(&destination).await?;
         }
-        apply_delta(
-            &self.app,
-            &path,
-            &destination,
-            &self.assets,
-            Some(&session.cancel),
-        )
-        .await?;
+        match archive.kind {
+            ArchiveKind::Delta => {
+                apply_delta(
+                    &self.app,
+                    &path,
+                    &destination,
+                    &self.assets,
+                    Some(&session.cancel),
+                )
+                .await?;
+            }
+            ArchiveKind::Full => {
+                extract_full_archive(&path, &destination, &session.cancel).await?;
+            }
+        }
         verify_app_cancel(&destination, &release, &build, Some(&session.cancel)).await?;
         if !self.set_status(
             &session.id,
@@ -911,6 +1152,14 @@ impl UpdateManager {
         .await?;
         tokio::fs::remove_file(&path).await?;
         tokio::fs::remove_file(session.temporary.join("appcast.xml")).await?;
+        self.publish_staged_update(session, release, build).await
+    }
+    async fn publish_staged_update(
+        &self,
+        session: &Session,
+        release: String,
+        build: String,
+    ) -> Result<(), ApiError> {
         // 发布暂存目录与取消互斥，取消后的旧任务不能重新出现“可安装”状态。
         let mut inner = self.inner.lock().await;
         if session.cancel.is_cancelled()
@@ -919,14 +1168,25 @@ impl UpdateManager {
             return Err(error("下载已取消"));
         }
         let staged = self.root.join("staged");
-        if staged.try_exists()? {
-            tokio::fs::remove_dir_all(&staged).await?;
+        let replacing = staged.try_exists()?;
+        if replacing {
+            swap_staged_update(&session.temporary, &staged)?;
+        } else {
+            tokio::fs::rename(&session.temporary, &staged).await?;
         }
-        tokio::fs::rename(&session.temporary, &staged).await?;
-        let mut ready = status("ready", format!("更新 {release} 已下载，可安装并重新连接"));
-        ready["stagedBuild"] = json!(build);
-        inner.status = Some(ready);
+        let published = StagedUpdate {
+            release,
+            build,
+            downgrade: session.offer["downgrade"] == true,
+        };
+        inner.status = Some(published.ready_status(""));
+        inner.staged = Some(published);
         inner.session = None;
+        drop(inner);
+        if replacing {
+            // 交换成功后旧包已位于本次下载的专属临时目录。
+            let _ = tokio::fs::remove_dir_all(&session.temporary).await;
+        }
         Ok(())
     }
     async fn download_file(
@@ -1056,9 +1316,9 @@ fn helper(root: &Path, name: &str, development: &str) -> Result<PathBuf, ApiErro
         )))
     }
 }
-async fn assert_delta_base(app: &Path, archive: &Archive) -> Result<(), ApiError> {
+fn assert_delta_base(app: &Path, executable_size: Option<u64>, locales: &str) -> Result<(), ApiError> {
     let framework = app.join("Contents/Frameworks/Sparkle.framework");
-    let executable = tokio::fs::metadata(framework.join("Sparkle")).await?;
+    let executable = std::fs::metadata(framework.join("Sparkle"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1066,15 +1326,12 @@ async fn assert_delta_base(app: &Path, archive: &Archive) -> Result<(), ApiError
             return Err(error("当前 Codex 的 Sparkle 权限不支持增量更新"));
         }
     }
-    if archive
-        .executable_size
-        .is_some_and(|s| s != executable.len())
-    {
+    if executable_size.is_some_and(|size| size != executable.len()) {
         return Err(error(
             "当前 Codex 与官方增量包的基础文件不匹配，无法进行增量更新",
         ));
     }
-    for locale in &archive.locales {
+    for locale in locales.split(',').map(str::trim).filter(|locale| !locale.is_empty()) {
         if !locale
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
@@ -1093,6 +1350,41 @@ async fn assert_delta_base(app: &Path, archive: &Archive) -> Result<(), ApiError
     }
     Ok(())
 }
+async fn extract_full_archive(
+    archive: &Path,
+    destination: &Path,
+    cancel: &CancellationToken,
+) -> Result<(), ApiError> {
+    let extracted = destination.with_file_name("extracted");
+    tokio::fs::create_dir(&extracted).await?;
+    command_cancel(
+        Path::new("/usr/bin/ditto"),
+        &[
+            "-x".into(),
+            "-k".into(),
+            archive.to_string_lossy().into_owned(),
+            extracted.to_string_lossy().into_owned(),
+        ],
+        600,
+        Some(cancel),
+    )
+    .await?;
+    let mut app = None;
+    let mut entries = tokio::fs::read_dir(&extracted).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if matches!(entry.file_name().to_str(), Some("ChatGPT.app" | "Codex.app")) {
+            if app.is_some() || !entry.file_type().await?.is_dir() {
+                return Err(error("Codex 完整包的应用不唯一或格式无效"));
+            }
+            app = Some(entry.path());
+        }
+    }
+    let app = app.ok_or_else(|| error("Codex 完整包缺少应用"))?;
+    tokio::fs::rename(app, destination).await?;
+    tokio::fs::remove_dir_all(extracted).await?;
+    Ok(())
+}
+
 async fn apply_delta(
     app: &Path,
     delta: &Path,
@@ -1151,6 +1443,21 @@ async fn apply_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_app(directory: &Path) -> PathBuf {
+        let app = directory.join("fixture.app");
+        let framework = app.join("Contents/Frameworks/Sparkle.framework");
+        std::fs::create_dir_all(&framework).unwrap();
+        let executable = framework.join("Sparkle");
+        std::fs::write(&executable, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        app
+    }
+
     fn feed() -> String {
         format!(
             r#"<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item><sparkle:version>30000</sparkle:version><sparkle:shortVersionString>26.1126.1</sparkle:shortVersionString><sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements><sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion><sparkle:deltas><enclosure url="https://updates.oaistatic.com/test.delta" length="42" sparkle:deltaFrom="29000" sparkle:edSignature="{}"/></sparkle:deltas></item></channel></rss>"#,
@@ -1160,27 +1467,268 @@ mod tests {
     #[test]
     fn feed_requires_exact_architecture_base_and_unique_target() {
         let xml = feed();
+        let workspace = tempfile::tempdir().unwrap();
+        let app = fixture_app(workspace.path());
         assert_eq!(
-            versions(&xml, "arm64", "14.1", "29000").unwrap()["versions"]
+            versions(&xml, "arm64", "14.1", "29000", &app).unwrap()["versions"]
                 .as_array()
                 .unwrap()
                 .len(),
             1
         );
-        assert!(versions(&xml, "x64", "14.1", "29000").unwrap()["versions"]
+        assert!(versions(&xml, "x64", "14.1", "29000", &app).unwrap()["versions"]
             .as_array()
             .unwrap()
             .is_empty());
-        assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "28000").is_err());
-        assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "29000").is_ok());
-        let verified = xml.replace("30000", "33106").replace("26.1126.1", "26.1123.101703");
+        assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "28000", &app).is_err());
+        assert!(select_archive(&xml, "26.1126.1", "30000", "arm64", "29000", &app).is_ok());
+        let verified = xml
+            .replace("30000", "33106")
+            .replace("26.1126.1", "26.1123.101703");
         assert_eq!(
-            versions(&verified, "arm64", "14.1", "29000").unwrap()["versions"],
-            json!([{"version":"26.1123.101703","build":"33106","verified":true}]),
+            versions(&verified, "arm64", "14.1", "29000", &app).unwrap()["versions"],
+            json!([{"version":"26.1123.101703","build":"33106","verified":true,"canDownload":true}]),
         );
     }
+    #[tokio::test]
+    async fn lists_and_selects_full_packages_when_no_direct_delta_exists() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = fixture_app(workspace.path());
+        let signature = STANDARD.encode([0; 64]);
+        let xml = format!(r#"<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
+          <item><sparkle:version>40556</sparkle:version><sparkle:shortVersionString>26.1209.41427</sparkle:shortVersionString>
+            <enclosure url="https://persistent.oaistatic.com/40556.zip" length="420" sparkle:edSignature="{signature}"/>
+            <sparkle:deltas>
+              <enclosure url="https://updates.oaistatic.com/40556.delta" length="42" sparkle:edSignature="{signature}" sparkle:deltaFrom="36969"/>
+              <enclosure url="https://updates.oaistatic.com/40556-reverse.delta" length="30" sparkle:edSignature="{signature}" sparkle:deltaFrom="41015"/>
+            </sparkle:deltas></item>
+          <item><sparkle:version>41015</sparkle:version><sparkle:shortVersionString>26.1212.21740</sparkle:shortVersionString>
+            <enclosure url="https://persistent.oaistatic.com/41015.zip" length="420" sparkle:edSignature="{signature}"/>
+            <sparkle:deltas><enclosure url="https://updates.oaistatic.com/41015.delta" length="42" sparkle:edSignature="{signature}" sparkle:deltaFrom="40556" sparkle:deltaFromSparkleExecutableSize="7"/></sparkle:deltas></item>
+          </channel></rss>"#);
+        let checked = versions(&xml, "arm64", "14.1", "36969", &app).unwrap();
+        assert_eq!(checked["status"], "available");
+        assert_eq!(
+            checked["versions"],
+            json!([
+                {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
+                {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true}
+            ])
+        );
+        for (installed, file_name) in [("36969", "update.zip"), ("40556", "update.delta")] {
+            let archive = select_archive(&xml, "26.1212.21740", "41015", "arm64", installed, &app)
+                .unwrap();
+            assert_eq!(archive.file_name(), file_name);
+        }
+        let rollback = versions(&xml, "arm64", "14.1", "41015", &app).unwrap();
+        assert_eq!(rollback["status"], "rollback_available");
+        assert_eq!(rollback["versions"], json!([
+            {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true,"packageKind":"full","downgrade":true}
+        ]));
+        assert_eq!(
+            select_archive(&xml, "26.1209.41427", "40556", "arm64", "41015", &app)
+                .unwrap().file_name(),
+            "update.zip"
+        );
+        assert!(
+            select_archive(&xml.replace("40556.zip", "40556.dmg"), "26.1209.41427", "40556", "arm64", "41015", &app)
+                .is_err()
+        );
+        let no_package = versions(
+            &xml.replace(".zip", ".dmg"), "arm64", "14.1", "40000", &app,
+        ).unwrap();
+        assert_eq!(no_package["status"], "no_package");
+        assert_eq!(no_package["versions"][0]["build"], "41015");
+        assert_eq!(no_package["versions"][0]["canDownload"], false);
+        let wrong_base = xml.replace("deltaFromSparkleExecutableSize=\"7\"", "deltaFromSparkleExecutableSize=\"8\"");
+        assert_eq!(
+            versions(&wrong_base, "arm64", "14.1", "40556", &app).unwrap()["versions"][0]["packageKind"],
+            "full"
+        );
+        assert_eq!(
+            select_archive(&wrong_base, "26.1212.21740", "41015", "arm64", "40556", &app).unwrap().file_name(),
+            "update.zip"
+        );
+
+        let manager = UpdateManager::new(
+            app,
+            workspace.path().join("data"),
+            workspace.path().join("assets"),
+        );
+        manager.inner.lock().await.checked = Some(checked);
+        manager.begin(Some("41015"), &Value::Null).await.unwrap();
+        {
+            let inner = manager.inner.lock().await;
+            let selected = &inner.session.as_ref().unwrap().offer;
+            assert_eq!(selected["availableBuildVersion"], "41015");
+        }
+        manager.cancel().await.unwrap();
+
+        manager.inner.lock().await.checked = Some(rollback.clone());
+        assert!(manager.begin(None, &Value::Null).await.is_err());
+        manager.begin(Some("40556"), &Value::Null).await.unwrap();
+        {
+            let inner = manager.inner.lock().await;
+            let selected = &inner.session.as_ref().unwrap().offer;
+            assert_eq!(selected["availableBuildVersion"], "40556");
+        }
+        let cancelled = manager.cancel().await.unwrap().unwrap();
+        assert_eq!(cancelled["phase"], "cancelled");
+        assert_eq!(cancelled["available"], true);
+        assert_eq!(cancelled["versions"], rollback["versions"]);
+        assert!(manager.begin(None, &Value::Null).await.is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn rollback_restore_requires_the_original_installed_build() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = fixture_app(workspace.path());
+        let data = workspace.path().join("data");
+        let staged = data.join("codex-update/staged");
+        for (installed_build, keeps_candidate) in [
+            ("41015", true), ("40556", false), ("40999", false), ("40000", false)
+        ] {
+            tokio::fs::write(
+                app.join("Contents/Info.plist"),
+                format!(r#"<?xml version="1.0"?><plist version="1.0"><dict>
+                  <key>CFBundleShortVersionString</key><string>26.1212.1</string>
+                  <key>CFBundleVersion</key><string>{installed_build}</string>
+                </dict></plist>"#),
+            )
+            .await
+            .unwrap();
+            tokio::fs::create_dir_all(&staged).await.unwrap();
+            tokio::fs::write(
+                staged.join("metadata.json"),
+                json!({
+                    "version":1, "architecture":arch(), "availableVersion":"26.1209.41427",
+                    "availableBuildVersion":"40556", "installedBuildVersion":"41015",
+                }).to_string(),
+            )
+            .await
+            .unwrap();
+            let manager = UpdateManager::new(app.clone(), data.clone(), workspace.path().join("assets"));
+            let restored = manager.restore().await;
+            if keeps_candidate {
+                // This fixture omits the bundle. Restore reaches existing app verification for the matching source.
+                assert_eq!(restored.unwrap_err().code, "IO_ERROR");
+            } else {
+                restored.unwrap();
+            }
+            assert_eq!(staged.exists(), keeps_candidate);
+            assert!(manager.current().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_preserves_the_verified_update() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = fixture_app(workspace.path());
+        let manager = UpdateManager::new(
+            app.clone(),
+            workspace.path().join("data"),
+            workspace.path().join("assets"),
+        );
+        let staged = manager.root.join("staged");
+        tokio::fs::create_dir_all(&staged).await.unwrap();
+        let metadata = staged.join("metadata.json");
+        let original = r#"{"availableBuildVersion":"29513"}"#;
+        tokio::fs::write(&metadata, original).await.unwrap();
+        let ready = {
+            let old_update = StagedUpdate {
+                release: "26.1117.31558".into(),
+                build: "29513".into(),
+                downgrade: false,
+            };
+            let ready = old_update.ready_status("");
+            let mut inner = manager.inner.lock().await;
+            inner.checked = Some(versions(&feed(), "arm64", "14.1", "29000", &app).unwrap());
+            inner.status = Some(ready.clone());
+            inner.staged = Some(old_update);
+            ready
+        };
+        assert_eq!(manager.begin(None, &Value::Null).await.unwrap(), ready);
+        assert_eq!(
+            manager.begin(Some("29513"), &Value::Null).await.unwrap(),
+            ready
+        );
+        assert!(manager.begin(Some("41015"), &Value::Null).await.is_err());
+        assert_eq!(manager.current().await.unwrap(), ready);
+
+        // 缺少应用版本信息时，下载在启动传输之前失败。
+        let replacing = manager.begin(Some("30000"), &Value::Null).await.unwrap();
+        assert_eq!(replacing["phase"], "preparing");
+        assert_eq!(replacing["ready"], false);
+        assert!(replacing.get("stagedBuild").is_none());
+        let task = manager.inner.lock().await.task.take().unwrap();
+        task.await.unwrap();
+
+        let status = manager.current().await.unwrap();
+        assert_eq!(status["phase"], "ready");
+        assert_eq!(status["ready"], true);
+        assert_eq!(status["stagedBuild"], "29513");
+        assert!(status["message"]
+            .as_str()
+            .unwrap()
+            .contains("下载所选版本失败"));
+        assert_eq!(tokio::fs::read_to_string(metadata).await.unwrap(), original);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn verified_replacement_publishes_the_new_build() {
+        let workspace = tempfile::tempdir().unwrap();
+        let manager = UpdateManager::new(
+            workspace.path().join("fixture.app"),
+            workspace.path().join("data"),
+            workspace.path().join("assets"),
+        );
+        let staged = manager.root.join("staged");
+        tokio::fs::create_dir_all(&staged).await.unwrap();
+        let metadata_name = "metadata.json";
+        tokio::fs::write(
+            staged.join(metadata_name),
+            r#"{"availableBuildVersion":"29513"}"#,
+        )
+        .await
+        .unwrap();
+        let session = Session {
+            id: "replacement".into(),
+            offer: json!({"availableVersion":"26.1126.1","availableBuildVersion":"30000"}),
+            temporary: manager.root.join(".download-replacement"),
+            archive: None,
+            installed: None,
+            cancel: CancellationToken::new(),
+            retryable: false,
+        };
+        tokio::fs::create_dir(&session.temporary).await.unwrap();
+        let verified = r#"{"availableBuildVersion":"30000"}"#;
+        tokio::fs::write(session.temporary.join(metadata_name), verified)
+            .await
+            .unwrap();
+        manager.inner.lock().await.session = Some(session.clone());
+        manager
+            .publish_staged_update(&session, "26.1126.1".into(), "30000".into())
+            .await
+            .unwrap();
+
+        let status = manager.current().await.unwrap();
+        assert_eq!(status["ready"], true);
+        assert_eq!(status["stagedBuild"], "30000");
+        assert_eq!(
+            tokio::fs::read_to_string(staged.join(metadata_name))
+                .await
+                .unwrap(),
+            verified
+        );
+        assert!(!session.temporary.try_exists().unwrap());
+    }
+
     #[test]
     fn feed_rejects_external_entities_and_untrusted_downloads() {
+        let workspace = tempfile::tempdir().unwrap();
+        let app = fixture_app(workspace.path());
         assert!(
             document("<!DOCTYPE rss SYSTEM 'file:///etc/passwd'><rss><channel/></rss>").is_err()
         );
@@ -1194,7 +1742,8 @@ mod tests {
             "26.1126.1",
             "30000",
             "arm64",
-            "29000"
+            "29000",
+            &app,
         )
         .is_err());
     }
@@ -1241,11 +1790,10 @@ with open(target,'ab') as output:
             offer: json!({"availableVersion":"26.1126.1","availableBuildVersion":"30000"}),
             temporary: destination.clone(),
             archive: Some(Archive {
+                kind: ArchiveKind::Delta,
                 url: "https://updates.oaistatic.com/test.delta".into(),
                 length: 1_000_000,
                 signature: String::new(),
-                executable_size: None,
-                locales: Vec::new(),
             }),
             installed: Some(json!({})),
             cancel: CancellationToken::new(),
@@ -1302,7 +1850,9 @@ with open(target,'ab') as output:
                 .collect::<Vec<_>>(),
             vec![0, length]
         );
-        manager.cancel().await.unwrap();
+        let cancelled = manager.cancel().await.unwrap().unwrap();
+        assert_eq!(cancelled["available"], false);
+        assert_eq!(cancelled["versions"], json!([]));
         assert!(!destination.exists());
     }
 }

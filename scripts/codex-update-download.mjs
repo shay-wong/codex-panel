@@ -48,7 +48,6 @@ async function readCodexUpdateVersions(file, architecture, systemVersion, instal
   if (await xpath('count(/rss/channel)') !== '1') throw new Error('Codex 官方更新清单格式无效');
   const count = Number(await xpath('count(/rss/channel/item)'));
   const versions = [];
-  let hasNewerBuild = false;
   for (let index = 1; index <= count; index++) {
     const item = `/rss/channel/item[${index}]`;
     const fields = ['version', 'shortVersionString', 'hardwareRequirements', 'minimumSystemVersion'];
@@ -65,14 +64,13 @@ async function readCodexUpdateVersions(file, architecture, systemVersion, instal
     }
     targetVersion(version, build);
     if (BigInt(build) <= BigInt(installedBuild)) continue;
-    hasNewerBuild = true;
-    if (deltaCount === '1') versions.push({ version, build, verified: sourceVerified.has(`${architecture}:${version}:${build}`) });
+    versions.push({ version, build, verified: sourceVerified.has(`${architecture}:${version}:${build}`), canDownload: deltaCount === '1' });
   }
   versions.sort((left, right) => {
     const a = BigInt(left.build), b = BigInt(right.build);
     return a === b ? 0 : a > b ? -1 : 1;
   });
-  return { versions, hasNewerBuild, appcastXml: xml };
+  return { versions, appcastXml: xml };
 }
 
 // Download only the official delta from the installed build to the checked appcast offer.
@@ -266,11 +264,11 @@ export function createCodexUpdateDownload({ appPath, dataDirectory, getPlanType 
         const file = path.join(temporary, 'appcast.xml');
         await downloadFile({ url: appcastUrl(installed, architecture, systemVersion, beta, planType),
           destination: file, expectedLength: null, signal });
-        const { versions, hasNewerBuild, appcastXml } = await readCodexUpdateVersions(
+        const { versions, appcastXml } = await readCodexUpdateVersions(
           file, architecture, systemVersion, String(installed.CFBundleVersion), command);
-        return { installedVersion: installed.CFBundleShortVersionString,
-          ...(versions.length ? { status: 'available', versions, appcastXml }
-            : { status: hasNewerBuild ? 'no_delta' : 'up_to_date' }) };
+        const status = versions.some(version => version.canDownload) ? 'available'
+          : versions.length ? 'no_delta' : 'up_to_date';
+        return { status, installedVersion: installed.CFBundleShortVersionString, versions, appcastXml };
       } finally { await rm(temporary, { recursive: true, force: true }); }
     },
     start(offer) {
