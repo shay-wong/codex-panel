@@ -301,7 +301,7 @@ test("opening Panel preserves native selection and the titlebar", () => {
   assert.doesNotMatch(source, /node\.removeAttribute\("aria-current"\)/);
   assert.match(source, /syncNativeRailIcons\(\)/);
   assert.match(source, /restoreNativeRailIcons\(\)/);
-  assert.match(source, /destination\?\.getAttribute\("aria-current"\) !== "page"/);
+  assert.match(source, /destination\.getAttribute\("aria-current"\) !== "page"/);
   assert.match(source, /function onDocumentClick[\s\S]*event\.stopPropagation\(\)[\s\S]*nativeNavigator\.push\(/);
 });
 
@@ -1843,12 +1843,13 @@ test("Panel participates in the native memory router and restores its original m
   const start = source.indexOf("  function connectNativeNavigation()");
   const end = source.indexOf("  function scheduleRefresh()", start);
   const api = vm.runInNewContext(`(() => {
-    let nativeNavigator = null, detachNativeNavigation = null, lastNativeLocation = null, active = false, destroyed = false, lastNativeThreadId = "";
+    let nativeNavigator = null, detachNativeNavigation = null, lastNativeLocation = null, lastChatLocation = null, active = false, destroyed = false, lastNativeThreadId = "";
     const panelLocationKeys = new Set(); let pendingPanelNavigation = false, pendingPanelClose = null;
     const PANEL_ROUTE_STATE = "__codexPanel";
     const normalizeThreadId = value => value;
     const publishPendingThreadAssociation = () => {};
     const syncQuickPhrases = () => {};
+    const syncEntryState = () => {};
     const showPanel = () => { active = true; panel.hidden = false; native.hidden = true; };
     const closePanel = () => { active = false; panel.hidden = true; native.hidden = false; };
     ${source.slice(start, end)}
