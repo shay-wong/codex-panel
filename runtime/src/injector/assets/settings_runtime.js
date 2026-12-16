@@ -1,7 +1,7 @@
 function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog', 'page']) {
   const normalize = value => modes.includes(value) ? value : 'system';
   let mode = normalize(initialMode);
-  let homeActive = false;
+  let homeActive = true;
   const listeners = new Set();
   return {
     getSnapshot: () => mode,
@@ -12,15 +12,25 @@ function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog'
     },
     // 新版桌面仍提供完整侧栏和纯图标两种输出。只挂载一次原生导航，
     // 将会话部分送回可收起的左栏，图标部分留在工作区左侧。
-    splitSidebar(React, Sidebar, SidebarProvider, Usage, Footer, Profile) {
+    splitSidebar(React, Sidebar, SidebarProvider, Usage, Footer, Profile, sidebarArea) {
       const { createElement: h } = React;
       const width = 51;
       const Shell = React.createContext(null);
       const History = React.createContext(null);
-      const useWidth = slot => React.useSyncExternalStore(this.subscribe, this.getSnapshot) === "rail"
-        && slot?.panelSidebarProps ? width : 0;
+      this.isHome = location => sidebarArea(location) === "home";
+      const useHomeActive = () => React.useSyncExternalStore(this.subscribe, () => homeActive);
+      const useLayout = (slot, leading) => {
+        const layout = React.useSyncExternalStore(this.subscribe, this.getSnapshot);
+        const home = useHomeActive();
+        const railWidth = layout === "rail" && slot?.panelSidebarProps ? width : 0;
+        return {
+          railWidth,
+          inset: railWidth ? (leading?.width ?? 0) + railWidth : leading?.width,
+          historySlot: railWidth && (!home || leading) ? undefined : slot,
+        };
+      };
       const Home = ({ Row }) => {
-        const selected = React.useSyncExternalStore(this.subscribe, () => homeActive);
+        const selected = useHomeActive();
         const icon = h("svg", { className: "icon-leading", viewBox: "0 0 20 20", "aria-hidden": true },
           h("path", {
             d: "M2.08 8.75 3.33 7.76M17.92 8.75 16.67 7.76M3.33 7.76 7.52 4.45C9.64 2.78 10.36 2.78 12.48 4.45L16.67 7.76V14Q16.67 16.67 14 16.67H12.08V13.96a2.08 2.08 0 0 0-4.16 0v2.71H6Q3.33 16.67 3.33 14Z",
@@ -79,7 +89,7 @@ function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog'
         return React.cloneElement(top, null,
           React.Children.map(top.props.children, child => child === shortcuts ? group : child));
       }
-      return { Content, Home, InlineFooter, Panels, Floating, Shell, useWidth, width, historyTop };
+      return { Content, Home, InlineFooter, Panels, Floating, Shell, useLayout, width, historyTop };
     },
     subscribe(listener) {
       listeners.add(listener);

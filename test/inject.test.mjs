@@ -1854,7 +1854,7 @@ test("Panel participates in the native memory router and restores its original m
     const closePanel = () => { active = false; panel.hidden = true; native.hidden = false; };
     ${source.slice(start, end)}
     return { openPanel, leavePanel, closePanel, syncNativeNavigation, detach: () => detachNativeNavigation(), thread: () => lastNativeThreadId };
-  })()`, { document, panel, native });
+  })()`, { document, window: dom.window, panel, native });
   const visible = (isPanel, pathname) => {
     assert.equal(panel.hidden, !isPanel);
     assert.equal(native.hidden, isPanel);
@@ -2035,7 +2035,7 @@ test("Panel follows Data Router navigation without navigator.location and unsubs
     function syncQuickPhrases() {}
     ${source.slice(start, end)}
     return { openPanel, leavePanel, visible: () => active, detach: () => detachNativeNavigation() };
-  })()`, { document: { querySelector: () => surface } });
+  })()`, { document: { querySelector: () => surface }, window: {} });
   api.openPanel();
   assert.equal(api.visible(), false);
   await Promise.resolve();

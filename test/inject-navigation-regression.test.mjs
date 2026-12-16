@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 import { JSDOM } from "jsdom";
-import { act, createContext, createElement } from "react";
+import React, { act, createContext, createElement } from "react";
 import { createRoot } from "react-dom/client";
 
 const source = await readFile(
@@ -82,12 +82,15 @@ async function navigationHarness({ root, document, window }, { deferred = false,
     const normalizeThreadId = value => value;
     const publishPendingThreadAssociation = () => {};
     const syncQuickPhrases = () => {};
-    const syncEntryState = () => {};
-    const showPanel = () => { active = true; };
-    const closePanel = () => { active = false; };
+    const entry = null;
+    ${source.slice(source.indexOf("  function syncEntryState()"), source.indexOf("  function ensureEntry()"))}
+    const showPanel = () => { active = true; syncEntryState(); };
+    const closePanel = () => { active = false; syncEntryState(); };
     ${source.slice(start, end)}
-    return { openPanel, leavePanel, onDocumentClick, active: () => active };
-  })()`, { document });
+    connectNativeNavigation();
+    syncNativeNavigation();
+    return { openPanel, leavePanel, goHome, onDocumentClick, active: () => active };
+  })()`, { document, window });
   document.addEventListener("click", api.onDocumentClick, true);
   return {
     api, router, render, cachedDestinations,
@@ -98,6 +101,52 @@ async function navigationHarness({ root, document, window }, { deferred = false,
     ),
   };
 }
+
+test("the rail reserves chat history only on Home, including after native navigation and Panel", async () => {
+  const runtime = await readFile(new URL("../runtime/src/injector/assets/settings_runtime.js", import.meta.url), "utf8");
+  await withReactDom(async (dom) => {
+    const layout = vm.runInNewContext(`(${runtime})("rail", ["legacy", "rail"])`);
+    dom.window.__codexPanelSidebarLayoutV1__ = layout;
+    const area = ({ pathname, state }) => state?.sidebarArea ?? (pathname.startsWith("/c/") ? "home" : null);
+    const { useLayout } = layout.splitSidebar(React, null, null, null, null, null, area);
+    const { api, router } = await navigationHarness(dom);
+    const slot = { panelSidebarProps: {} };
+    const Workspace = ({ leading }) => {
+      const { historySlot, inset } = useLayout(slot, leading);
+      return createElement("main", { "data-inset": inset }, historySlot && "history");
+    };
+    const render = leading => act(() => dom.root.render(createElement(Workspace, { leading })));
+    const navigate = pathname => act(() => router.navigate({ pathname, search: "", hash: "" }));
+    const main = () => dom.document.querySelector("main");
+    await render();
+    await navigate("/c/chat");
+    assert.equal(main().textContent, "history");
+    await navigate("/space");
+    assert.equal(main().textContent, "");
+    assert.equal(main().dataset.inset, "51");
+    await act(() => router.navigate(-1));
+    assert.equal(main().textContent, "history");
+    await act(() => api.openPanel());
+    assert.equal(main().textContent, "");
+    await act(() => api.leavePanel());
+    assert.equal(main().textContent, "history");
+    await navigate("/plugins");
+    assert.equal(main().textContent, "");
+    await act(() => api.goHome());
+    assert.equal(router.state.location.pathname, "/c/chat");
+    assert.equal(main().textContent, "history");
+    await render({ width: 240 });
+    assert.equal(main().textContent, "");
+    assert.equal(main().dataset.inset, "291");
+    await navigate("/space");
+    await render();
+    for (const mode of ["legacy", "system"]) {
+      await act(() => layout.setMode(mode));
+      assert.equal(main().textContent, "history");
+      assert.equal(main().dataset.inset, undefined);
+    }
+  });
+});
 
 test("restoring a native destination does not restore Panel, while Back and Forward do", async () => {
   await withReactDom(async (dom) => {

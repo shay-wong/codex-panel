@@ -692,7 +692,7 @@
 
   function syncEntryState() {
     window.__codexPanelSidebarEntryV1__?.setOpen(active);
-    window.__codexPanelSidebarLayoutV1__?.setHomeActive?.(!active && !!lastChatLocation && lastNativeLocation === lastChatLocation);
+    window.__codexPanelSidebarLayoutV1__?.setHomeActive?.(!active && lastNativeLocation === lastChatLocation);
     if (!entry) return;
     if (entry.hasAttribute("data-selected") !== active) {
       entry.toggleAttribute("data-selected", active);
@@ -3079,7 +3079,8 @@
     if (location.state?.[PANEL_ROUTE_STATE] === true && panelLocationKeys.has(location.key)) {
       if (!active) showPanel();
     } else {
-      if (match || location.pathname === "/") lastChatLocation = location;
+      const home = window.__codexPanelSidebarLayoutV1__?.isHome?.(location) ?? (match || location.pathname === "/");
+      if (home) lastChatLocation = location;
       if (active) closePanel(false);
       else syncEntryState();
     }

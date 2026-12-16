@@ -592,6 +592,21 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
         .ok_or_else(unsupported)?;
     let content = props(sidebar_fn, "ObjectExpression", &["contextualNavigation"])?;
     let component = jsx_type(content)?;
+    // 复用原生侧栏按钮对当前路由的区域判断。功能页不一定有独立侧栏。
+    let home_check = unique(
+        ast.all(ast.root, |node| {
+            ast.kind(node) == "BinaryExpression"
+                && ast.child(node, "left").is_some_and(|left| ast.field(left, "value") == "home")
+                && ast.child(node, "right").is_some_and(|right| {
+                    call(ast, right)
+                        && matches!(ast.array(right, "arguments").as_slice(), [location] if call(ast, ast.value(*location)))
+                })
+        }),
+        "无法识别原生侧栏的主页判断",
+    )?;
+    let area = ast.child(home_check, "right")
+        .and_then(|check| ast.child(check, "callee"))
+        .ok_or_else(unsupported)?;
     // 原生图标和会话导航都从侧边栏 Provider 读取桌面组件。
     let container = unique(
         ast.all(sidebar_fn, |node| {
@@ -707,16 +722,16 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
     let destinations = ast.text(assigned(menu)?);
     let mut changes = vec![
         Edit { start: insert, end: insert, text: format!(
-            "const panelSidebarSplit=globalThis.__codexPanelSidebarLayoutV1__.splitSidebar({react},{},{},{},{},{});",
+            "const panelSidebarSplit=globalThis.__codexPanelSidebarLayoutV1__.splitSidebar({react},{},{},{},{},{},{});",
             ast.text(component), ast.text(provider), ast.text(usage_component),
-            ast.text(jsx_type(footer)?), ast.text(jsx_type(profile)?)
+            ast.text(jsx_type(footer)?), ast.text(jsx_type(profile)?), ast.text(area)
         ) },
         Edit { start: ast.start(slot_props) + 1, end: ast.start(slot_props) + 1,
             text: format!("panelSidebarProps:{},", ast.text(sidebar_props)) },
-        // 原生功能页提供自己的侧栏时，外壳只为该侧栏预留宽度，图标仍使用原始导航。
+        // 图标栏始终使用原始导航，只有会话栏参与原生外壳的展开、收起和宽度计算。
         replace(slot, "panelOriginalSlot".into()),
         after_declaration(ast, declaration(ast, slots).ok_or_else(unsupported)?, format!(
-            "const panelRailWidth=panelSidebarSplit.useWidth(panelOriginalSlot),panelInset=panelRailWidth?({0}?.width??0)+panelRailWidth:{0}?.width,{1}=panelRailWidth&&{0}?void 0:panelOriginalSlot;",
+            "const {{railWidth:panelRailWidth,inset:panelInset,historySlot:{1}}}=panelSidebarSplit.useLayout(panelOriginalSlot,{0});",
             ast.text(leading), ast.text(slot)
         ))?,
         Edit { start: ast.start(row)+1, end: ast.start(row)+1,
