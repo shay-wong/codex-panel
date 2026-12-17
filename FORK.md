@@ -466,7 +466,7 @@ macOS 文件预览的「打开」按钮在 Finder 图标请求失败时，使用
 
 ### Tauri/Rust Codex Panel 桌面管理器
 
-- 普通窗口尺寸记忆（长期保留）：`src-tauri/src/main.rs` 在主窗口 Resized 时按显示器比例换算逻辑宽高。`remember_window_size` 立即更新偏好，连续调整共用一个后台任务，停止约 300 毫秒后通过 `update_preferences` 原子写入最新偏好。关窗和正常退出时保留即时写入。启动时恢复普通窗口尺寸，最大化、全屏和临时弹窗不覆盖尺寸。macOS 重装时，`scripts/install-macos-launcher.mjs` 的 `stopInstalledLauncher` 按可执行路径确认进程，向对应 PID 发出 AppKit 退出请求，由 `src-tauri/src/macos_exit.rs` 转入正常退出并保存尺寸，再清理残余服务。隔离 AppKit 窗口验证调整尺寸后直接调用安装脚本的退出函数，重开保留尺寸。字段 `windowSize` 默认缺省，旧配置保持兼容；测试 `launcher_window_size_round_trips_preferences` 使用隔离临时目录验证缩放、读写与旧偏好保留。来源定位 `git log -S'LauncherWindowSize' -- src-tauri/src/main.rs`；上游提供等价窗口尺寸恢复后可吸收。用户说明见中英文 README 与 `docs/fork-capabilities.md`。
+- 普通窗口尺寸记忆（长期保留）：`src-tauri/src/main.rs` 收到主窗口 Resized 后推迟保存，连续调整共用一个后台任务。macOS 事件可能携带上一次的尺寸。停止约 300 毫秒后，`remember_window_size` 在主线程读取窗口实际尺寸，按显示器比例换算逻辑宽高，再由后台通过 `update_preferences` 原子写入偏好。隐藏窗口和正常退出前也会回读尺寸。启动时恢复普通窗口尺寸，最大化、全屏和临时弹窗不覆盖尺寸。macOS 重装时，`scripts/install-macos-launcher.mjs` 的 `stopInstalledLauncher` 按可执行路径确认进程，向对应 PID 发出 AppKit 退出请求，由 `src-tauri/src/macos_exit.rs` 转入正常退出并保存尺寸，再清理残余服务。隔离 AppKit 窗口验证调整尺寸后直接调用安装脚本的退出函数，重开保留尺寸。字段 `windowSize` 默认缺省，旧配置保持兼容；测试 `launcher_window_size_round_trips_preferences` 使用隔离临时目录验证缩放、读写与旧偏好保留。来源定位 `git log -S'LauncherWindowSize' -- src-tauri/src/main.rs`；上游提供等价窗口尺寸恢复后可吸收。用户说明见中英文 README 与 `docs/fork-capabilities.md`。
 
 - 菜单收起问题诊断（维护用途，定位后评估删除）：`src-tauri/src/menu_diagnostics.rs` 通过 AppKit 通知观察本进程菜单的开始/结束跟踪及原生动作发送，不替换 delegate 或关闭逻辑；日志带毫秒时间、PID、菜单对象标识。`main.rs` 记录菜单回调、异步操作、阻塞错误弹窗与菜单跟踪期间状态刷新的成对 span/耗时，启动记录版本与平台。前缀 `[menu-diagnostic]`，沿用现有日志路径，不记录任务内容、凭据或错误正文。验证：隔离 macOS `cargo check` 与原生通知投递/日志探针；真实无法收起问题仍待对方复现。
 

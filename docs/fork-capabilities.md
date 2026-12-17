@@ -321,9 +321,9 @@ Open **偏好设置 → 模型与高级** and enable **移除账号额度不足�
 
 Validation includes the 26.917.71314 module rewrite and syntax check, old/new submission-state checks, and a renamed-symbol/hash fixture with immediate toggle changes. Earlier 26.917.51856 validation also covered module replacement and restoration in a disposable Chromium 153 browser. The injector logs when the replacement module actually executes. Sending in the signed-in ChatGPT application still requires user verification.
 
-Panel saves the window size about 300 ms after you stop resizing, even while the window stays open. It restores that size on the next launch, including after a local reinstall. Maximized and full-screen windows leave the saved size unchanged.
+Panel reads and saves the actual window size about 300 ms after you stop resizing. Closing the window or quitting sooner also saves the new size. It restores that size on the next launch, including after a local reinstall. Maximized and full-screen windows leave the saved size unchanged.
 
-调整 Panel 窗口大小后，停止拖动约 300 毫秒就会自动保存，无需关窗。下次启动或本地重装后会恢复这个尺寸。最大化和全屏不会覆盖普通窗口的大小。
+停止拖动约 300 毫秒后，Panel 会读取并保存窗口的实际大小。调整后立即关窗或退出也会保存。下次启动或本地重装后会恢复这个尺寸。最大化和全屏不会覆盖普通窗口的大小。
 
 On macOS, the explicit `npm run codex:install` command builds a standalone runtime under `~/Library/Application Support/Codex Panel`, creates or refreshes `~/Applications/Codex Panel.app`, and removes only older launcher installations carrying a Codex Panel ownership marker. Plain `npm ci` continues to install project dependencies without writing user-level integrations. The installed product is the upstream Tauri/Rust desktop foundation under the unchanged `Codex Panel` name; the former SwiftPM launcher is no longer a product or build path.
 

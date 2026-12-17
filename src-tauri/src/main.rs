@@ -762,20 +762,31 @@ fn save_window_size(state: &LauncherState) {
     }
 }
 
-fn remember_window_size(state: &Arc<LauncherState>, size: LauncherWindowSize) {
+fn remember_window_size(state: &LauncherState, window: &tauri::Window) -> bool {
+    if window.is_maximized().unwrap_or(true) || window.is_fullscreen().unwrap_or(true) {
+        return false;
+    }
+    let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        return false;
+    };
+    let size = size.to_logical::<f64>(scale);
+    let size = LauncherWindowSize { width: size.width, height: size.height };
     let mut preferences = state.preferences.lock().unwrap();
     if !size.valid() || preferences.window_size == Some(size) {
-        return;
+        return false;
     }
     preferences.window_size = Some(size);
-    drop(preferences);
+    true
+}
 
+fn schedule_window_size_save(state: &Arc<LauncherState>, window: &tauri::Window) {
     // 同一次拖动只启动一个保存任务，后续尺寸变化只推迟写入时间。
     let deadline = Instant::now() + Duration::from_millis(300);
     if state.window_size_save_at.lock().unwrap().replace(deadline).is_some() {
         return;
     }
     let state = Arc::clone(state);
+    let window = window.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut next = deadline;
         loop {
@@ -790,7 +801,12 @@ fn remember_window_size(state: &Arc<LauncherState>, size: LauncherWindowSize) {
                 None => return,
             }
         }
-        save_window_size(&state);
+        // macOS 的 Resized 可能仍携带上一次的尺寸。拖动停止后再读取窗口实际大小。
+        let _ = window.clone().run_on_main_thread(move || {
+            if remember_window_size(&state, &window) {
+                tauri::async_runtime::spawn_blocking(move || save_window_size(&state));
+            }
+        });
     });
 }
 
@@ -4478,24 +4494,20 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
-                    WindowEvent::Resized(size) => {
-                        if window.is_maximized().unwrap_or(true) || window.is_fullscreen().unwrap_or(true) {
-                            return;
-                        }
-                        if let (Some(state), Ok(scale)) = (window.try_state::<Arc<LauncherState>>(), window.scale_factor()) {
-                            let size = size.to_logical::<f64>(scale);
-                            let size = LauncherWindowSize { width: size.width, height: size.height };
-                            remember_window_size(state.inner(), size);
+                    WindowEvent::Resized(_) => {
+                        if let Some(state) = window.try_state::<Arc<LauncherState>>() {
+                            schedule_window_size_save(state.inner(), window);
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        let _ = window.hide();
                         if let Some(state) = window.try_state::<Arc<LauncherState>>() {
                             let state = Arc::clone(state.inner());
                             state.window_size_save_at.lock().unwrap().take();
+                            remember_window_size(&state, window);
                             tauri::async_runtime::spawn_blocking(move || save_window_size(&state));
                         }
+                        let _ = window.hide();
                     }
                     #[cfg(target_os = "macos")]
                     WindowEvent::ThemeChanged(theme) => {
@@ -4914,6 +4926,10 @@ fn main() {
                 if code != Some(tauri::RESTART_EXIT_CODE) && state.update_installing.load(Ordering::SeqCst) {
                     api.prevent_exit();
                     return;
+                }
+                if let Some(window) = app_handle.get_window("main") {
+                    state.window_size_save_at.lock().unwrap().take();
+                    remember_window_size(state.inner(), &window);
                 }
                 // 更新安装已在工作线程停止服务；其重启不能再被普通退出流程拦截。
                 if code == Some(tauri::RESTART_EXIT_CODE) && state.update_installing.load(Ordering::SeqCst) {
