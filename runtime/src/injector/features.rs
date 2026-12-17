@@ -728,21 +728,21 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
         ) },
         Edit { start: ast.start(slot_props) + 1, end: ast.start(slot_props) + 1,
             text: format!("panelSidebarProps:{},", ast.text(sidebar_props)) },
-        // 图标栏始终使用原始导航，只有会话栏参与原生外壳的展开、收起和宽度计算。
+        // 图标栏常驻。会话和功能页导航共用原生可折叠左栏，固定的 leadingSidebarSlot 独立保留。
         replace(slot, "panelOriginalSlot".into()),
         after_declaration(ast, declaration(ast, slots).ok_or_else(unsupported)?, format!(
-            "const {{railWidth:panelRailWidth,inset:panelInset,historySlot:{1}}}=panelSidebarSplit.useLayout(panelOriginalSlot,{0});",
+            "const panelLayout=panelSidebarSplit.useLayout(panelOriginalSlot,{0}),{{inset:panelInset,leftSlot:{1}}}=panelLayout;",
             ast.text(leading), ast.text(slot)
         ))?,
         Edit { start: ast.start(row)+1, end: ast.start(row)+1,
             text: r#"style:{"--codex-panel-rail-width":panelSidebarSplit.width+"px"},"#.into() },
-        replace(frame_content, format!("{react}.createElement(panelSidebarSplit.Shell.Provider,{{value:{{slot:panelOriginalSlot,rail:panelRailWidth,floating:{}}}}},{})",
-            ast.text(floating),ast.text(frame_content))),
+        replace(frame_content, format!("{react}.createElement(panelSidebarSplit.Shell.Provider,{{value:{{...panelLayout,slot:panelOriginalSlot,floating:{}}}}},{})",
+            ast.text(floating), ast.text(frame_content))),
         replace(preview, format!("{react}.createElement(panelSidebarSplit.Floating)")),
         replace(left, format!("{react}.createElement(panelSidebarSplit.Panels,null,{})",ast.text(left))),
         replace(component, "panelSidebarSplit.Content".into()),
         replace(usage_component, "panelSidebarSplit.InlineFooter".into()),
-        replace(rail_children, format!("[{react}.createElement(panelSidebarSplit.Home,{{Row:{}}}),{destinations}]", ast.text(destination))),
+        replace(rail_children, format!("{react}.createElement(panelSidebarSplit.RailItems,{{Row:{},shortcuts:{destinations}}})", ast.text(destination))),
         replace(shortcuts, format!(
             "{}?panelSidebarSplit.historyTop({},{destinations}):{}",
             ast.text(callback), ast.text(shortcuts), ast.text(shortcuts)

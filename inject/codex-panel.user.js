@@ -426,7 +426,16 @@
         margin-inline-start: var(--codex-panel-rail-width);
       }
       [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) [data-testid="app-shell-floating-left-panel"] {
-        padding-inline-start: var(--codex-panel-rail-width);
+        /* 移动整个浮层，避免原生 ::before 的鼠标响应区盖住图标。 */
+        left: var(--codex-panel-rail-width);
+      }
+      [data-app-shell-frame]:has([data-codex-panel-can-toggle="false"]) [data-app-shell-sidebar-trigger="true"] {
+        display: none;
+      }
+      [data-app-shell-frame][data-app-shell-application-menu-bar="false"]
+        [data-app-shell-workspace-row]:has(> [data-codex-panel-rail])
+        > [data-app-shell-leading-sidebar] [data-plugin-contextual-sidebar] {
+        padding-block-start: var(--app-shell-titlebar-height);
       }
       /* Codex gives contextual panes their own column beside the main content. */
       [data-app-shell-workspace-row]:is([${HOST_ATTRIBUTE}="true"], :has([${HOST_ATTRIBUTE}="true"])) > [data-app-shell-leading-sidebar] {
@@ -692,7 +701,7 @@
 
   function syncEntryState() {
     window.__codexPanelSidebarEntryV1__?.setOpen(active);
-    window.__codexPanelSidebarLayoutV1__?.setHomeActive?.(!active && lastNativeLocation === lastChatLocation);
+    window.__codexPanelSidebarLayoutV1__?.setSidebarLocation?.(active ? null : lastNativeLocation);
     if (!entry) return;
     if (entry.hasAttribute("data-selected") !== active) {
       entry.toggleAttribute("data-selected", active);
@@ -3124,6 +3133,11 @@
     nativeNavigator.push({ pathname, search, hash }, state);
   }
 
+  function openSidebarPage(pathname, search) {
+    if (active || !connectNativeNavigation()) return;
+    nativeNavigator.push({ pathname, search, hash: "" });
+  }
+
   function onDocumentClick(event) {
     const destination = event.target?.closest?.(':is(nav[data-app-navigation-rail], #app-shell-sidebar) [data-sidebar-destination], [data-codex-panel-rail] .sidebar-item[aria-current="page"]');
     if (!destination || destination.getAttribute("data-sidebar-destination") === NATIVE_PANEL_DESTINATION_ID) return;
@@ -5013,6 +5027,7 @@
     refresh,
     reloadFrame,
     goHome,
+    openSidebarPage,
     open: openPanel,
     close: leavePanel,
     destroy,

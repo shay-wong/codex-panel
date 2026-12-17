@@ -89,7 +89,7 @@ async function navigationHarness({ root, document, window }, { deferred = false,
     ${source.slice(start, end)}
     connectNativeNavigation();
     syncNativeNavigation();
-    return { openPanel, leavePanel, goHome, onDocumentClick, active: () => active };
+    return { openPanel, leavePanel, goHome, openSidebarPage, onDocumentClick, active: () => active };
   })()`, { document, window });
   document.addEventListener("click", api.onDocumentClick, true);
   return {
@@ -105,15 +105,19 @@ async function navigationHarness({ root, document, window }, { deferred = false,
 test("the rail reserves chat history only on Home, including after native navigation and Panel", async () => {
   const runtime = await readFile(new URL("../runtime/src/injector/assets/settings_runtime.js", import.meta.url), "utf8");
   await withReactDom(async (dom) => {
-    const layout = vm.runInNewContext(`(${runtime})("rail", ["legacy", "rail"])`);
+    const layout = vm.runInNewContext(`(${runtime})("rail", ["legacy", "rail"])`, {
+      document: dom.document, URLSearchParams, globalThis: dom.window,
+    });
     dom.window.__codexPanelSidebarLayoutV1__ = layout;
-    const area = ({ pathname, state }) => state?.sidebarArea ?? (pathname.startsWith("/c/") ? "home" : null);
+    const area = ({ pathname }) => pathname.startsWith("/c/") ? "home"
+      : ({ "/space": "space", "/scheduled": "scheduled", "/review": "code-review" })[pathname] ?? null;
     const { useLayout } = layout.splitSidebar(React, null, null, null, null, null, area);
     const { api, router } = await navigationHarness(dom);
+    dom.window.__codexPanelInjection__ = api;
     const slot = { panelSidebarProps: {} };
     const Workspace = ({ leading }) => {
-      const { historySlot, inset } = useLayout(slot, leading);
-      return createElement("main", { "data-inset": inset }, historySlot && "history");
+      const { leftSlot, navigation, inset, canToggle } = useLayout(slot, leading);
+      return createElement("main", { "data-inset": inset, "data-toggle": canToggle }, leftSlot && (navigation ?? "history"));
     };
     const render = leading => act(() => dom.root.render(createElement(Workspace, { leading })));
     const navigate = pathname => act(() => router.navigate({ pathname, search: "", hash: "" }));
@@ -121,8 +125,10 @@ test("the rail reserves chat history only on Home, including after native naviga
     await render();
     await navigate("/c/chat");
     assert.equal(main().textContent, "history");
+    assert.equal(main().dataset.toggle, "true");
     await navigate("/space");
-    assert.equal(main().textContent, "");
+    assert.equal(main().querySelector("nav").getAttribute("aria-label"), "Space");
+    assert.equal(main().dataset.toggle, "true");
     assert.equal(main().dataset.inset, "51");
     await act(() => router.navigate(-1));
     assert.equal(main().textContent, "history");
@@ -130,12 +136,30 @@ test("the rail reserves chat history only on Home, including after native naviga
     assert.equal(main().textContent, "");
     await act(() => api.leavePanel());
     assert.equal(main().textContent, "history");
-    await navigate("/plugins");
-    assert.equal(main().textContent, "");
+    for (const [path, label, search] of [
+      ["/scheduled", "Automations", "?view=manage"], ["/plugins", "Customize", "?tab=skills"],
+    ]) {
+      await navigate(path);
+      assert.equal(main().querySelector("nav").getAttribute("aria-label"), label);
+      assert.equal(main().dataset.toggle, "true");
+      await act(() => main().querySelector("button:last-child").click());
+      assert.equal(router.state.location.search, search);
+      await act(() => api.openPanel());
+      assert.equal(main().dataset.toggle, "false");
+      assert.equal(main().textContent, "");
+      await act(() => api.leavePanel());
+      assert.equal(main().dataset.toggle, "true");
+    }
+    for (const path of ["/review", "/activity", "/settings", "/plugins/example/app/tool"]) {
+      await navigate(path);
+      assert.equal(main().dataset.toggle, "false");
+      assert.equal(main().textContent, "");
+    }
     await act(() => api.goHome());
     assert.equal(router.state.location.pathname, "/c/chat");
     assert.equal(main().textContent, "history");
     await render({ width: 240 });
+    assert.equal(main().dataset.toggle, "false");
     assert.equal(main().textContent, "");
     assert.equal(main().dataset.inset, "291");
     await navigate("/space");
@@ -145,6 +169,33 @@ test("the rail reserves chat history only on Home, including after native naviga
       assert.equal(main().textContent, "history");
       assert.equal(main().dataset.inset, undefined);
     }
+  });
+});
+
+test("the rail selects only one of Home, Space and Sites inside More", async () => {
+  const runtime = await readFile(new URL("../runtime/src/injector/assets/settings_runtime.js", import.meta.url), "utf8");
+  await withReactDom(async ({ document, root }) => {
+    const layout = vm.runInNewContext(`(${runtime})("rail", ["legacy", "rail"])`, { document });
+    const { Shell, RailItems } = layout.splitSidebar(React);
+    const Row = ({ item }) => createElement("button", {
+      "aria-current": item.isCurrentDestination ? "page" : undefined,
+    }, item.id);
+    const Menu = ({ availableDestinations: [space, sites] }) =>
+      createElement("nav", null, createElement(Row, { item: space }), createElement(Row, {
+        item: { id: "more", isCurrentDestination: sites.isCurrentDestination },
+      }));
+    const selected = async (hasHistory, onSites) => {
+      const shortcuts = createElement(Menu, { availableDestinations: [
+        { id: "builtin:space", isCurrentDestination: true },
+        { id: "builtin:sites", isCurrentDestination: onSites },
+      ] });
+      await act(() => root.render(createElement(Shell.Provider, { value: { hasHistory } },
+        createElement(RailItems, { Row, shortcuts }))));
+      return Array.from(document.querySelectorAll('[aria-current="page"]'), button => button.textContent);
+    };
+    assert.deepEqual(await selected(false, false), ["builtin:space"]);
+    assert.deepEqual(await selected(false, true), ["more"]);
+    assert.deepEqual(await selected(true, true), ["builtin:home"]);
   });
 });
 
