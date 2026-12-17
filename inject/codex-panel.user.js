@@ -1904,15 +1904,44 @@
     if (mode !== "plan" && mode !== "default") return;
     const root = composer.closest("[data-codex-composer-root]");
     if (!root) throw new Error("Codex 中找不到当前对话输入框");
+    const expected = mode === "plan";
+    const deadline = Date.now() + 8_000;
+    // 新版把计划命令放在编辑器旁。快捷键也可能插入 Plan 技能，直接走原生模式切换并回读。
+    const planCommand = () => {
+      for (let fiber = currentComposerFiber(composer); fiber; fiber = fiber.return) {
+        const props = fiber.sibling?.memoizedProps;
+        if (typeof props?.onEnablePlanMode === "function" && typeof props.modeControls?.setSelectedMode === "function") {
+          return props;
+        }
+        if (fiber.stateNode === root) break;
+      }
+    };
+    let command = planCommand();
+    if (command) {
+      let requested = false;
+      while (Date.now() < deadline) {
+        const controls = command?.modeControls;
+        if (controls && !controls.isLoading) {
+          if (controls.isPlanMode === expected) return;
+          if (!requested && (!expected || controls.hasPlanMode && command.providePlanCommand !== false)) {
+            composer.focus();
+            if (expected) command.onEnablePlanMode();
+            controls.setSelectedMode(expected ? "plan" : controls.hasDefaultMode ? "default" : null);
+            requested = true;
+          }
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 40));
+        command = planCommand();
+      }
+      throw new Error(expected ? "Codex 没有切换到计划模式" : "Codex 没有退出计划模式");
+    }
     const planLabels = ["Plan", "计划", "計劃", "方案"];
     const isPlanMode = () => Array.from(root.querySelectorAll("button[aria-label]"))
       .some((button) => planLabels.includes(button.getAttribute("aria-label"))
         && isInteractiveElement(button));
-    const expected = mode === "plan";
     if (isPlanMode() === expected) return;
     composer.focus();
     dispatchHostMessage({ type: "run-command", id: "composer.togglePlanMode" });
-    const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
       if (isPlanMode() === expected) return;
       await new Promise((resolve) => window.setTimeout(resolve, 40));
@@ -3424,13 +3453,20 @@
     });
   }
 
-  function* quickPhraseComposerProps(root = quickPhraseComposer()) {
-    const editor = root?.querySelector('[data-codex-composer="true"][contenteditable="true"]');
-    // shortcut: uses the native React composer contract; update when Codex changes its editor.
+  function currentComposerFiber(editor) {
     let owner = editor;
     while (owner && !Object.keys(owner).some(key => key.startsWith("__reactFiber$"))) owner = owner.parentElement;
     const fiberKey = owner && Object.keys(owner).find(key => key.startsWith("__reactFiber$"));
-    for (let fiber = owner?.[fiberKey]; fiber; fiber = fiber.return) {
+    const fiber = owner?.[fiberKey];
+    // DOM 保存的引用可能仍指向上一次提交，模式切换后从当前树读取状态。
+    let tree = fiber;
+    while (tree?.return) tree = tree.return;
+    return fiber?.alternate && tree.alternate && tree.stateNode?.current === tree.alternate ? fiber.alternate : fiber;
+  }
+
+  function* quickPhraseComposerProps(root = quickPhraseComposer()) {
+    const editor = root?.querySelector('[data-codex-composer="true"][contenteditable="true"]');
+    for (let fiber = currentComposerFiber(editor); fiber; fiber = fiber.return) {
       yield fiber.memoizedProps;
     }
   }

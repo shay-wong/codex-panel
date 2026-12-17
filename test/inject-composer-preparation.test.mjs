@@ -27,6 +27,17 @@ function composerHarness(t, {
   const editor = document.getElementById("visible");
   editor.getClientRects = () => [{ width: 300, height: 80 }];
   const messages = [], requests = [], modes = [], navigation = [];
+  // Build 42668 可以把快捷命令交给 Plan 技能，当前输入框也不一定显示模式徽标。
+  const plan = { providePlanCommand: true, onEnablePlanMode: () => modes.push("enable") };
+  plan.modeControls = {
+    isPlanMode: false, hasPlanMode: true, isLoading: true,
+    setSelectedMode(mode) {
+      assert.equal(this.isLoading, false);
+      modes.push(mode);
+      plan.modeControls = { ...this, isPlanMode: mode === "plan" };
+    },
+  };
+  editor.__reactFiber$fixture = { return: { sibling: { memoizedProps: plan } } };
   let selectedProjectId = "";
   const created = Promise.withResolvers();
   let threadId = bound ? "existing-thread" : "";
@@ -45,6 +56,8 @@ function composerHarness(t, {
     ${functionsBetween("  function restorePendingThreadAssociation()", "  restorePendingThreadAssociation();")}
     ${functionsBetween("  function markPendingThreadAssociationSubmitted(event)", "  function dispatchHostMessage(message)")}
     ${functionsBetween("  async function waitForPreparedComposer(", "  async function waitForNativeProject(")}
+    ${functionsBetween("  function currentComposerFiber(", "  function* quickPhraseComposerProps(")}
+    ${functionsBetween("  async function selectNativeCollaborationMode(", "  async function createThreadForTask(")}
     ${functionsBetween("  async function createThreadForTask(payload)", "  function buildAutomationHostPayload(payload)")}
     return {
       prepare: createThreadForTask,
@@ -59,7 +72,7 @@ function composerHarness(t, {
     window: {
       localStorage: dom.window.localStorage,
       electronBridge: { sendMessageFromView() {} },
-      setTimeout: (callback, delay) => { now += delay; callback(); },
+      setTimeout: (callback, delay) => { now += delay; plan.modeControls.isLoading = false; callback(); },
     },
     PENDING_THREAD_ASSOCIATION_KEY: "fixture-pending",
     THREAD_ASSOCIATION_TIMEOUT_MS: 60_000,
@@ -86,12 +99,9 @@ function composerHarness(t, {
     openThread: async () => {},
     isTrustedPanelOrigin: () => true,
     findThreadRow: () => null, findThreadRowInProject: () => null,
-    selectNativeCollaborationMode: async (mode, selected) => {
-      assert.equal(selected, editor, "mode changes must target the visible composer");
-      modes.push(mode);
-    },
     requestHostTaskComposerPrefill: async ({ instruction, skills }) => {
-      assert.deepEqual(modes, ["plan"], "select mode before making the draft available to send");
+      assert.deepEqual(modes, ["enable", "plan"], "select mode on the visible composer before prefilling");
+      assert.equal(plan.modeControls.isPlanMode, true);
       if (!sharedPlanning) assert.equal(api.pending()?.composer, editor, "track submission before host prefill completes");
       for (const skill of skills) {
         const mention = document.createElement("span");

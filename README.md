@@ -95,7 +95,7 @@ Jira conversation binding, planning initialization, and chat model selection use
 
 
 Continue planning recognizes the active native conversation even when the window URL remains unchanged. During manual execution, the detail action follows the board's conversation activity and opens the existing conversation. Tasks with an existing conversation hide the new-conversation shortcut.
-Planning and manual execution recognize the visible Codex run-location label, so hidden responsive text no longer blocks composer prefill.
+Planning and manual execution recognize the visible Codex run-location label, so hidden responsive text no longer blocks composer prefill. When planning requires Plan mode, Panel confirms the mode in the active composer before filling in the skills and instructions. You send the draft manually.
 Local task drafts use the visible composer and retain conversation linking when sent immediately after prefill, without reporting a missing Skill after successful submission.
 An ordinary issue in **Global** opens a draft without a Codex project for its first planning conversation. On macOS, **Plan with AI** uses the installed user copy of `manage-panel` when preparing the draft. Review it in Codex and send it when ready. See [task planning](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues).
 If navigation rebuilds the composer or an unsent draft is restored, Enter and Send recover the matching issue association and continue normal conversation naming and confirmation.
