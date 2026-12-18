@@ -216,10 +216,10 @@ it("keeps launcher feedback, live status and global preferences working through 
     { version: "26.1111.71704", build: "29030", verified: false },
   ] });
   const versionPicker = screen.getByRole("combobox", { name: "目标版本" });
-  expect(versionPicker.textContent).toContain("26.1117.31558 · Build 29513 · 已验证源码适配");
+  expect(versionPicker.textContent).toContain("26.1117.31558 · Build 29513");
   expect(button("downloadCodexUpdate").getAttribute("aria-label")).toBe("下载更新");
   fireEvent.keyDown(versionPicker, { key: "Enter" });
-  fireEvent.click(screen.getByRole("option", { name: "26.1111.71704 · Build 29030" }));
+  fireEvent.click(screen.getByRole("option", { name: /Build 29030.*未验证.*增量包/ }));
   await click(button("downloadCodexUpdate"));
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("download_codex_update", { targetBuild: "29030" });
@@ -230,9 +230,9 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(screen.getByText("最新版本 26.1212.21740 · Build 41015 · 无可用更新包")).toBeTruthy();
   expect(versionPicker.textContent).toContain("26.1209.41427 · Build 40556");
   fireEvent.keyDown(versionPicker, { key: "Enter" });
-  const unavailable = screen.getByRole("option", { name: "26.1212.21740 · Build 41015 · 无可用更新包" });
+  const unavailable = screen.getByRole("option", { name: /Build 41015.*未验证.*无可用更新包/ });
   expect(unavailable.getAttribute("aria-disabled")).toBe("true");
-  fireEvent.click(screen.getByRole("option", { name: "26.1209.41427 · Build 40556" }));
+  fireEvent.click(screen.getByRole("option", { name: /26\.1209\.41427\s*Build 40556/ }));
   await click(button("downloadCodexUpdate"));
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("download_codex_update", { targetBuild: "40556" });
@@ -245,7 +245,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   expect(versionPicker.textContent).toBe("未获取当前版本");
   fireEvent.keyDown(versionPicker, { key: "Enter" });
-  expect(screen.getByRole("option", { name: "26.1212.21740 · Build 41015 · 无可用更新包" }).getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("option", { name: /Build 41015.*未验证.*无可用更新包/ }).getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
   await publish({ codexUpdateAvailable: true, codexUpdateVersions: [latest, reachable] });
 
@@ -286,12 +286,12 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   expect(button("installCodexUpdate")).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("combobox", { name: "目标版本" }), { key: "Enter" });
-  expect(screen.getByRole("option", { name: "当前版本 · 26.1209.41012 · Build 40200" }).getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("option", { name: /26\.1209\.41012\s*Build 40200.*当前版本/ }).getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
   const other = { version: "26.1209.32027", build: "39845", verified: false, canDownload: true };
   const unavailableBetween = { version: "26.1209.40545", build: "39700", verified: false, canDownload: false };
-  const fullPackage = { ...latest, canDownload: true, packageKind: "full" as const };
+  const fullPackage = { ...latest, canDownload: true, packageKind: "full" as const, packageSize: 1_270_000_000, adaptation: "partial" as const };
   const stagedOnly = { ...reachable, canDownload: false };
   await publish({ codexUpdateStagedBuild: "40556", codexUpdateVersions: [stagedOnly] });
   await click(button("checkCodexUpdates"));
@@ -311,13 +311,13 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   fireEvent.keyDown(stagedPicker, { key: "Enter" });
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
-    "26.1212.21740 · Build 41015 · 完整包",
-    "26.1209.41427 · Build 40556",
-    "当前版本 · 26.1209.41012 · Build 40200",
-    "26.1209.40545 · Build 39700 · 无可用更新包",
-    "26.1209.32027 · Build 39845",
+    expect.stringMatching(/Build 41015.*部分适配.*完整包.*1\.27 GB/),
+    expect.stringMatching(/Build 40556.*已下载/),
+    expect.stringMatching(/Build 40200.*当前版本/),
+    expect.stringMatching(/Build 39700.*无可用更新包/),
+    expect.stringMatching(/Build 39845.*增量包/),
   ]);
-  fireEvent.click(screen.getByRole("option", { name: "26.1212.21740 · Build 41015 · 完整包" }));
+  fireEvent.click(screen.getByRole("option", { name: /Build 41015.*部分适配.*完整包.*1\.27 GB/ }));
   expect(invoke).not.toHaveBeenCalledWith("download_codex_update", { targetBuild: "41015" });
   expect(document.getElementById("installCodexUpdate")).toBeNull();
   expect(document.getElementById("discardCodexUpdate")).toBeNull();
@@ -326,7 +326,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("download_codex_update", { targetBuild: "41015" });
   fireEvent.keyDown(stagedPicker, { key: "Enter" });
-  fireEvent.click(screen.getByRole("option", { name: "26.1209.41427 · Build 40556" }));
+  fireEvent.click(screen.getByRole("option", { name: /26\.1209\.41427\s*Build 40556/ }));
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   await click(button("installCodexUpdate"));
   await advance(300);
@@ -358,7 +358,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(button("checkCodexUpdates").disabled).toBe(false);
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   fireEvent.keyDown(rollbackPicker, { key: "Enter" });
-  expect(screen.getByRole("option", { name: "26.1209.32027 · Build 39845 · 无可用更新包" }).getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("option", { name: /Build 39845.*未验证.*无可用更新包/ }).getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
   const olderFullPackage = { ...other, packageKind: "full" as const, downgrade: true };
   await publish({
@@ -368,7 +368,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(rollbackPicker.textContent).toBe("当前版本 · 26.1209.41012 · Build 40200");
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   fireEvent.keyDown(rollbackPicker, { key: "Enter" });
-  fireEvent.click(screen.getByRole("option", { name: "26.1209.32027 · Build 39845 · 完整包 · 可回退" }));
+  fireEvent.click(screen.getByRole("option", { name: /Build 39845.*可回退.*未验证.*完整包/ }));
   expect(rollbackPicker.textContent).toContain("26.1209.32027 · Build 39845");
   expect(document.getElementById("installCodexUpdate")).toBeNull();
   expect(button("checkCodexUpdates").disabled).toBe(false);

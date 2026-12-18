@@ -64,6 +64,17 @@ button, input { font: inherit; }
 .maintenance-card > .rt-Button { align-self: flex-start; margin-top: auto; }
 .maintenance-card .card-actions { margin-top: 0; padding-top: 0; }
 .codex-update-card { flex-direction: column; align-items: stretch; gap: 14px; }
+#codexUpdateVersion { max-width: 100%; }
+.codex-version-list.rt-SelectContent { max-height: min(390px, var(--radix-select-content-available-height)); }
+.codex-version-list .rt-SelectItem { height: 48px; padding-right: 12px; }
+.codex-version-list .rt-SelectItem[data-disabled] { color: var(--gray-11); }
+.codex-version-list .rt-SelectItem:is([data-state="checked"], [data-installed="true"]) { color: var(--blue-11); }
+.codex-version-list .rt-SelectItem[data-highlighted] { background: var(--blue-a4); }
+.codex-version-option { display: grid; grid-template-columns: 126px 74px 82px; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.codex-version-option > .rt-Badge { justify-self: center; }
+.codex-version-number, .codex-version-package { display: flex; flex-direction: column; gap: 1px; }
+.codex-version-package { align-items: flex-end; color: var(--gray-11); }
+.codex-version-package > .rt-Text { display: inline-flex; align-items: center; gap: 4px; }
 .status-row-copy { min-width: 0; overflow-wrap: anywhere; }
 .menu-diagnostics { margin-top: 8px; font-size: 12px; color: var(--gray-11); }
 .menu-diagnostics summary { cursor: pointer; width: fit-content; }

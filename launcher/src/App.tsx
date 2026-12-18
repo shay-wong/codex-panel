@@ -9,6 +9,18 @@ import { NativeAdapterGraph } from "./NativeAdapterGraph";
 import { GitHubLogin } from "./GitHubLogin";
 import { DreamSkin, type DreamSkinPalette } from "./DreamSkin";
 
+type CodexUpdateVersion = {
+  version: string;
+  build: string;
+  verified: boolean;
+  adaptation?: "verified" | "partial" | "unverified";
+  installed?: boolean;
+  canDownload?: boolean;
+  packageKind?: "full";
+  packageSize?: number;
+  downgrade?: boolean;
+};
+
 export type LauncherSnapshot = {
   phase: string;
   version: string;
@@ -36,7 +48,7 @@ export type LauncherSnapshot = {
   codexUpdatePhase: string;
   codexUpdateMessage: string;
   codexUpdateChecking: boolean;
-  codexUpdateVersions?: { version: string; build: string; verified: boolean; installed?: boolean; canDownload?: boolean; packageKind?: "full"; downgrade?: boolean }[];
+  codexUpdateVersions?: CodexUpdateVersion[];
   codexUpdateStagedBuild?: string | null;
   appPath: string | null;
 };
@@ -70,6 +82,43 @@ const initialSnapshot: LauncherSnapshot = {
   nativeAdaptersPhase: "waiting", nativeAdaptersMessage: "", nativeAdaptersFeatures: [],
   updateAvailable: false, updateReady: false, codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false, appPath: null,
 };
+
+const adaptationLabels = {
+  verified: { label: "已适配", color: "green" },
+  partial: { label: "部分适配", color: "amber" },
+  failed: { label: "适配失败", color: "red" },
+  unverified: { label: "未验证", color: "gray" },
+} as const;
+
+function CodexVersionOption({ item, staged, phase }: { item: CodexUpdateVersion; staged: boolean; phase: string }) {
+  const { version, build, installed, canDownload, packageKind, packageSize, downgrade } = item;
+  const unavailable = !installed && !staged && canDownload === false;
+  let adaptation: keyof typeof adaptationLabels = item.adaptation ?? (item.verified ? "verified" : "unverified");
+  if (installed && phase === "ready") adaptation = "verified";
+  if (installed && (phase === "partial" || phase === "failed")) adaptation = phase;
+  const { color, label } = adaptationLabels[adaptation];
+  const size = packageSize && (packageSize >= 1e9 ? `${(packageSize / 1e9).toFixed(2)} GB` : `${(packageSize / 1e6).toFixed(1)} MB`);
+  const hasPackage = !staged || packageKind || size;
+  return <Select.Item value={build} disabled={installed || unavailable} data-installed={installed} textValue={version}>
+    <span className="codex-version-option">
+      <span className="codex-version-number">
+        <Text weight="medium">{version}</Text>
+        <Text size="1" color="gray">Build {build}{staged && hasPackage ? " · 已下载" : downgrade && !unavailable ? " · 可回退" : ""}</Text>
+      </span>
+      <Badge size="1" color={color}>{label}</Badge>
+      <span className="codex-version-package">
+        {installed ? <Badge color="blue" size="1">当前版本</Badge> : unavailable ? <Text size="1">无可用更新包</Text> :
+          !hasPackage ? <Badge color="blue" size="1">已下载</Badge> : <>
+          <Text size="1" color="gray">
+            <LinearIcon name={packageKind === "full" ? "package" : "download"} />
+            {packageKind === "full" ? "完整包" : "增量包"}
+          </Text>
+          {size && <Text size="1">{size}</Text>}
+        </>}
+      </span>
+    </span>
+  </Select.Item>;
+}
 
 function Setting({ id, title, detail, checked, disabled, onChange }: {
   id: string; title: string; detail: ReactNode; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void;
@@ -151,7 +200,7 @@ export function App() {
     ?? upgradeCodexVersions.find(({ verified }) => verified)
     ?? upgradeCodexVersions[0];
   const targetCodexBuild = targetCodexVersion?.build;
-  const displayedCodexBuild = targetCodexBuild ?? codexUpdateOptions.find(({ installed }) => installed)?.build;
+  const displayedCodexVersion = targetCodexVersion ?? codexUpdateOptions.find(({ installed }) => installed);
   const codexDownloadInProgress = ["preparing", "downloading", "paused", "verifying"].includes(snapshot.codexUpdatePhase);
   const canChooseCodexUpdate = ready && !snapshot.codexUpdateChecking && !snapshot.codexUpdateDownloading
     && !codexDownloadInProgress && snapshot.codexUpdatePhase !== "failed";
@@ -535,17 +584,13 @@ export function App() {
                         </Text>}
                       {!isWindowsCodex && canChooseCodexUpdate && codexUpdateOptions.length > 0 && <Flex align="center" wrap="wrap" gap="2" mt="2">
                         <Text as="label" htmlFor="codexUpdateVersion" size="1" color="gray">目标版本</Text>
-                        <Select.Root value={displayedCodexBuild ?? ""} onValueChange={setSelectedCodexBuild} disabled={busy} size="2">
-                          <Select.Trigger id="codexUpdateVersion" placeholder="未获取当前版本" />
-                          <Select.Content position="popper">
-                            {codexUpdateOptions.map(({ version, build, verified, canDownload, packageKind, downgrade, installed }) => {
-                              const unavailable = canDownload === false && build !== stagedCodexBuild;
-                              return <Select.Item key={build} value={build} disabled={installed || unavailable}>
-                                {installed ? "当前版本 · " : ""}{version} · Build {build}{verified ? " · 已验证源码适配" : ""}
-                                {!installed && (unavailable ? " · 无可用更新包" : packageKind === "full" ? " · 完整包" : "")}
-                                {!installed && downgrade && !unavailable ? " · 可回退" : ""}
-                              </Select.Item>;
-                            })}
+                        <Select.Root value={displayedCodexVersion?.build ?? ""} onValueChange={setSelectedCodexBuild} disabled={busy} size="2">
+                          <Select.Trigger id="codexUpdateVersion" placeholder="未获取当前版本">
+                            {displayedCodexVersion && `${displayedCodexVersion.installed ? "当前版本 · " : ""}${displayedCodexVersion.version} · Build ${displayedCodexVersion.build}`}
+                          </Select.Trigger>
+                          <Select.Content className="codex-version-list" position="popper" variant="soft" color="blue" collisionPadding={10}>
+                            {codexUpdateOptions.map(item => <CodexVersionOption key={item.build} item={item}
+                              staged={item.build === stagedCodexBuild} phase={snapshot.nativeAdaptersPhase} />)}
                           </Select.Content>
                         </Select.Root>
                       </Flex>}

@@ -1625,7 +1625,13 @@ async fn update_action(
             if let Some(published) = result["versions"].as_array() {
                 let mut versions = published.clone();
                 if let Some(staged) = status["versions"].get(0) {
-                    if !versions.iter().any(|row| row["build"] == staged["build"]) {
+                    if let Some(row) = versions.iter_mut().find(|row| row["build"] == staged["build"]) {
+                        // 清单可能已改用另一种包，已下载项应展示实际下载的包。
+                        if staged["packageSize"].is_number() {
+                            row["packageSize"] = staged["packageSize"].clone();
+                            row["packageKind"] = staged["packageKind"].clone();
+                        }
+                    } else {
                         versions.push(staged.clone());
                     }
                 }
@@ -2539,8 +2545,9 @@ APPCAST
             .unwrap();
 
         let installed = json!({
-            "version":"26.1204.1", "build":"36969", "verified":false, "canDownload":false, "installed":true
+            "version":"26.1204.1", "build":"36969", "verified":false, "adaptation":"unverified", "canDownload":false, "installed":true
         });
+        let adaptation = if cfg!(target_arch = "aarch64") { "verified" } else { "unverified" };
         let status = request(&poll).await.unwrap();
         assert_eq!(status["codexUpdateVersions"], json!([installed]));
 
@@ -2562,7 +2569,7 @@ APPCAST
                 assert_eq!(status["codexUpdateChecking"], false);
                 assert_eq!(status["codexUpdateReady"], true);
                 assert_eq!(status["codexUpdateVersions"], json!([
-                    {"version":"26.1208.1","build":"40000","verified":false,"canDownload":false},
+                    {"version":"26.1208.1","build":"40000","verified":false,"adaptation":"unverified","canDownload":false},
                     installed,
                 ]));
                 assert!(checks.lock().await.started.is_none());
@@ -2577,9 +2584,9 @@ APPCAST
             assert_eq!(status["codexUpdateReady"], true);
             assert_eq!(status["codexUpdateStagedBuild"], "40000");
             assert_eq!(status["codexUpdateVersions"], json!([
-                {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
-                {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true},
-                {"version":"26.1208.1","build":"40000","verified":false,"canDownload":false},
+                {"version":"26.1212.21740","build":"41015","verified":false,"adaptation":adaptation,"canDownload":true,"packageKind":"full","packageSize":420},
+                {"version":"26.1209.41427","build":"40556","verified":false,"adaptation":adaptation,"canDownload":true,"packageSize":42},
+                {"version":"26.1208.1","build":"40000","verified":false,"adaptation":"unverified","canDownload":false},
                 installed,
             ]));
         }
@@ -2603,8 +2610,8 @@ APPCAST
         assert_eq!(discarded["codexUpdateMessage"], "已删除下载的 Codex 26.1208.1");
         assert_eq!(discarded["codexUpdateAvailable"], true);
         let official_versions = json!([
-            {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
-            {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true},
+            {"version":"26.1212.21740","build":"41015","verified":false,"adaptation":adaptation,"canDownload":true,"packageKind":"full","packageSize":420},
+            {"version":"26.1209.41427","build":"40556","verified":false,"adaptation":adaptation,"canDownload":true,"packageSize":42},
             installed,
         ]);
         assert_eq!(discarded["codexUpdateVersions"], official_versions);

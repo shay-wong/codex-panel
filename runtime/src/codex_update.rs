@@ -194,6 +194,7 @@ fn read_full_archive(item: roxmltree::Node<'_, '_>) -> Option<Result<Archive, Ap
 }
 
 fn version_row(release: &str, build: &str, arch: &str, downgrade: bool, can_download: bool) -> Value {
+    // verified 也用于旧版默认下载优先级，新增的适配记录只影响展示。
     let verified = arch == "arm64"
         && matches!(
             (release, build),
@@ -201,8 +202,19 @@ fn version_row(release: &str, build: &str, arch: &str, downgrade: bool, can_down
                 | ("26.1123.92249", "32874")
                 | ("26.1123.101703", "33106")
         );
+    let adapted = verified || (arch == "arm64"
+        && matches!(
+            (release, build),
+            ("26.1204.51411", "36969")
+                | ("26.1209.41427", "40556")
+                | ("26.1212.21740", "41015")
+                | ("26.1212.32238", "41890")
+                | ("26.1212.41730", "42668")
+                | ("26.1215.22330", "43690")
+        ));
     let mut row = json!({
-        "version": release, "build": build, "verified": verified, "canDownload": can_download
+        "version": release, "build": build, "verified": verified, "canDownload": can_download,
+        "adaptation": if adapted { "verified" } else { "unverified" }
     });
     if downgrade {
         row["downgrade"] = json!(true);
@@ -296,8 +308,11 @@ fn versions(
         }
         let archive = archive_for_item(item, build, installed, app).ok();
         let mut row = version_row(release, build, arch, direction == Ordering::Less, archive.is_some());
-        if archive.is_some_and(|archive| matches!(archive.kind, ArchiveKind::Full)) {
-            row["packageKind"] = json!("full");
+        if let Some(archive) = archive {
+            row["packageSize"] = json!(archive.length);
+            if matches!(archive.kind, ArchiveKind::Full) {
+                row["packageKind"] = json!("full");
+            }
         }
         versions.push(row);
     }
@@ -516,11 +531,16 @@ struct StagedUpdate {
     release: String,
     build: String,
     downgrade: bool,
+    package_size: Option<u64>,
+    full: bool,
 }
 impl StagedUpdate {
     fn ready_status(&self, notice: &str) -> Value {
         let mut row = version_row(&self.release, &self.build, arch(), self.downgrade, false);
-        if self.downgrade {
+        if let Some(size) = self.package_size {
+            row["packageSize"] = json!(size);
+        }
+        if self.downgrade || self.full {
             row["packageKind"] = json!("full");
         }
         let mut ready = status(
@@ -614,13 +634,12 @@ impl UpdateManager {
             return Some(version.clone());
         }
         let info = app_info(&self.app).await.ok()?;
-        let row = json!({
-            "version": info["CFBundleShortVersionString"],
-            "build": info["CFBundleVersion"],
-            "verified": false,
-            "canDownload": false,
-            "installed": true,
-        });
+        let mut row = version_row(
+            info["CFBundleShortVersionString"].as_str()?,
+            info["CFBundleVersion"].as_str()?,
+            arch(), false, false,
+        );
+        row["installed"] = json!(true);
         *cached = Some((modified, row.clone()));
         Some(row)
     }
@@ -664,6 +683,8 @@ impl UpdateManager {
             release: release.to_owned(),
             build: build.to_owned(),
             downgrade,
+            package_size: metadata["packageSize"].as_u64(),
+            full: metadata["packageKind"] == "full",
         };
         let mut inner = self.inner.lock().await;
         inner.status = Some(recovered.ready_status(""));
@@ -679,6 +700,8 @@ impl UpdateManager {
             release: release.to_owned(),
             build: build.to_owned(),
             downgrade,
+            package_size: None,
+            full: downgrade,
         };
         let mut inner = self.inner.lock().await;
         inner.status = Some(staged.ready_status(""));
@@ -1144,7 +1167,13 @@ impl UpdateManager {
             eprintln!("Panel update adapter cache: {}", failure.message);
         }
         let installed = session.installed.as_ref().unwrap();
-        let metadata = json!({"version":1,"availableVersion":release,"availableBuildVersion":build,"installedVersion":installed["CFBundleShortVersionString"],"installedBuildVersion":installed["CFBundleVersion"],"architecture":arch()});
+        let metadata = json!({
+            "version": 1, "availableVersion": release, "availableBuildVersion": build,
+            "installedVersion": installed["CFBundleShortVersionString"],
+            "installedBuildVersion": installed["CFBundleVersion"], "architecture": arch(),
+            "packageSize": archive.length,
+            "packageKind": match archive.kind { ArchiveKind::Full => "full", ArchiveKind::Delta => "delta" },
+        });
         write_private(
             &session.temporary.join("metadata.json"),
             &serde_json::to_vec(&metadata)?,
@@ -1178,6 +1207,8 @@ impl UpdateManager {
             release,
             build,
             downgrade: session.offer["downgrade"] == true,
+            package_size: session.archive.as_ref().map(|archive| archive.length),
+            full: session.archive.as_ref().is_some_and(|archive| matches!(archive.kind, ArchiveKind::Full)),
         };
         inner.status = Some(published.ready_status(""));
         inner.staged = Some(published);
@@ -1487,7 +1518,7 @@ mod tests {
             .replace("26.1126.1", "26.1123.101703");
         assert_eq!(
             versions(&verified, "arm64", "14.1", "29000", &app).unwrap()["versions"],
-            json!([{"version":"26.1123.101703","build":"33106","verified":true,"canDownload":true}]),
+            json!([{"version":"26.1123.101703","build":"33106","verified":true,"adaptation":"verified","canDownload":true,"packageSize":42}]),
         );
     }
     #[tokio::test]
@@ -1511,8 +1542,8 @@ mod tests {
         assert_eq!(
             checked["versions"],
             json!([
-                {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
-                {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true}
+                {"version":"26.1212.21740","build":"41015","verified":false,"adaptation":"verified","canDownload":true,"packageKind":"full","packageSize":420},
+                {"version":"26.1209.41427","build":"40556","verified":false,"adaptation":"verified","canDownload":true,"packageSize":42}
             ])
         );
         for (installed, file_name) in [("36969", "update.zip"), ("40556", "update.delta")] {
@@ -1523,7 +1554,7 @@ mod tests {
         let rollback = versions(&xml, "arm64", "14.1", "41015", &app).unwrap();
         assert_eq!(rollback["status"], "rollback_available");
         assert_eq!(rollback["versions"], json!([
-            {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":true,"packageKind":"full","downgrade":true}
+            {"version":"26.1209.41427","build":"40556","verified":false,"adaptation":"verified","canDownload":true,"packageKind":"full","packageSize":420,"downgrade":true}
         ]));
         assert_eq!(
             select_archive(&xml, "26.1209.41427", "40556", "arm64", "41015", &app)
@@ -1640,6 +1671,8 @@ mod tests {
                 release: "26.1117.31558".into(),
                 build: "29513".into(),
                 downgrade: false,
+                package_size: None,
+                full: false,
             };
             let ready = old_update.ready_status("");
             let mut inner = manager.inner.lock().await;

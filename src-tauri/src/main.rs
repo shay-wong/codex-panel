@@ -178,11 +178,15 @@ struct CodexUpdateVersion {
     build: String,
     verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    adaptation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_download: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     package_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    package_size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     downgrade: Option<bool>,
 }
@@ -5243,7 +5247,7 @@ mod tests {
             serde_json::from_str(
                 r#"{"ready":true,"pageVisible":false,"codexUpdateReady":true,"codexUpdateStagedBuild":"29513","codexUpdateMessage":"更新已下载","codexUpdateVersions":[
                     {"version":"26.1117.31558","build":"29513","verified":true,"canDownload":false,"downgrade":true},
-                    {"version":"26.1212.21740","build":"41015","verified":false,"canDownload":true,"packageKind":"full"},
+                    {"version":"26.1212.21740","build":"41015","verified":false,"adaptation":"verified","canDownload":true,"packageKind":"full","packageSize":420},
                     {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":false,"installed":true}
                 ]}"#,
             )
@@ -5259,6 +5263,8 @@ mod tests {
         assert_eq!(versions[0]["downgrade"], true);
         assert!(versions[0].get("packageKind").is_none());
         assert_eq!(versions[1]["packageKind"], "full");
+        assert_eq!(versions[1]["packageSize"], 420);
+        assert_eq!(versions[1]["adaptation"], "verified");
         assert!(versions[1].get("downgrade").is_none());
         assert_eq!(versions[2]["installed"], true);
         assert_eq!(snapshot.phase, "running");
