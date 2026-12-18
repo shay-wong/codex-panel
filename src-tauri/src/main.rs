@@ -286,6 +286,14 @@ enum NativeSidebarLayout {
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum NativeSummaryLayout {
+    #[default]
+    System,
+    Floating,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 enum TerminalLayout {
     System,
     #[default]
@@ -355,6 +363,8 @@ struct LauncherPreferences {
     #[serde(default)]
     native_sidebar_layout: NativeSidebarLayout,
     #[serde(default)]
+    native_summary_layout: NativeSummaryLayout,
+    #[serde(default)]
     terminal_layout: TerminalLayout,
     #[serde(default)]
     window_size: Option<LauncherWindowSize>,
@@ -398,6 +408,7 @@ impl Default for LauncherPreferences {
             show_force_reload_skills: false,
             native_settings_mode: NativeSettingsMode::System,
             native_sidebar_layout: NativeSidebarLayout::System,
+            native_summary_layout: NativeSummaryLayout::System,
             terminal_layout: TerminalLayout::Bottom,
             pet_sounds: true,
             window_size: None,
@@ -3905,6 +3916,14 @@ fn set_native_sidebar_layout(
 }
 
 #[tauri::command]
+fn set_native_summary_layout(
+    state: State<'_, Arc<LauncherState>>,
+    layout: NativeSummaryLayout,
+) -> Result<LauncherPreferences, String> {
+    update_preferences(&state, |preferences| preferences.native_summary_layout = layout)
+}
+
+#[tauri::command]
 fn set_terminal_layout(
     state: State<'_, Arc<LauncherState>>,
     layout: TerminalLayout,
@@ -4473,6 +4492,7 @@ fn main() {
             set_usage_animation_mode,
             set_native_settings_mode,
             set_native_sidebar_layout,
+            set_native_summary_layout,
             set_terminal_layout,
             set_autostart,
             check_for_updates,

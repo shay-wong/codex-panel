@@ -213,7 +213,8 @@ pub async fn post_heartbeat(
         "customProviderQuotaFix":preferences["customProviderQuotaFix"]==true,"customProviderUltrafast":preferences["customProviderUltrafast"]==true,
         "showCustomProviderDot":preferences["showCustomProviderDot"]==true,"defaultProjectlessChat":preferences["defaultProjectlessChat"]==true,
         "showForceReloadSkills":preferences["showForceReloadSkills"]==true,
-        "nativeSettingsMode":"system","nativeSidebarLayout":"system","terminalLayout":"bottom"});
+        "nativeSettingsMode":"system","nativeSidebarLayout":"system","terminalLayout":"bottom",
+        "nativeSummaryLayout":if preferences["nativeSummaryLayout"]=="floating" {"floating"} else {"system"}});
     if matches!(
         preferences["nativeSettingsMode"].as_str(),
         Some("dialog" | "page")

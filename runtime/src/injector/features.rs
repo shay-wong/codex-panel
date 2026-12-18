@@ -472,6 +472,46 @@ fn dependencies(ast: &Ast, roots: Vec<Id>) -> HashSet<Id> {
     visited
 }
 
+pub fn summary_layout_candidate(source: &str) -> bool {
+    source.contains("dockInline") && source.contains("preserveSplitVisibility")
+}
+
+pub fn summary_layout(
+    source: &str,
+    module: &str,
+    context: &Context,
+) -> Result<Option<String>, ApiError> {
+    if !summary_layout_candidate(source) {
+        return Ok(None);
+    }
+    let ast = context.ast(module)?;
+    // 原生的标题栏开关与摘要内容各自计算布局。两边都沿用 Codex 的非停靠分支。
+    let react = react(&ast, ast.root)?;
+    let mut changes = Vec::new();
+    for marker in ["preserveSplitVisibility", "contentShiftResetKey"] {
+        let pattern = unique(
+            ast.all(ast.root, |node| {
+                ast.kind(node) == "ObjectPattern"
+                    && ast.property(node, marker).is_some()
+                    && ast.property(node, "supportsDocking").is_some()
+            }),
+            "无法识别原生摘要布局",
+        )?;
+        let docking = ast.property_value(pattern, "supportsDocking").unwrap();
+        let declaration = declaration(&ast, pattern).ok_or_else(|| failure("无法识别摘要布局参数"))?;
+        changes.push(Edit {
+            start: ast.start(docking),
+            end: ast.end(docking),
+            text: "panelNativeDocking".into(),
+        });
+        changes.push(after_declaration(&ast, declaration, format!(
+            "const panelSummary=globalThis.__codexPanelSummaryLayoutV1__,{}=(0,{react}.useSyncExternalStore)(panelSummary.subscribe,panelSummary.getSnapshot)!==\"floating\"&&panelNativeDocking;",
+            ast.text(docking)
+        ))?);
+    }
+    Ok(Some(edits(&ast.source, changes)?))
+}
+
 const SIDEBAR_LAYOUT_GATE: &str = "3085093835";
 
 pub fn sidebar_layout_candidate(source: &str) -> bool {

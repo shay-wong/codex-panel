@@ -42,8 +42,9 @@ export type LauncherSnapshot = {
 };
 export type NativeSettingsMode = "system" | "dialog" | "page";
 export type NativeSidebarLayout = "system" | "legacy" | "rail";
+export type NativeSummaryLayout = "system" | "floating";
 export type TerminalLayout = "system" | "bottom" | "right";
-export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; nativeSidebarLayout: NativeSidebarLayout; terminalLayout: TerminalLayout };
+export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; nativeSidebarLayout: NativeSidebarLayout; nativeSummaryLayout: NativeSummaryLayout; terminalLayout: TerminalLayout };
 export type LauncherState = {
   snapshot: LauncherSnapshot;
   preferences: LauncherPreferences;
@@ -129,6 +130,9 @@ export function App() {
   const sidebarLayoutFailure = snapshot.nativeAdaptersFeatures?.find(feature =>
     feature.feature === "sidebarLayout" && feature.phase === "failed"
   );
+  const summaryLayout = snapshot.nativeAdaptersFeatures?.find(feature => feature.feature === "summaryLayout");
+  const summaryLayoutUnavailable = summaryLayout?.phase === "failed"
+    || (!summaryLayout && ["ready", "partial", "failed"].includes(snapshot.nativeAdaptersPhase));
   const showThreadTabsRetry = snapshot.threadTabsPhase === "failed";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];
@@ -337,11 +341,11 @@ export function App() {
     finally { setSavingPreference(false); }
   }
 
-  async function saveNativeSidebarLayout(layout: NativeSidebarLayout) {
+  async function saveNativeLayout(command: "set_native_sidebar_layout" | "set_native_summary_layout", layout: NativeSidebarLayout | NativeSummaryLayout) {
     setError("");
     setSavingPreference(true);
     try {
-      const next = await window.__TAURI__.core.invoke<LauncherPreferences>("set_native_sidebar_layout", { layout });
+      const next = await window.__TAURI__.core.invoke<LauncherPreferences>(command, { layout });
       setState(current => current && ({ ...current, preferences: next }));
     } catch (cause) { setError(String(cause)); }
     finally { setSavingPreference(false); }
@@ -656,13 +660,23 @@ export function App() {
                       <Box><Text as="div" size="2" weight="medium">侧边栏布局</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSidebarLayoutDetail">
                         {sidebarLayoutFailure ? `当前无法切换布局。 ${sidebarLayoutFailure.message}。` : "选择 Codex 主窗口的侧边栏布局。"}
                       </Text></Box>
-                      <Select.Root value={preferences?.nativeSidebarLayout ?? "system"} disabled={!state || savingPreference || Boolean(sidebarLayoutFailure)} onValueChange={value => void saveNativeSidebarLayout(value as NativeSidebarLayout)}>
+                      <Select.Root value={preferences?.nativeSidebarLayout ?? "system"} disabled={!state || savingPreference || Boolean(sidebarLayoutFailure)} onValueChange={value => void saveNativeLayout("set_native_sidebar_layout", value as NativeSidebarLayout)}>
                         <Select.Trigger id="nativeSidebarLayout" aria-label="侧边栏布局" aria-describedby="nativeSidebarLayoutDetail" />
                         <Select.Content>
                           <Select.Item value="system">跟随 Codex</Select.Item>
                           <Select.Item value="legacy">经典侧边栏</Select.Item>
                           <Select.Item value="rail">图标栏与侧边栏</Select.Item>
                         </Select.Content>
+                      </Select.Root>
+                    </Flex>
+                    <Separator size="4" />
+                    <Flex className={`preference-row${summaryLayoutUnavailable ? " is-disabled" : ""}`} align="center" justify="between" gap="4">
+                      <Box><Text as="div" size="2" weight="medium">摘要布局</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSummaryLayoutDetail">
+                        {summaryLayoutUnavailable ? summaryLayout?.message || "当前版本无法切换摘要布局。" : "选择「浮层」可在会话上方显示摘要，不占用右侧栏。"}
+                      </Text></Box>
+                      <Select.Root value={preferences?.nativeSummaryLayout ?? "system"} disabled={!state || savingPreference || summaryLayoutUnavailable} onValueChange={value => void saveNativeLayout("set_native_summary_layout", value as NativeSummaryLayout)}>
+                        <Select.Trigger id="nativeSummaryLayout" aria-label="摘要布局" aria-describedby="nativeSummaryLayoutDetail" />
+                        <Select.Content><Select.Item value="system">跟随 Codex</Select.Item><Select.Item value="floating">浮层</Select.Item></Select.Content>
                       </Select.Root>
                     </Flex>
                     <Separator size="4" />

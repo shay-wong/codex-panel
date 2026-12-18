@@ -787,6 +787,7 @@ fn adapter_label(feature: &str) -> &str {
         "repositoryBranchPrefix" => "仓库分支前缀",
         "settingsPresentation" => "设置界面",
         "sidebarLayout" => "侧边栏布局",
+        "summaryLayout" => "摘要布局",
         "sidebarEntry" => "任务面板入口",
         "forceReloadSkills" => "技能重载命令",
         "recommendedModelTiers" => "推荐档位",
@@ -859,7 +860,7 @@ fn consume_adapter_progress<'a>(
     let phase = event["phase"].as_str().unwrap_or("");
     let feature = event["feature"].as_str().unwrap_or("");
     if phase == "feature" {
-        if feature == "sidebarEntry" && adapters::sidebar_entry_unavailable(&event["plan"]) {
+        if adapters::optional_feature_unavailable(feature, &event["plan"]) {
             features.remove(feature);
             return;
         }

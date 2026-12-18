@@ -104,7 +104,7 @@ fn cache_valid(plan: &Value, pets_only: bool) -> bool {
         .iter()
         .all(|name| plan["prepared"][*name] == true
             || (*name == "sidebarLayout" && layout_unavailable)
-            || (*name == "sidebarEntry" && sidebar_entry_unavailable(plan)))
+            || optional_feature_unavailable(name, plan))
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
@@ -116,8 +116,9 @@ fn sidebar_layout_unavailable(plan: &Value) -> bool {
         && plan["errors"]["sidebarLayout"] == SIDEBAR_LAYOUT_UNAVAILABLE
 }
 
-pub(super) fn sidebar_entry_unavailable(plan: &Value) -> bool {
-    plan["prepared"]["sidebarEntry"] == false && plan["errors"]["sidebarEntry"].is_null()
+pub(super) fn optional_feature_unavailable(feature: &str, plan: &Value) -> bool {
+    matches!(feature, "sidebarEntry" | "summaryLayout")
+        && plan["prepared"][feature] == false && plan["errors"][feature].is_null()
 }
 
 fn cache_plan_shape_valid(plan: &Value) -> bool {
@@ -391,7 +392,7 @@ fn failed_plan(feature: &str, message: &str) -> Value {
 fn feature_plan_valid(plan: &Value, feature: &str) -> bool {
     let layout_unavailable = feature == "sidebarLayout" && sidebar_layout_unavailable(plan);
     (plan["prepared"][feature] == true || layout_unavailable
-        || (feature == "sidebarEntry" && sidebar_entry_unavailable(plan)))
+        || optional_feature_unavailable(feature, plan))
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
@@ -810,7 +811,7 @@ fn normalize_factory(source: &str) -> String {
         .into_owned()
 }
 
-const IMPLEMENTED_FEATURES: [&str; 14] = [
+const IMPLEMENTED_FEATURES: [&str; 15] = [
     "quota",
     "ultrafast",
     "dot",
@@ -821,6 +822,7 @@ const IMPLEMENTED_FEATURES: [&str; 14] = [
     "repositoryBranchPrefix",
     "settingsPresentation",
     "sidebarLayout",
+    "summaryLayout",
     "sidebarEntry",
     "forceReloadSkills",
     "recommendedModelTiers",
@@ -852,6 +854,7 @@ fn candidate(feature: &str, source: &str) -> bool {
         .any(|term| source.contains(term)),
         "settingsPresentation" => source.contains("3561799561"),
         "sidebarLayout" => super::features::sidebar_layout_candidate(source),
+        "summaryLayout" => super::features::summary_layout_candidate(source),
         "sidebarEntry" => super::features::sidebar_entry_candidate(source),
         "forceReloadSkills" => source.contains("providePlanCommand"),
         "recommendedModelTiers" => super::recommendations::candidate(source),
@@ -876,6 +879,7 @@ fn transform(
         "repositoryBranchPrefix" => super::repository::rewrite(source, module, context),
         "settingsPresentation" => source_ast::settings_presentation(source),
         "sidebarLayout" => super::features::sidebar_layout(source, module, context),
+        "summaryLayout" => super::features::summary_layout(source, module, context),
         "sidebarEntry" => super::features::sidebar_entry(source, module, context),
         "forceReloadSkills" => super::features::force_reload_skills(source, module, context),
         "recommendedModelTiers" => super::recommendations::rewrite(source, module, context),
@@ -957,7 +961,7 @@ fn build_feature(
                 modules.advance(index + 1, id);
             }
             if count == 0 {
-                if feature == "sidebarEntry" && !matched_candidate && catalog.unreadable.is_empty() {
+                if matches!(feature, "sidebarEntry" | "summaryLayout") && !matched_candidate && catalog.unreadable.is_empty() {
                     plan["prepared"][feature] = json!(false);
                     return Ok(plan);
                 }
@@ -1218,10 +1222,13 @@ pub fn browser_source(
     }
     let settings = preferences["nativeSettingsMode"].as_str().unwrap_or("system");
     let sidebar = preferences["nativeSidebarLayout"].as_str().unwrap_or("system");
+    let summary = preferences["nativeSummaryLayout"].as_str().unwrap_or("system");
     source.push_str(&format!(
         "(globalThis.__codexPanelSettingsPresentationV1__??=createLayoutPreference({settings})).setMode({settings});\
-         (globalThis.__codexPanelSidebarLayoutV1__??=createLayoutPreference({sidebar},[\"legacy\",\"rail\"])).setMode({sidebar});",
+         (globalThis.__codexPanelSidebarLayoutV1__??=createLayoutPreference({sidebar},[\"legacy\",\"rail\"])).setMode({sidebar});\
+         (globalThis.__codexPanelSummaryLayoutV1__??=createLayoutPreference({summary},[\"floating\"])).setMode({summary});",
         settings = json!(settings),
+        summary = json!(summary),
         sidebar = json!(sidebar)
     ));
     if plan["prepared"]["pets"] == true {
@@ -1511,7 +1518,7 @@ async fn prepare_mode(
     });
     if let Err(error)=cdp.send("Fetch.enable",json!({"patterns":[{"urlPattern":url.as_str(),"resourceType":"Script","requestStage":"Response"}]})).await{handler.abort();return Err(error);}
     let features=plan["prepared"].as_object().into_iter().flatten()
-        .filter(|(name, _)| name.as_str() != "sidebarEntry" || !sidebar_entry_unavailable(&plan))
+        .filter(|(name, _)| !optional_feature_unavailable(name, &plan))
         .map(|(name,prepared)|json!({"id":name,"feature":name,"phase":if prepared==true{"prepared"}else{"failed"},"message":if prepared==true{"已适配，等待统一应用"}else{plan["errors"][name].as_str().unwrap_or("未找到兼容的原生模块")}}))
         .collect::<Vec<_>>();
     let status = json!({"phase":if plan["errors"].as_object().is_some_and(|errors|errors.is_empty()){"prepared"}else{"partial"},"message":"原生模块适配已完成","features":features,"progress":100,"archiveDigest":catalog.digest,"unreadableChunks":catalog.unreadable});

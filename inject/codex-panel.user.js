@@ -2866,6 +2866,7 @@
       window.__codexPanelForceReloadSkillsV1__?.setEnabled(message.showForceReloadSkills === true);
       window.__codexPanelSettingsPresentationV1__?.setMode(message.nativeSettingsMode);
       window.__codexPanelSidebarLayoutV1__?.setMode(message.nativeSidebarLayout);
+      window.__codexPanelSummaryLayoutV1__?.setMode(message.nativeSummaryLayout);
       window.__codexPanelBottomTerminalV1__?.setLayout(message.terminalLayout);
       syncUsageBannerVisibility();
       window[HOST_STARTUP_TOKEN_NAME] = message.startupToken ?? null;
