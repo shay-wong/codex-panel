@@ -348,17 +348,36 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
 // Build 40556 的行菜单先同步 read，再随 updates 中的 Promise 逐次重读。
 // 右键菜单也会等待同一批更新，不能将 read 本身变成异步函数。
 fn deferred_menu_edits(ast: &Ast, changes: &mut Vec<Edit>) -> Result<(), ApiError> {
+    // Build 43690 的搜索菜单提前返回，只有常规行菜单在函数体末尾返回。
     let result = unique(
         ast.all(ast.root, |node| {
             object(ast, node, &["read", "updates"])
                 && ast
                     .parent(node)
-                    .is_some_and(|parent| ast.kind(parent) == "ReturnStatement")
+                    .is_some_and(|parent| ast.kind(parent) == "ReturnStatement"
+                        && ast.parent(parent) == function(ast, node).and_then(|f| ast.child(f, "body")))
         }),
         "Native thread menu updates changed",
     )?;
     let read = ast.property_value(result, "read").unwrap();
     let updates = ast.property_value(result, "updates").unwrap();
+    // 新版 read 直接调用独立的菜单构建函数。只向这次读取传入本次菜单的附加项。
+    let builder = if let Some(call) = ast.return_value(read).filter(|id| ast.kind(*id) == "CallExpression") {
+        let builder = ast.child(call, "callee").map(|id| ast.value(id))
+            .filter(|id| ast.is_function(*id)).ok_or_else(|| error("thread menu builder"))?;
+        let params = ast.array(builder, "params");
+        let args = ast.array(call, "arguments");
+        if params.len() != args.len() || params.is_empty() {
+            return Err(error("thread menu builder parameters"));
+        }
+        for (node, text) in [(args.last().unwrap(), ",panelWindowItems"), (params.last().unwrap(), ",panelWindowItems=[]")] {
+            let start = ast.end(*node);
+            changes.push(Edit { start, end: start, text: text.into() });
+        }
+        builder
+    } else {
+        read
+    };
     let owner = function(ast, result).ok_or_else(|| error("thread menu owner"))?;
     let options = unique(
         ast.all(owner, |node| {
@@ -371,7 +390,7 @@ fn deferred_menu_edits(ast: &Ast, changes: &mut Vec<Edit>) -> Result<(), ApiErro
         "Native thread menu options changed",
     )?;
     let group = unique(
-        ast.all(read, |node| {
+        ast.all(builder, |node| {
             object(ast, node, &["organization", "window", "lifecycle"])
         }),
         "Native thread menu window group changed",
@@ -379,7 +398,7 @@ fn deferred_menu_edits(ast: &Ast, changes: &mut Vec<Edit>) -> Result<(), ApiErro
     let window = ast.property_value(group, "window").unwrap();
     if ast.kind(updates) != "Identifier"
         || ast
-            .all(read, |node| {
+            .all(builder, |node| {
                 ast.kind(node) == "ObjectPattern"
                     && ast.property(node, "primaryWindowItem").is_some()
                     && ast
@@ -1255,22 +1274,40 @@ fn composer_fields(ast: &Ast, node: Id) -> Vec<Id> {
         .collect()
 }
 
+fn composer_registry(ast: &Ast, read: Id) -> Option<Id> {
+    let callee = ast.unwrap(ast.child(read, "callee")?);
+    if get(ast, read) {
+        return ast.child(callee, "object");
+    }
+    // Build 43690 通过同一个助手查询当前输入框或主输入框的注册信息。
+    let helper = ast.value(callee);
+    let [registry] = ast.array(read, "arguments")[..] else { return None };
+    let [parameter] = ast.array(helper, "params")[..] else { return None };
+    own_calls(ast, helper).into_iter().any(|call| {
+        get(ast, call) && ast.child(call, "callee")
+            .and_then(|callee| ast.child(ast.unwrap(callee), "object"))
+            .is_some_and(|receiver| ast.same_binding(receiver, parameter))
+    }).then_some(registry)
+}
+
 fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference), ApiError> {
     let mut requests = Vec::new();
     for id in context.modules_containing("expiresTimeoutId") {
         let ast = context.ast(&id)?;
         for node in ast.all(ast.root, |node| {
-            object(
-                &ast,
-                node,
-                &["composerId", "expiresTimeoutId", "focusAnimationFrameId"],
-            )
+            object(&ast, node, &["composerId", "expiresTimeoutId"])
         }) {
             let Some(function) = function(&ast, node) else {
                 continue;
             };
             let parameters = ast.array(function, "params");
-            if parameters.len() == 1
+            let valid = match parameters.as_slice() {
+                [_] => ast.property(node, "focusAnimationFrameId").is_some(),
+                [_, draft] => ast.property(node, "frameId").is_some()
+                    && ast.property_value(node, "draftId").is_some_and(|id| ast.same_binding(id, *draft)),
+                _ => false,
+            };
+            if valid
                 && ast
                     .property_value(node, "composerId")
                     .is_some_and(|composer| ast.same_binding(composer, parameters[0]))
@@ -1300,14 +1337,9 @@ fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference)
                     let read = ast
                         .child(ast.unwrap(field), "object")
                         .map(|node| ast.value(ast.unwrap(node)));
-                    let Some(read) = read.filter(|node| get(&ast, *node)) else {
+                    let Some(registry) = read.and_then(|node| composer_registry(&ast, node)) else {
                         continue;
                     };
-                    let registry = ast
-                        .child(read, "callee")
-                        .map(|node| ast.unwrap(node))
-                        .and_then(|node| ast.child(node, "object"))
-                        .unwrap();
                     current.insert(reference(&id, function), reference(&id, registry));
                 }
             }
@@ -1378,6 +1410,14 @@ fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference)
                 if !tree.is_function(target.node) {
                     continue;
                 }
+                // 新版用同一个信号的 emit / subscribe 取代手动维护的监听器集合。
+                for emit in own_calls(&tree, target.node) {
+                    let callee = tree.unwrap(tree.child(emit, "callee").unwrap());
+                    if member(&tree, callee, "emit") && tree.array(emit, "arguments").is_empty() {
+                        let signal = tree.child(callee, "object").unwrap();
+                        emitters.push(resolved(context, &target.module, signal)?);
+                    }
+                }
                 for node in tree.all(target.node, |node| tree.kind(node) == "ForOfStatement") {
                     let body = tree.child(node, "body").unwrap();
                     if calls(&tree, body)
@@ -1405,7 +1445,7 @@ fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference)
         for add in calls(&ast, ast.root) {
             if !ast
                 .child(add, "callee")
-                .is_some_and(|callee| member(&ast, callee, "add"))
+                .is_some_and(|callee| member(&ast, callee, "add") || member(&ast, callee, "subscribe"))
             {
                 continue;
             }
@@ -1430,6 +1470,14 @@ fn composer_focus(context: &Context) -> Result<(Reference, Reference, Reference)
                     &reference(&id, params[0]),
                 )?
             {
+                continue;
+            }
+            if member(&ast, ast.child(add, "callee").unwrap(), "subscribe") {
+                if ast.return_value(function) == Some(add)
+                    && has_export(context, &reference(&id, function)).is_some()
+                {
+                    subscriptions.push(reference(&id, function));
+                }
                 continue;
             }
             let mut cleanup = false;

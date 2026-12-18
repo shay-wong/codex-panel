@@ -412,9 +412,11 @@ export function rewriteRspackThreadTabs(source, context) {
 
   // The current composer, its input registry and its registry-change emitter tie focus APIs together.
   const requestCandidates = [];
-  for (const tree of candidates('expiresTimeoutId')) for (const object of tree.all(node => objectWith(node, ['composerId', 'expiresTimeoutId', 'focusAnimationFrameId']), tree.factory)) {
+  for (const tree of candidates('expiresTimeoutId')) for (const object of tree.all(node => objectWith(node, ['composerId', 'expiresTimeoutId']), tree.factory)) {
     const fn = fnOf(tree, object);
-    if (fn?.params.length === 1 && same(tree, propertyValue(object, 'composerId'), tree, fn.params[0]) && hasExport(tree, fn)) requestCandidates.push({ ast: tree, node: fn });
+    const valid = fn?.params.length === 1 && property(object, 'focusAnimationFrameId')
+      || fn?.params.length === 2 && property(object, 'frameId') && same(tree, propertyValue(object, 'draftId'), tree, fn.params[1]);
+    if (valid && same(tree, propertyValue(object, 'composerId'), tree, fn.params[0]) && hasExport(tree, fn)) requestCandidates.push({ ast: tree, node: fn });
   }
   const requestFocus = requireOne(requestCandidates, 'composer focus request');
   const currentCandidates = [];
@@ -430,7 +432,15 @@ export function rewriteRspackThreadTabs(source, context) {
     for (const returned of tree.all(node => node.type === 'ReturnStatement', fn.body).filter(node => fnOf(tree, node) === fn)) {
       for (const field of resultFields(returned.argument)) {
         const read = unwrap(tree.value(field.object));
-        if (isGet(read)) currentCandidates.push({ ast: tree, node: fn, registry: unwrap(read.callee).object });
+        if (isGet(read)) {
+          currentCandidates.push({ ast: tree, node: fn, registry: unwrap(read.callee).object });
+        } else if (read?.type === 'CallExpression' && read.arguments.length === 1) {
+          const helper = tree.value(unwrap(read.callee));
+          if (isFunction(helper) && helper.params.length === 1 && ownCalls(tree, helper).some(call =>
+            isGet(call) && same(tree, unwrap(call.callee).object, tree, helper.params[0]))) {
+            currentCandidates.push({ ast: tree, node: fn, registry: read.arguments[0] });
+          }
+        }
       }
     }
   }
@@ -451,6 +461,9 @@ export function rewriteRspackThreadTabs(source, context) {
     for (const call of ownCalls(tree, writer)) {
       const target = resolved(tree, call.callee);
       if (!isFunction(target.node)) continue;
+      for (const emit of ownCalls(target.ast, target.node)) {
+        if (member(emit.callee, 'emit') && !emit.arguments.length) emitters.push({ ast: target.ast, node: unwrap(emit.callee).object });
+      }
       for (const loop of target.ast.all(node => node.type === 'ForOfStatement', target.node.body)) {
         if (calls(target.ast, loop.body).some(call => call.arguments.length === 0)) emitters.push({ ast: target.ast, node: loop.right });
       }
@@ -460,9 +473,13 @@ export function rewriteRspackThreadTabs(source, context) {
   const listenersExport = hasExport(listeners.ast, listeners.node);
   const listenerAsts = [...new Set([listeners.ast, ...(listenersExport ? candidates(listenersExport[0]) : [])])];
   const subscriptions = [];
-  for (const tree of listenerAsts) for (const add of calls(tree, tree.factory).filter(call => member(call.callee, 'add') && same(tree, unwrap(call.callee).object, listeners.ast, listeners.node))) {
+  for (const tree of listenerAsts) for (const add of calls(tree, tree.factory).filter(call => (member(call.callee, 'add') || member(call.callee, 'subscribe')) && same(tree, unwrap(call.callee).object, listeners.ast, listeners.node))) {
     const fn = fnOf(tree, add);
     if (fn?.params.length !== 1 || !same(tree, add.arguments[0], tree, fn.params[0])) continue;
+    if (member(add.callee, 'subscribe')) {
+      if (returnValue(fn) === add && hasExport(tree, fn)) subscriptions.push({ ast: tree, node: fn });
+      continue;
+    }
     if (calls(tree, fn.body).some(call => member(call.callee, 'delete') && same(tree, unwrap(call.callee).object, listeners.ast, listeners.node)
       && same(tree, call.arguments[0], tree, fn.params[0])) && hasExport(tree, fn)) subscriptions.push({ ast: tree, node: fn });
   }
