@@ -4223,9 +4223,11 @@
       .filter(panel => panel.getClientRects().length > 0 && !panel.closest('[hidden]'));
     const summary = summaries.find(panel => !panel.closest("[inert]")) ?? summaries[0];
     const container = summary?.parentElement?.closest(".flex.flex-col.gap-3");
+    // 停靠的摘要与文件预览共用右栏，短语仍挂在摘要的纵向容器内。
     const rightPanelOpen = Array.from(document.querySelectorAll('aside[data-app-shell-focus-area="right-panel"]'))
       .some(panel => panel.getBoundingClientRect().width > 0
-        && panel.getClientRects().length > 0 && !panel.closest('[inert], [hidden], [aria-hidden="true"]'));
+        && panel.getClientRects().length > 0 && !panel.closest('[inert], [hidden], [aria-hidden="true"]')
+        && !(container && panel.contains(container) && !summary.closest('[inert], [aria-hidden="true"]')));
     const composer = quickPhraseComposer();
     if (active || rightPanelOpen || !composer) {
       quickPhrasesPanel?.toggleAttribute("hidden", true);
