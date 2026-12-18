@@ -1,5 +1,15 @@
 # Fork 维护说明
 
+### 原生摘要布局（长期保留）
+
+[启动器](launcher/src/App.tsx) 在侧边栏布局下方提供「摘要布局」。[Tauri 偏好](src-tauri/src/main.rs) 通过 `set_native_summary_layout` 保存 `nativeSummaryLayout`，默认值为 `system`。[布局适配](runtime/src/injector/features.rs) 将标题栏和内容区的两处停靠判断接入同一个偏好。选择 `floating` 时复用 Codex 的非停靠分支，宽度和浮层交互仍由原生组件决定。[连接心跳](runtime/src/injector/bridge.rs) 与[注入脚本](inject/codex-panel.user.js) 负责同步选择。没有原生切换能力的版本保留偏好并禁用控件。合并时用 `git log -S'nativeSummaryLayout' -- launcher/src/App.tsx` 定位，上游提供等价设置后可移除。[摘要布局](docs/fork-capabilities.md#summary-layout) · [更新日志](CHANGELOG.md#未发布)
+
+### Codex 26.1215.22330 适配（Build 43690，等待上游吸收）
+
+[Rust 适配器](runtime/src/injector) 中，`features.rs` 识别普通会话速度选项的参数，`settings_runtime.js` 将新版侧栏的 portal 和悬浮栏放在同一个会话上下文内，避免重复挂载导航与页脚。`tabs.rs` 跟随焦点订阅和菜单的同步读取、异步更新，`terminal.rs` 跟随分隔条转发的拖动参数，`update_bindings.rs` 读取原生更新事件。快捷短语随停靠和浮层摘要显示，文件预览仍隐藏卡片。上游覆盖相同行为后可逐项移除。可用 `git log -S'preserveSplitVisibility' -- runtime/src/injector/features.rs` 定位。
+
+macOS arm64 的独立资源副本包含 28,685 个模块。Rust 的 `actual_archive_cached_preparation` 完成 17 项准备并命中二次缓存。隔离 Chromium 回放两份原生摘要模块，核对标题栏和内容区同步从跟随模式切换到浮层再切回。模拟会话核对两种摘要下短语填入、预览栏开关，以及侧栏展开、折叠和悬停时的入口数量。旧 Node 独立整包检查仍有会话布局识别限制，安装包采用 Rust 路径。[侧栏布局](docs/fork-capabilities.md#native-sidebar-layout) · [快捷短语](docs/fork-capabilities.md#quick-phrases)
+
 ### Codex Build 40556 的五项原生适配（等待上游吸收）
 
 本次修复兼容 macOS 版 Codex 26.1209.41427，保留原有偏好和原生菜单样式。 [Rust 注入器](runtime/src/injector) 中的 `adapters.rs` 和 `tabs.rs` 识别同步读取、异步更新的菜单。侧栏在原生窗口分组加入新标签页和并排打开操作，标题菜单保持原样。侧栏导航显式指定其他目标时继续交给 Codex。 `pets.rs` 识别带方向的动画序列并保留减少动态效果设置。 `features.rs` 跟随合并后的布局信号，访问权限仍由宿主判断。 `recommendations.rs` 从外层信号读取主机，识别选择器缓存的会话类型。 `terminal.rs` 接入激活标签后的展开操作和关闭最后一个标签后的收起操作。
@@ -797,6 +807,8 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 - TPS 反向惯性修复（2026-11-05）：临时日志确认新目标 21.518 到达时旧速度仍为 -0.4，导致显示 21.436 → 21.425 后才回升；首批当前会话记录中出现 14 次同类下探。共用动画在旧速度与目标方向相反时将速度归零，再沿用原有 120ms 平滑加速，同方向更新仍保留速度。既有用量检查补充下调目标不再上冲、回落中新目标上调不再下探的断言，先失败后通过；7 项用量检查全部通过。定位所需的 `[panel.tps-debug]` 日志、临时来源字段和 injector 转发已删除，已采集的诊断文件保留。 真实样本隔离回放的前 80ms 由旧版 21.436 → 21.424333 改为 21.436 → 21.446166；已安装到当前 macOS App，签名与受管 source hash 校验通过。
 
 ### 通过 Panel 完成 Codex 更新重启
+
+- 版本列表的适配状态与选包优先级分开维护（长期保留）。[版本数据](runtime/src/codex_update.rs) 按架构、版本和构建号匹配适配记录，缺少记录时显示「未验证」。[启动器](launcher/src/App.tsx) 对当前版本优先显示本机结果。下载大小来自实际选用的增量包或完整包，下载后随元数据保留。合并时保留原有 `verified` 选包顺序，以 `git log -S'CodexVersionOption' -- launcher/src/App.tsx` 定位。隔离验证覆盖包类型和大小、当前版本、回退与已下载操作。上游提供等价展示后可移除。[版本列表](docs/fork-capabilities.md#codex-updates-through-panel)
 
 - 检查更新通过共用的 App Server 通道发送 `account/read`，为官方清单查询取得当前账号套餐。Build 36969 使用 Electron 消息，Build 40556 使用 `appServer.request`。隔离测试覆盖两种通道的账号响应，当前改动待在已安装应用复验。 [桥接测试](test/injector.test.mjs) · [用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
 
