@@ -59,6 +59,18 @@ test(`quick phrases stay available and send from ${placement} without a project 
     assert.equal(panel.hidden, false);
     assert.equal(panel.parentElement, summary.parentElement, "visible summary and phrases share the native animation container");
     assert.equal(panel.style.position, "");
+    const stack = summary.parentElement;
+    stack.setAttribute("inert", "");
+    stack.setAttribute("aria-hidden", "true");
+    window.__codexPanelInjection__.refresh();
+    flushFrames();
+    assert.equal(panel.parentElement, window.document.body, "a closed summary can retain its layout during exit");
+    assert.equal(panel.hidden, false);
+    stack.removeAttribute("inert");
+    stack.removeAttribute("aria-hidden");
+    window.__codexPanelInjection__.refresh();
+    flushFrames();
+    assert.equal(panel.parentElement, stack, "reopening the summary brings the same card back");
     summary.hidden = true;
     window.__codexPanelInjection__.refresh();
     flushFrames();
