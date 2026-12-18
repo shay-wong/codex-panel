@@ -146,8 +146,17 @@ function customRequestPicker(ast) {
       const value = anchor.value;
       const scope = value?.arguments?.[0];
       return owner?.start <= props.start && props.end <= owner.end && member(value.callee, 'stringify')
-        && scope?.type === 'ArrayExpression' && scope.elements.length === 3 ? [{ owner, scope }] : [];
+        && scope?.type === 'ArrayExpression' && scope.elements.length === 3 ? [{ owner, scope: ast.text(scope) }] : [];
     });
+    // Build 43690 移除了 resetContextKey，使用普通聊天菜单传给原生查询的上下文。
+    if (!matches.length) {
+      for (const context of ast.all(node => node.type === 'ObjectExpression' && node.properties.length === 3)) {
+        const owner = enclosingFunction(ast, context);
+        if (!owner || owner.start > props.start || owner.end < props.end) continue;
+        const fields = ['conversationId', 'hostId', 'cwd'].map(name => propertyValue(context, name));
+        if (fields.every(Boolean)) matches.push({ owner, scope: '[' + fields.map(node => ast.text(node)).join(',') + ']' });
+      }
+    }
     if (matches.length !== 1) continue;
     const [{ owner, scope }] = matches;
     // Node 适配与正式包按相同的原生参数定位组件。
@@ -155,7 +164,7 @@ function customRequestPicker(ast) {
     return [
       { start: picker.start, end: picker.end, text: 'globalThis.__codexPanelProviderUltrafastV1__.RequestSpeedPicker' },
       { start: props.start + 1, end: props.start + 1, text: 'panelPicker:' + ast.text(picker) + ',panelReact:'
-        + reactNamespace(ast, owner) + ',panelSpeedScope:' + ast.text(scope) + ',' },
+        + reactNamespace(ast, owner) + ',panelSpeedScope:' + scope + ',' },
     ];
   }
   return [];

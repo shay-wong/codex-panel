@@ -1962,7 +1962,7 @@ fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
             continue;
         }
         // 菜单可以由嵌套回调渲染；强度选择器的上下文属于外层聊天组件。
-        let matches: Vec<_> = ast.all(ast.root, |id| {
+        let mut matches: Vec<_> = ast.all(ast.root, |id| {
             ast.kind(id) == "Property" && ast.name(id).as_deref() == Some("resetContextKey")
         }).into_iter().filter_map(|anchor| {
             let owner = function(ast, anchor)?;
@@ -1971,8 +1971,20 @@ fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
             let callee = ast.child(value, "callee")?;
             let scope = *ast.array(value, "arguments").first()?;
             (ast.name(ast.unwrap(callee)).as_deref() == Some("stringify") && ast.kind(scope) == "ArrayExpression"
-                && ast.array(scope, "elements").len() == 3).then_some((owner, scope))
+                && ast.array(scope, "elements").len() == 3).then(|| (owner, ast.text(scope).to_owned()))
         }).collect();
+        // Build 43690 移除了 resetContextKey，普通聊天菜单仍向原生查询传递这三个字段。
+        if matches.is_empty() {
+            for scope in ast.all(ast.root, |id| {
+                ast.kind(id) == "ObjectExpression" && ast.array(id, "properties").len() == 3
+            }) {
+                let Some(owner) = function(ast, scope) else { continue };
+                if ast.start(owner) > ast.start(props) || ast.end(owner) < ast.end(props) { continue; }
+                let [Some(thread), Some(host), Some(cwd)] = ["conversationId", "hostId", "cwd"]
+                    .map(|name| ast.property_value(scope, name)) else { continue };
+                matches.push((owner, format!("[{},{},{}]", ast.text(thread), ast.text(host), ast.text(cwd))));
+            }
+        }
         let [(owner, scope)] = matches.as_slice() else { continue };
         let react = react(ast, *owner)?;
         return Ok(vec![
@@ -1987,7 +1999,7 @@ fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
                 text: format!(
                     "panelPicker:{},panelReact:{react},panelSpeedScope:{},",
                     ast.text(args[0]),
-                    ast.text(*scope)
+                    scope
                 ),
             },
         ]);
