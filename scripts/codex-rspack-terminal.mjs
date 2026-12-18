@@ -151,10 +151,13 @@ function terminalPatch(ast) {
   const available = ast.value(exports.get('canOpenTerminalPanelTab'));
   if (!isFunction(openFunction) || !isFunction(available)) throw new Error('Native terminal session action is unavailable');
   const calls = ast.all(node => node.type === 'CallExpression');
-  const openCalls = calls.filter(call => call.arguments.length === 3 && ast.all(node => node.type === 'Property' && propertyName(node) === 'onUndoClose', call.arguments[2]).length && literal(propertyValue(call.arguments[2], 'target'), 'right'));
+  const openCalls = calls.filter(call => call.arguments.length === 3 && (property(call.arguments[2], 'target')
+    ? ast.all(node => node.type === 'Property' && propertyName(node) === 'onUndoClose', call.arguments[2]).length && literal(propertyValue(call.arguments[2], 'target'), 'right')
+    : same(ast, unwrap(call.arguments[1]), exports.get('terminalTabType')) && same(ast, unwrap(call.callee)?.object, controller.object)
+      && ['onActivate', 'onClose', 'props'].every(key => property(call.arguments[2], key))));
   const openCall = unique(openCalls, 'Native terminal tab creation is unavailable');
   replace(openCall.callee, `${runtime}.controller.openTab`);
-  replace(propertyValue(openCall.arguments[2], 'target'), `${runtime}.panelId`);
+  if (property(openCall.arguments[2], 'target')) replace(propertyValue(openCall.arguments[2], 'target'), `${runtime}.panelId`);
   const derived = ast.value(exports.get('terminalRightPanelOpen$'));
   const visibilityCallback = unique(derived.arguments.filter(isFunction), 'Native terminal visibility reader is unavailable');
   const scopePattern = visibilityCallback.params[0];
@@ -164,16 +167,28 @@ function terminalPatch(ast) {
   const read = unique(ast.all(node => node.type === 'CallExpression' && callName(node) !== 'get' && node.arguments.length === 1 && unwrap(node.callee)?.type === 'Identifier' && unwrap(node.arguments[0])?.type === 'MemberExpression', derived).filter(call => !['activeTab$', 'tabs$'].includes(propertyName(unwrap(call.arguments[0])))), 'Native terminal visibility signal is unavailable');
   const rightSignal = read.arguments[0];
   for (const node of ast.all(node => node.type === 'MemberExpression' && same(ast, node.object, rightSignal.object) && propertyName(node) === propertyName(rightSignal))) replace(node, `${runtime}.open$`);
-  const showCalls = calls.filter(call => literal(call.arguments[1], 'right') && call.arguments.length === 2);
+  const showCalls = calls.filter(call => {
+    if (call.arguments.length === 2) return literal(call.arguments[1], 'right');
+    if (call.arguments.length !== 1 || unwrap(call.callee)?.type !== 'MemberExpression') return false;
+    const parent = ast.parent(call);
+    if (parent?.type === 'SequenceExpression') {
+      const first = parent.expressions[0];
+      return parent.expressions.at(-1) === call && first.type === 'CallExpression' && callName(first) === 'activateTab'
+        && same(ast, first.arguments[0], call.arguments[0]);
+    }
+    return parent?.type === 'LogicalExpression' && parent.right === call
+      && ['tabs$', 'length'].every(name => ast.find(node => node.type === 'MemberExpression' && propertyName(node) === name, parent.left));
+  });
   const showCall = unique(showCalls.filter(call => ast.enclosing(call, node => node.type === 'LogicalExpression' && ast.all(child => child.type === 'MemberExpression' && propertyName(child) === 'activateTab', node).length)), 'Native terminal panel action is unavailable');
   const showCallee = unwrap(showCall.callee);
   replace(showCall.callee, `${runtime}.show`);
-  replace(showCall.arguments[1], 'true');
+  if (showCall.arguments[1]) replace(showCall.arguments[1], 'true');
   for (const call of showCalls.filter(call => call !== showCall)) {
     const callee = unwrap(call.callee);
     if (callee?.type === 'MemberExpression' && same(ast, callee.object, showCallee.object)) {
       replace(call.callee, `${runtime}.setOpen`);
-      replace(call.arguments[1], 'false');
+      if (call.arguments[1]) replace(call.arguments[1], 'false');
+      else edits.push({ start: call.arguments[0].end, end: call.arguments[0].end, text: ',false' });
     }
   }
   for (const node of ast.all(node => literal(node, 'right-panel'))) replace(node, `(${runtime}.panelId+"-panel")`);
@@ -205,8 +220,14 @@ function rendererPatch(ast) {
   return applyEdits(ast.source, [{ start: call.arguments[0].start, end: call.arguments[0].end, text: `(${ast.text(controller)}.panelId==="bottom"?${runtime}.Header:${ast.text(call.arguments[0])})` }]);
 }
 
+function verticalResizer({ ast, node }) {
+  const fn = ast.value(node);
+  return isFunction(fn) && ast.source.includes('ArrowUp')
+    && ast.all(prop => prop.type === 'Property' && propertyName(prop) === 'edge', fn).length > 0;
+}
+
 function shellPatch(ast, context) {
-  const shells = ast.all(node => node.type === 'ObjectExpression' && property(node, 'Root') && property(node, 'MainContentLayout') && property(node, 'RightPanelTabs'));
+  const shells = ast.all(node => node.type === 'ObjectExpression' && property(node, 'Root') && property(node, 'RightPanelTabs'));
   if (!shells.length) return null;
   const shell = unique(shells, 'Native workspace shell is ambiguous');
   const memo = ast.value(propertyValue(shell, 'Root'));
@@ -232,7 +253,17 @@ function shellPatch(ast, context) {
     const scope = unwrap(read.callee).object;
     return [ast.binding(scope), scope];
   }));
-  const scope = unique([...scopes.values()], 'Native workspace scope is unavailable');
+  let scope = unique([...scopes.values()], 'Native workspace scope is unavailable');
+  // Layout callbacks may subscribe to the same route scope with a separate local binding.
+  if (fnOf(ast, ast.binding(scope).node) !== root) {
+    const read = ast.binding(scope).init;
+    const sameRef = (a, b) => same(ast, a, b) || a?.type === 'MemberExpression' && b?.type === 'MemberExpression'
+      && propertyName(a) === propertyName(b) && same(ast, a.object, b.object);
+    const declarations = ast.all(node => node.type === 'VariableDeclarator' && fnOf(ast, node) === root
+      && node.init?.type === 'CallExpression' && sameRef(unwrap(node.init.callee), unwrap(read.callee))
+      && sameRef(node.init.arguments[0], read.arguments[0]), root);
+    scope = unique(declarations, 'Native workspace scope is unavailable').id;
+  }
   const signalRead = unique(ast.all(node => node.type === 'CallExpression' && node.arguments.length === 1 && unwrap(node.arguments[0])?.type === 'MemberExpression' && propertyName(unwrap(node.arguments[0])) === 'singleTab$' && same(ast, unwrap(node.arguments[0]).object?.object, controllerNamespace)), 'Native reactive panel reader is unavailable');
   const resizers = [];
   for (const module of context.modulesContaining('getCurrentSize')) {
@@ -244,7 +275,11 @@ function shellPatch(ast, context) {
       if (descriptor) {
         const resolved = context.resolve(tree, call.arguments[0]);
         const fn = resolved.ast.value(resolved.node);
-        if (isFunction(fn) && resolved.ast.all(node => node.type === 'Property' && propertyName(node) === 'edge', fn).length && resolved.ast.source.includes('ArrowUp')) resizers.push({ tree, node: call.arguments[0], descriptor });
+        // The native component can delegate resizing to a hook that receives its props.
+        const vertical = verticalResizer(resolved) || isFunction(fn) && resolved.ast.all(node =>
+          node.type === 'CallExpression' && node.arguments.length === 1 && same(resolved.ast, node.arguments[0], fn.params[0]), fn)
+          .some(node => verticalResizer(context.resolve(resolved.ast, unwrap(node.callee))));
+        if (vertical) resizers.push({ tree, node: call.arguments[0], descriptor });
       }
     }
   }
@@ -267,7 +302,7 @@ export function rewriteRspackTerminal(source, context) {
     const rewritten = legacyTerminalPatch(ast);
     return rewritten == null ? null : `${rewritten}${marker}`;
   }
-  if (!/toggleTerminalPanel|panelId|MainContentLayout|data-app-shell-tab-panel-controller/.test(source)) return null;
+  if (!/toggleTerminalPanel|panelId|data-app-shell-workspace-layout|data-app-shell-tab-panel-controller/.test(source)) return null;
   const ast = context?.ast(source) ?? sourceAst(source, { factory: true });
   const rewritten = terminalPatch(ast) ?? controllerPatch(ast) ?? shellPatch(ast, context) ?? rendererPatch(ast);
   return rewritten == null ? null : `${rewritten}${marker}`;

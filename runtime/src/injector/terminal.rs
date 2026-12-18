@@ -1074,6 +1074,14 @@ fn workspace_scope(ast: &Ast, root: Id, container: Id, observed_scope: Id) -> Re
     unique(scopes, message)
 }
 
+fn vertical_resizer(ast: &Ast, function: Id) -> bool {
+    ast.is_function(function)
+        && ast.source.contains("ArrowUp")
+        && !ast.all(function, |node| {
+            ast.kind(node) == "Property" && ast.name(node).as_deref() == Some("edge")
+        }).is_empty()
+}
+
 fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, ApiError> {
     if !ast.source.contains(WORKSPACE_LAYOUT) {
         return Ok(None);
@@ -1241,16 +1249,25 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
             };
             let resolved = context.resolve(&dependency, component)?;
             let function = resolved.ast.value(resolved.node);
-            if resolved.ast.is_function(function)
-                && !resolved
-                    .ast
-                    .all(function, |node| {
-                        resolved.ast.kind(node) == "Property"
-                            && resolved.ast.name(node).as_deref() == Some("edge")
-                    })
-                    .is_empty()
-                && resolved.ast.source.contains("ArrowUp")
-            {
+            let mut vertical = vertical_resizer(&resolved.ast, function);
+            // 新版将整个 props 传给拖动逻辑，渲染仍须使用外层分隔条组件。
+            if !vertical && resolved.ast.is_function(function) {
+                let ast = &resolved.ast;
+                let Some(&props) = ast.array(function, "params").first() else { continue };
+                for call in calls(ast, function) {
+                    let args = ast.array(call, "arguments");
+                    if args.len() != 1 || !ast.same_binding(args[0], props) {
+                        continue;
+                    }
+                    let Some(target) = callee(ast, call) else { continue };
+                    let hook = context.resolve(&resolved.module, target)?;
+                    if vertical_resizer(&hook.ast, hook.node) {
+                        vertical = true;
+                        break;
+                    }
+                }
+            }
+            if vertical {
                 resizers.insert(descriptor.to_string(), (dependency.clone(), component));
             }
         }

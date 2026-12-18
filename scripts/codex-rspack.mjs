@@ -30,7 +30,7 @@ const featureTerms = {
   projectlessChat: ['canStartProjectlessChat', 'startNewConversation'],
   repositoryBranchPrefix: ['branchPrefix', 'startConversation', 'readDeveloperInstructions'],
   settingsPresentation: ['3561799561'],
-  terminal: ['toggleTerminalPanel', 'panelId', 'MainContentLayout', 'bottom-panel', 'data-app-shell-tab-panel-controller'],
+  terminal: ['toggleTerminalPanel', 'panelId', 'data-app-shell-workspace-layout', 'bottom-panel', 'data-app-shell-tab-panel-controller'],
 };
 
 export function rewriteRspackQueue(source, context) {
