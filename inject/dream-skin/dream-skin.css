@@ -1981,7 +1981,10 @@ html[data-dream-skin="active"] :is(
     [data-radix-popper-content-wrapper] > *,
     :has([data-testid="image-preview-dismiss-area"], [data-floating-chat-surface])
   ),
-  [data-radix-popper-content-wrapper] > :is(.bg-surface, .bg-token-dropdown-background, [class*="bg-surface-elevated"], .Popover-jqUhzh),
+  [data-radix-popper-content-wrapper] > :is(
+    .bg-surface, .bg-token-dropdown-background, [class*="bg-surface-elevated"],
+    [class*="Popover-"], [class*="MenuList-"], [data-popcorn-edit-toolbar-root]
+  ),
   [data-composer-overlay-floating-ui] > [class*="bg-surface-elevated"]:has(> [data-mention-list-scroll-area]),
   [data-anchor-positioning][class*="bg-surface-elevated"],
   .command-menu-dialog :is([cmdk-root], [data-cmdk-root]),
@@ -1994,7 +1997,8 @@ html[data-dream-skin="active"] :is(
   [role="dialog"] [data-testid="image-preview-dismiss-area"] > :has(table),
   section.fixed[role="dialog"] > div:has(> [data-floating-chat-surface]) > .pointer-events-none.absolute.bg-surface-elevated-secondary,
   [data-markdown-table="true"] > [data-block-actions="true"] > .bg-surface,
-  #codex-panel-phrases-commands
+  #codex-panel-phrases-commands,
+  #codex-panel-quick-phrases
 ) {
   --ds-user-surface-alpha: var(--ds-overlay-alpha);
   --ds-dialog-surface-blur: var(--ds-overlay-blur);
@@ -2021,19 +2025,31 @@ html[data-dream-skin="active"] [data-composer-overlay-floating-ui] > [class*="bg
   --suggestion-menu-header-background: transparent;
 }
 html[data-dream-skin="active"] [data-composer-overlay-floating-ui] [data-mention-list-scroll-area] .sticky,
-html[data-dream-skin="active"] :is([data-native-menu-surface], [data-radix-popper-content-wrapper] > [role="menu"])
-  .sticky.bg-surface-elevated-secondary[class~="before:bg-surface-elevated-secondary"] {
+html[data-dream-skin="active"] :is(
+  [data-native-menu-surface],
+  [data-radix-popper-content-wrapper] > [role="menu"],
+  [data-summary-panel-variant].bg-surface-elevated-secondary
+) .sticky.bg-surface-elevated-secondary[class~="before:bg-surface-elevated-secondary"] {
   --color-surface-elevated-secondary: transparent;
   backdrop-filter: var(--ds-overlay-blur);
 }
 
-/* Their nested floating controls use viewport coordinates. */
+/* Blur the backdrop separately so fixed controls keep their viewport coordinates. */
 html[data-dream-skin="active"] :is(
   [data-summary-panel-variant].bg-surface-elevated-secondary,
-  #codex-panel-quick-phrases,
   .codex-panel-phrases-dialog
 ) {
+  isolation: isolate;
   background-color: var(--ds-overlay-background) !important;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    backdrop-filter: var(--ds-overlay-blur);
+  }
 }
 
 html[data-dream-skin="active"] :is(
