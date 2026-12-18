@@ -53,18 +53,25 @@ const sameValue = (context, leftAst, left, rightAst, right) => {
   return a.ast === b.ast && (a.node === b.node || a.ast.binding(a.node) && a.ast.binding(a.node) === b.ast.binding(b.node));
 };
 
-function subscriptionSignature(context, ast, fn, changes) {
+function subscriptionSignature(context, ast, fn, changes, emitters) {
   ({ast, node:fn} = context.resolve(ast, fn));
   if (!isFunction(fn) || fn.params.length !== 1) return null;
   const callback = fn.params[0];
   const ownCalls = esmOwnNodes(ast, fn, node => node.type === "CallExpression");
-  const adds = ownCalls.filter(call => propertyName(unwrap(call.callee)) === "add" && esmSameBinding(ast, call.arguments[0], callback));
   const cleanup = context.resolve(ast, returnValue(fn));
-  if (adds.length !== 1 || !isFunction(cleanup.node)) return null;
-  const removes = cleanup.ast.all(node => node.type === "CallExpression" && propertyName(unwrap(node.callee)) === "delete"
-    && sameValue(context, ast, adds[0].callee.object, cleanup.ast, node.callee.object)
-    && sameValue(context, ast, callback, cleanup.ast, node.arguments[0]), cleanup.node.body);
-  if (removes.length !== 1) return null;
+  if (cleanup.ast === ast && cleanup.node?.type === "CallExpression") {
+    const callee = unwrap(cleanup.node.callee);
+    if (propertyName(callee) !== "subscribe" || cleanup.node.arguments.length !== 1
+      || !esmSameBinding(ast, cleanup.node.arguments[0], callback)
+      || !emitters.has(ast.value(callee.object))) return null;
+  } else {
+    const adds = ownCalls.filter(call => propertyName(unwrap(call.callee)) === "add" && esmSameBinding(ast, call.arguments[0], callback));
+    if (adds.length !== 1 || !isFunction(cleanup.node)) return null;
+    const removes = cleanup.ast.all(node => node.type === "CallExpression" && propertyName(unwrap(node.callee)) === "delete"
+      && sameValue(context, ast, adds[0].callee.object, cleanup.ast, node.callee.object)
+      && sameValue(context, ast, callback, cleanup.ast, node.arguments[0]), cleanup.node.body);
+    if (removes.length !== 1) return null;
+  }
   const snapshots = ownCalls.filter(call => esmSameBinding(ast, unwrap(call.callee), callback) && call.arguments.length === 1);
   if (snapshots.length !== 1) return null;
   const state = snapshots[0].arguments[0], value = context.resolve(ast, state);
@@ -74,7 +81,7 @@ function subscriptionSignature(context, ast, fn, changes) {
 }
 
 function locateUpdateBindings(modules, context, moduleAst) {
-  const related = new Set(), changes = [];
+  const related = new Set(), changes = [], emitters = new Set();
   for (const module of modules) {
     if (!(module.contains?.("stateChanged") ?? module.source.includes("stateChanged"))) continue;
     const ast = moduleAst(module);
@@ -84,14 +91,18 @@ function locateUpdateBindings(modules, context, moduleAst) {
       const updater = members.some(member => propertyName(member) === "getRestartBlockers");
       for (const entry of functionCalls(context, ast, fn)) {
         related.add(entry.ast);
-        if (updater) for (const assignment of entry.ast.all(node => node.type === "AssignmentExpression", entry.node.body)) changes.push({ast:entry.ast,node:assignment.left});
+        if (!updater) continue;
+        for (const call of entry.ast.all(node => node.type === "CallExpression" && propertyName(unwrap(node.callee)) === "emit", entry.node.body)) {
+          emitters.add(entry.ast.value(unwrap(call.callee).object));
+        }
+        for (const assignment of entry.ast.all(node => node.type === "AssignmentExpression", entry.node.body)) changes.push({ast:entry.ast,node:assignment.left});
       }
     }
   }
   const subscriptions = new Map();
   for (const ast of related) {
     for (const [name, value] of ast.exports()) {
-      const signature = subscriptionSignature(context, ast, value, changes);
+      const signature = subscriptionSignature(context, ast, value, changes, emitters);
       if (signature) subscriptions.set(signature.fn, context.exportOf(signature.ast, signature.fn) ?? context.exportOf(ast, value) ?? {id:context.id(ast),exportName:name});
     }
   }

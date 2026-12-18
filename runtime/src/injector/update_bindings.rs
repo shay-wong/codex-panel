@@ -52,6 +52,7 @@ fn descriptor(context: &Context, module: &str, node: Id) -> Result<Option<Value>
 pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
     let mut related = BTreeSet::new();
     let mut changes = Vec::new();
+    let mut emitters = BTreeSet::new();
     for (id, module) in &catalog.modules {
         if !module.source.contains("stateChanged") || !module.source.contains("getRestartBlockers")
         {
@@ -78,6 +79,14 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
             }
             for target in functions(context, id, function, &mut BTreeSet::new())? {
                 related.insert(target.module.clone());
+                for call in calls(&target.ast, target.node) {
+                    let Some(callee) = target.ast.child(call, "callee") else { continue };
+                    if target.ast.name(callee).as_deref() == Some("emit") {
+                        if let Some(object) = target.ast.child(callee, "object") {
+                            emitters.insert((target.module.clone(), target.ast.value(object)));
+                        }
+                    }
+                }
                 for node in target.ast.all(target.node, |node| {
                     target.ast.kind(node) == "AssignmentExpression"
                 }) {
@@ -109,63 +118,76 @@ pub fn build(catalog: &Catalog, context: &Context) -> Result<Value, ApiError> {
                     tree.enclosing(*node, |node| tree.is_function(node)) == Some(function)
                 })
                 .collect::<Vec<_>>();
-            let adds = own
-                .iter()
-                .copied()
-                .filter(|node| {
-                    tree.child(*node, "callee")
-                        .and_then(|callee| tree.name(tree.unwrap(callee)))
-                        .as_deref()
-                        == Some("add")
-                        && tree
-                            .array(*node, "arguments")
-                            .first()
-                            .is_some_and(|argument| tree.same_binding(*argument, callback))
-                })
-                .collect::<Vec<_>>();
-            if adds.len() != 1 {
-                continue;
-            }
             let Some(returned) = tree.return_value(function) else {
                 continue;
             };
             let cleanup = context.resolve(&target.module, returned)?;
-            if !cleanup.ast.is_function(cleanup.node) {
-                continue;
-            }
-            let add_object = tree
-                .child(adds[0], "callee")
-                .map(|callee| tree.unwrap(callee))
-                .and_then(|callee| tree.child(callee, "object"));
-            let Some(add_object) = add_object else {
-                continue;
-            };
-            let mut removes = 0;
-            for node in calls(&cleanup.ast, cleanup.node) {
-                let Some(callee) = cleanup
-                    .ast
-                    .child(node, "callee")
-                    .map(|node| cleanup.ast.unwrap(node))
-                else {
-                    continue;
-                };
-                if cleanup.ast.name(callee).as_deref() != Some("delete") {
-                    continue;
-                }
-                let Some(object) = cleanup.ast.child(callee, "object") else {
-                    continue;
-                };
-                let Some(argument) = cleanup.ast.array(node, "arguments").first().copied() else {
-                    continue;
-                };
-                if same(context, &target.module, add_object, &cleanup.module, object)?
-                    && same(context, &target.module, callback, &cleanup.module, argument)?
+            // 新版直接返回更新事件源的 subscribe 清理函数，仍同步回放 stateChanged 的快照。
+            if cleanup.module == target.module && tree.kind(cleanup.node) == "CallExpression" {
+                let Some(callee) = tree.child(cleanup.node, "callee") else { continue };
+                let Some(object) = tree.child(callee, "object") else { continue };
+                if tree.name(callee).as_deref() != Some("subscribe")
+                    || !emitters.contains(&(target.module.clone(), tree.value(object)))
+                    || !matches!(tree.array(cleanup.node, "arguments").as_slice(),
+                        [listener] if tree.same_binding(*listener, callback))
                 {
-                    removes += 1;
+                    continue;
                 }
-            }
-            if removes != 1 {
-                continue;
+            } else {
+                let adds = own
+                    .iter()
+                    .copied()
+                    .filter(|node| {
+                        tree.child(*node, "callee")
+                            .and_then(|callee| tree.name(tree.unwrap(callee)))
+                            .as_deref()
+                            == Some("add")
+                            && tree
+                                .array(*node, "arguments")
+                                .first()
+                                .is_some_and(|argument| tree.same_binding(*argument, callback))
+                    })
+                    .collect::<Vec<_>>();
+                if adds.len() != 1 {
+                    continue;
+                }
+                if !cleanup.ast.is_function(cleanup.node) {
+                    continue;
+                }
+                let add_object = tree
+                    .child(adds[0], "callee")
+                    .map(|callee| tree.unwrap(callee))
+                    .and_then(|callee| tree.child(callee, "object"));
+                let Some(add_object) = add_object else {
+                    continue;
+                };
+                let mut removes = 0;
+                for node in calls(&cleanup.ast, cleanup.node) {
+                    let Some(callee) = cleanup
+                        .ast
+                        .child(node, "callee")
+                        .map(|node| cleanup.ast.unwrap(node))
+                    else {
+                        continue;
+                    };
+                    if cleanup.ast.name(callee).as_deref() != Some("delete") {
+                        continue;
+                    }
+                    let Some(object) = cleanup.ast.child(callee, "object") else {
+                        continue;
+                    };
+                    let Some(argument) = cleanup.ast.array(node, "arguments").first().copied() else {
+                        continue;
+                    };
+                    if same(context, &target.module, add_object, &cleanup.module, object)?
+                        && same(context, &target.module, callback, &cleanup.module, argument)?
+                    {
+                        removes += 1;
+                    }
+                }
+                if removes != 1 {
+                    continue;
+                }
             }
             let snapshots = own
                 .iter()
