@@ -682,6 +682,15 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
         )
     };
     let preview = in_array(shell, floating)?;
+    // 新版的固定栏与悬浮栏只提供挂载节点，真正的会话栏由同级 portal 渲染。
+    let panel_source = ast.property_value(floating_props, "leftPanel")
+        .and_then(|node| ast.child(node, "object"));
+    let portal = panel_source.and_then(|source| {
+        ast.array(ast.parent(preview)?, "elements").into_iter().find(|&node| {
+            ast.kind(node) == "MemberExpression" && ast.name(node).as_deref() == Some("portal")
+                && ast.child(node, "object").is_some_and(|object| ast.same_binding(object, source))
+        })
+    });
     let panel_props = props(
         shell,
         "ObjectExpression",
@@ -736,9 +745,8 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
         ))?,
         Edit { start: ast.start(row)+1, end: ast.start(row)+1,
             text: r#"style:{"--codex-panel-rail-width":panelSidebarSplit.width+"px"},"#.into() },
-        replace(frame_content, format!("{react}.createElement(panelSidebarSplit.Shell.Provider,{{value:{{...panelLayout,slot:panelOriginalSlot,floating:{}}}}},{})",
-            ast.text(floating), ast.text(frame_content))),
-        replace(preview, format!("{react}.createElement(panelSidebarSplit.Floating)")),
+        replace(frame_content, format!("{react}.createElement(panelSidebarSplit.Shell.Provider,{{value:{{...panelLayout,slot:panelOriginalSlot,floating:{},portal:{}}}}},{})",
+            ast.text(floating), portal.map_or("null", |node| ast.text(node)), ast.text(frame_content))),
         replace(left, format!("{react}.createElement(panelSidebarSplit.Panels,null,{})",ast.text(left))),
         replace(component, "panelSidebarSplit.Content".into()),
         replace(usage_component, "panelSidebarSplit.InlineFooter".into()),
@@ -748,6 +756,9 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
             ast.text(callback), ast.text(shortcuts), ast.text(shortcuts)
         )),
     ];
+    for node in [Some(preview), portal].into_iter().flatten() {
+        changes.push(replace(node, format!("{react}.createElement(panelSidebarSplit.OutsideRail,null,{})", ast.text(node))));
+    }
     changes.extend(
         widths
             .into_iter()

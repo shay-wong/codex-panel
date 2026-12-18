@@ -106,12 +106,11 @@ function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog'
             usage,
           })));
       }
-      function Floating() {
-        const { rail, floating } = React.useContext(Shell);
-        return rail ? null : floating;
+      function OutsideRail({ children }) {
+        return React.useContext(Shell).rail ? null : children;
       }
       function Panels({ children }) {
-        const { rail, slot, canToggle, navigation, floating } = React.useContext(Shell);
+        const { rail, slot, canToggle, navigation, floating, portal } = React.useContext(Shell);
         if (!rail) return children;
         return h(SidebarProvider, null, h(Sidebar, {
           ...slot.panelSidebarProps,
@@ -128,7 +127,7 @@ function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog'
                 "--spacing-nav-row-gap": "8px", "--nav-item-height": "36px",
               },
             }, icons, h(RailFooter)),
-            h(History.Provider, { value: history }, children, floating)
+            h(History.Provider, { value: history }, children, floating, portal)
           ),
         }));
       }
@@ -140,7 +139,7 @@ function createLayoutPreferenceRuntime(initialMode = 'system', modes = ['dialog'
         return React.cloneElement(top, null,
           React.Children.map(top.props.children, child => child === shortcuts ? group : child));
       }
-      return { Content, RailItems, InlineFooter, Panels, Floating, Shell, useLayout, width, historyTop };
+      return { Content, RailItems, InlineFooter, Panels, OutsideRail, Shell, useLayout, width, historyTop };
     },
     subscribe(listener) {
       listeners.add(listener);
