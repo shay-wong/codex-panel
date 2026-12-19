@@ -1213,6 +1213,10 @@ pub async fn run(args: &[String]) -> Result<Value, ApiError> {
             None
         };
         let preferences = std::env::var_os("CODEX_PANEL_PREFERENCES_FILE").map(PathBuf::from);
+        // The Store CLI reads the saved catalog directly. Keep its original tiers
+        // on refresh and save as well as when presenting the model picker.
+        #[cfg(windows)]
+        let preferences = preferences.filter(|_| !crate::windows_codex::is_store_install(app));
         return context_settings(
             &executable,
             data,

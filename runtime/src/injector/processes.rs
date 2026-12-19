@@ -816,9 +816,10 @@ mod tests {
             ..environment
         };
         assert!(native_cli_environment(&store).await.unwrap().is_empty());
+        assert_eq!(store.renderer_preferences().await["storeCatalogOnly"], true);
         assert_eq!(
             store.renderer_preferences().await["customProviderUltrafast"],
-            false
+            true
         );
         assert_eq!(
             tokio::fs::read(&preferences).await.unwrap(),

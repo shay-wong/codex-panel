@@ -1,6 +1,6 @@
 function attachUltrafastCatalog(runtime) {
   runtime.prepareCatalog = async (hostId, method, params, readNative) => {
-    if (!["thread/start", "thread/resume"].includes(method)) return params;
+    if (runtime.storeCatalogOnly || !["thread/start", "thread/resume"].includes(method)) return params;
     // 仅记录阶段和布尔状态，便于排查真实启动路径，不记录提示词、目录或凭据。
     const status = runtime.catalogStatus = { method, stage: "skipped", enabled: runtime.getSnapshot(), local: hostId === "local" };
     if (!runtime.getSnapshot() || hostId !== "local"
@@ -50,7 +50,7 @@ function attachUltrafastCatalog(runtime) {
     const threadId = conversationId?.replace(/^local:/, "") || null;
     const { model, open } = props;
     const bridge = globalThis.__codexPanelInjection__?.requestSpeed;
-    const eligible = enabled && hostId === "local" && !!bridge && !props.serviceTierOptionsLoading
+    const eligible = !runtime.storeCatalogOnly && enabled && hostId === "local" && !!bridge && !props.serviceTierOptionsLoading
       && props.serviceTierOptions?.length === 0;
     const key = JSON.stringify([threadId, hostId, cwd, model]);
     const version = React.useRef(0);

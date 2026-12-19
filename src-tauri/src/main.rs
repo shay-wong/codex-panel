@@ -1789,9 +1789,6 @@ fn ultrafast_unavailable_reason(windows: bool, app_path: Option<&str>) -> Option
         return None;
     }
     match app_path {
-        Some(path) if path.split(['\\', '/']).any(|part| part.eq_ignore_ascii_case("WindowsApps")) => {
-            Some("Windows Store 版 Codex 使用应用包内置的会话核心，暂不支持 Panel 提供的 Fast / Ultrafast 选项。")
-        }
         None => Some("检测到 Codex 安装后可确认此功能是否可用。"),
         _ => None,
     }
@@ -1818,6 +1815,37 @@ fn detect_codex_app_for_preferences(app: &AppHandle, state: &LauncherState) {
             snapshot.set_codex_app_path(&path);
         }
     }
+}
+
+// A restarted launcher must reconnect to the Store instance it already owns.
+// Its activation command line can omit the executable name.
+#[cfg(target_os = "windows")]
+fn managed_store_port(app_path: &Path, profile: &Path) -> Option<u16> {
+    if !app_path.components().any(|p| p.as_os_str().eq_ignore_ascii_case("WindowsApps")) {
+        return None;
+    }
+    let output = StdCommand::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+            $ErrorActionPreference = 'Stop'
+            $app = $env:CODEX_PANEL_CODEX_APP_PATH
+            $profileArg = '(?:^|\s)"?--user-data-dir(?:=|\s+)"?' + [regex]::Escape($env:CODEX_PANEL_CODEX_PROFILE) + '"?(?:\s|$)'
+            $name = [IO.Path]::GetFileName($app)
+            $ports = @(Get-CimInstance Win32_Process -Filter "Name = '$name'" | ForEach-Object {
+                $line = $_.CommandLine
+                if ($_.ExecutablePath -eq $app -and $line -notmatch '--type=' -and
+                    $line -match $profileArg -and $line -match '(?:^|\s)--remote-debugging-address=127\.0\.0\.1(?:\s|$)' -and
+                    $line -match '(?:^|\s)--remote-debugging-port=(\d+)(?:\s|$)') {
+                    $Matches[1]
+                }
+            })
+            if ($ports.Count -eq 1) { [Console]::Out.Write($ports[0]) }
+        "#])
+        .env("CODEX_PANEL_CODEX_APP_PATH", app_path)
+        .env("CODEX_PANEL_CODEX_PROFILE", profile)
+        .output().ok()?;
+    if !output.status.success() { return None; }
+    String::from_utf8_lossy(&output.stdout).trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
 #[cfg(target_os = "windows")]
@@ -2775,6 +2803,10 @@ fn start_launcher_locked(
         .map_err(|error| error.to_string())?
     };
     let (_panel_listener_fd, panel_port) = panel_listener(state)?;
+    #[cfg(target_os = "windows")]
+    if let Some(port) = managed_store_port(&codex_app, &codex_profile) {
+        *state.codex_port.lock().unwrap() = Some(port);
+    }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let codex_port = codex_port(state)?.to_string();
     let instance_token = Uuid::new_v4().to_string();
@@ -5201,7 +5233,7 @@ mod tests {
     fn ultrafast_availability_uses_the_windows_installation_path() {
         let store_path = r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1123.13983.0_x64\app\ChatGPT.exe";
         let direct_path = r"C:\Apps\Codex\ChatGPT.exe";
-        assert!(super::ultrafast_unavailable_reason(true, Some(store_path)).unwrap().contains("Windows Store"));
+        assert!(super::ultrafast_unavailable_reason(true, Some(store_path)).is_none());
         assert!(super::ultrafast_unavailable_reason(true, None).is_some());
         assert!(super::ultrafast_unavailable_reason(true, Some(direct_path)).is_none());
         assert!(super::ultrafast_unavailable_reason(false, None).is_none());

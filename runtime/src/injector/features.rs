@@ -2394,13 +2394,13 @@ pub fn ultrafast(
         }
     };
     let args = ast.array(model, "arguments");
-    let read=format!("const panelSpeedScope={};const panelSpeedEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelSpeedTarget={};const panelSpeedConfig={};const panelSpeedThreadProvider={};const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??\"openai\";const panelCustomSpeed=panelSpeedEnabled&&panelSpeedScope.hostId===\"local\"&&typeof panelSpeedProvider===\"string\"&&panelSpeedProvider.trim()!==\"\";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test({});",ast.text(scope),react(&ast,owner)?,read_atom(&atoms[0],ast.text(thread)),read_atom(&atoms[1],"panelSpeedTarget"),read_atom(&atoms[2],ast.text(thread)),ast.text(args[1]));
+    let read=format!("const panelSpeedScope={};const panelSpeedEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelSpeedTarget={};const panelSpeedConfig={};const panelSpeedThreadProvider={};const panelSpeedProvider=panelSpeedThreadProvider??panelSpeedConfig.data?.model_provider??\"openai\";const panelCatalogOnly={runtime}.storeCatalogOnly===true;const panelCustomSpeed=(!panelCatalogOnly||panelSpeedProvider!==\"openai\")&&panelSpeedEnabled&&panelSpeedScope.hostId===\"local\"&&typeof panelSpeedProvider===\"string\"&&panelSpeedProvider.trim()!==\"\";const panelUltrafastModel=/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test({});",ast.text(scope),react(&ast,owner)?,read_atom(&atoms[0],ast.text(thread)),read_atom(&atoms[1],"panelSpeedTarget"),read_atom(&atoms[2],ast.text(thread)),ast.text(args[1]));
     let access_call = ast
         .child(access, "init")
         .map(|node| ast.unwrap(node))
         .unwrap();
-    let access_text=format!("((native)=>({{...native,serviceTierAccess:panelCustomSpeed?{{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}}:native.serviceTierAccess}}))({})",ast.text(access_call));
-    let adapt_model = "const panelSpeedModel=model=>{if(!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test(model.model))return model;const missing=[{id:\"priority\",name:\"Fast\",description:\"\"},{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};";
+    let access_text=format!("((native)=>({{...native,serviceTierAccess:panelCatalogOnly?(panelCustomSpeed&&panelUltrafastModel?{{...native.serviceTierAccess,fast:native.serviceTierAccess?.fast??true,ultrafast:native.serviceTierAccess?.ultrafast??true}}:native.serviceTierAccess):panelCustomSpeed?{{...native.serviceTierAccess,fast:panelUltrafastModel||native.serviceTierAccess?.fast===true,ultrafast:panelUltrafastModel}}:native.serviceTierAccess}}))({})",ast.text(access_call));
+    let adapt_model = "const panelSpeedModel=model=>{if(panelCatalogOnly||!panelCustomSpeed||!model||!/^(?:gpt-6[- ]astra|gpt-6\\.1[- ]sol|gpt-6\\.2[- ](?:astra|sol)|gpt-6\\.3[- ]astra)$/i.test(model.model))return model;const missing=[{id:\"priority\",name:\"Fast\",description:\"\"},{id:\"ultrafast\",name:\"Ultrafast\",description:\"\"}].filter(tier=>!model.serviceTiers?.some(existing=>existing.id===tier.id));return missing.length?{...model,serviceTiers:[...(model.serviceTiers??[]),...missing]}:model};";
     let same_reference = |left, right| {
         let left = ast.unwrap(left);
         let right = ast.unwrap(right);
@@ -2688,8 +2688,59 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
         ));
     }
     #[test]
+    fn store_ultrafast_preserves_catalog_tiers_and_explicit_restrictions() {
+        let fixtures = include_str!("../../../test/codex-rspack-capabilities.test.mjs");
+        let fixture = |name: &str| {
+            let marker = format!("const {name} = `");
+            fixtures.split_once(&marker).unwrap().1.split('`').next().unwrap().to_owned()
+        };
+        let source = fixture("hookSource");
+        let catalog = catalog(vec![
+            ("settings", source.clone()),
+            ("reader", fixture("providerSource")),
+            ("target-module", "function(){}".into()),
+            ("config-module", "function(){}".into()),
+            ("provider-module", "function(){}".into()),
+        ]);
+        let patched = ultrafast(&source, "settings", &Context::new(&catalog)).unwrap().unwrap();
+        let script = r#"
+const assert = require("node:assert/strict");
+const runtime = globalThis.__codexPanelProviderUltrafastV1__ = {
+  storeCatalogOnly: true, subscribe() {}, getSnapshot: () => true
+};
+let provider = "custom", native = {};
+const modules = {
+  react: { use() {}, useSyncExternalStore: (_, read) => read() },
+  signal: { read: atom => atom === "provider" ? provider : null },
+  scope: { target: () => ({ hostId: "local" }) },
+  access: { read: () => ({ serviceTierAccess: native }) },
+  model: { select: models => models[0] },
+  extra: {}, "target-module": {}, "config-module": {}, "provider-module": { atom: "provider" }
+};
+const output = {}, load = id => modules[id];
+load.d = (out, getters) => { out.settings = getters.settings() };
+(__FACTORY__)({}, output, load);
+const settings = (model, ids) => output.settings("thread", {
+  model, models: [{ model, serviceTiers: ids.map(id => ({id})) }]
+});
+const fast = () => settings("gpt-6.3-astra", ["priority"]);
+assert.equal(fast().serviceTierAccess.fast, true);
+assert.deepEqual(fast().serviceTierSettings.availableOptions, [{value: "priority"}]);
+const both = () => settings("gpt-6.2-sol", ["priority", "ultrafast"]);
+assert.equal(both().serviceTierSettings.availableOptions.length, 2);
+native = { fast: false, ultrafast: false };
+assert.equal(fast().serviceTierAccess.fast, false);
+assert.equal(both().serviceTierSettings.availableOptions.length, 1);
+provider = "openai";
+assert.equal(fast().serviceTierAccess, native);
+"#;
+        run_js(script.replace("__FACTORY__", &patched));
+    }
+
+    #[test]
     fn openai_ultrafast_reaches_compiled_menu_and_request() {
-        let file = include_str!("../../../test/codex-rspack-capabilities.test.mjs");
+        // JavaScript template literals normalize CRLF when evaluated by Node.
+        let file = include_str!("../../../test/codex-rspack-capabilities.test.mjs").replace("\r\n", "\n");
         let get = |name: &str| {
             let marker = format!("const {name} = `");
             let start = file.find(&marker).unwrap() + marker.len();

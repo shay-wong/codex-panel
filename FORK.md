@@ -197,6 +197,11 @@ Free 侧边栏兼容（等待上游吸收）：没有插件、宠物及 destinat
 - 当前改动用 `git log -S'showForceReloadSkills' -- launcher/src/App.tsx` 定位。合并时核对工作目录、原生命令权限和分屏目标。上游允许普通本地聊天使用同一命令后可移除适配。
 - 隔离验证使用 Codex 26.1201.41126（Build 33981）的实际模块，检查开启后发送 `skills/list`（`forceReload: true`）、关闭后注销及分屏目录选择。已安装桌面窗口待验。用户说明见 [README.md](README.md)、[README.zh-CN.md](README.zh-CN.md)、[能力索引](docs/fork-capabilities.md#reload-skills-in-local-chats)和 [CHANGELOG.md](CHANGELOG.md#未发布)。
 
+### Microsoft Store 版 Fast / Ultrafast（等待上游吸收）
+
+- 在「偏好设置 → 模型与高级 → 显示 Fast / Ultrafast 选项」开启后，商店版保留内置会话核心。[注入器](runtime/src/injector) 只为受支持的本地自定义 API 模型显示 `model/list` 声明的档位，保留原生明确禁用的限制。OpenAI 和远程主机沿用原生规则。下节的目录补充和 CLI 代理仅适用于其他安装版本。
+- [启动器](src-tauri/src/main.rs) 重启时按应用路径、配置目录和本机回环地址匹配唯一受管实例。合并时用 `git log -S'storeCatalogOnly' -- runtime/src/injector` 定位，核对仅有 Fast 的目录、同时提供两档的目录和 Panel 重连。上游提供等价行为后可移除适配。[用户说明](docs/fork-capabilities.md#custom-provider-ultrafast) · [更新日志](CHANGELOG.md#未发布)
+
 ### 本地 OpenAI Fast / Ultrafast
 
 - 生命周期：等待上游吸收；目的：用户明确要求现有 UF 开关也适用于 `openai`，缺省 provider 沿用官方默认。保留仅本地、既有支持模型、默认关闭及关闭恢复的边界；额度放行开关仍只限自定义服务商。

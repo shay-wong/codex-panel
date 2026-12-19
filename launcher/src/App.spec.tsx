@@ -632,19 +632,14 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(ultrafast.getAttribute("aria-checked")).toBe("true");
 
-  const storeUnavailable = "Windows Store 版 Codex 使用应用包内置的会话核心，暂不支持 Panel 提供的 Fast / Ultrafast 选项。";
-  await publish({ appPath: "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe", ultrafastUnavailableReason: storeUnavailable });
+  await publish({ appPath: "C:\\Program Files\\WindowsApps\\OpenAI.Codex\\app\\ChatGPT.exe", ultrafastUnavailableReason: null });
   const storeToggle = screen.getByRole("switch", { name: "显示 Fast / Ultrafast 选项" }) as HTMLButtonElement;
-  expect(storeToggle.disabled).toBe(true);
+  expect(storeToggle.disabled).toBe(false);
   expect(storeToggle.getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByText(storeUnavailable)).toBeTruthy();
-  expect(screen.queryByText(/Ultrafast 设置已保存/)).toBeNull();
-  const commandCount = invoke.mock.calls.length;
-  await click(storeToggle);
-  expect(invoke.mock.calls).toHaveLength(commandCount);
-  await publish({ appPath: "/disposable/Codex.app", ultrafastUnavailableReason: null });
+  expect(screen.getByText(/按本地自定义 API 的模型目录显示可用档位/)).toBeTruthy();
   await click(ultrafast);
   await click(screen.getByRole("button", { name: "仅关闭，保留配置" }));
+  await publish({ appPath: "/disposable/Codex.app", ultrafastUnavailableReason: null });
   expect(discovery).toBe(true);
   discovery = false;
   await click(ultrafast);

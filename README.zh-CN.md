@@ -68,14 +68,18 @@ macOS 退出在后台单次清理托管进程，避免界面等待清理而卡�
 
 在 **偏好设置 → 模型与高级 → 恢复 Dot 入口** 开启独立开关，可跳过 Dot 的客户端账号权限与 Provider 限制；默认关闭，连接 Panel 时生效，服务端仍可能拒绝实际操作。适配加载后切换即时生效。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。已核对 ChatGPT 26.1016.62342 源码能力路径，尚未验证真实账号的 Dot 可用性。详见 [Dot 入口说明](docs/fork-capabilities.md#custom-provider-dot-entry)。
 
-在 **偏好设置 → 模型与高级 → 显示 Fast / Ultrafast 选项** 开启独立开关，本地 OpenAI 和自定义 API 的 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra / Sol 和 GPT-6.3 Astra 均可通过 ⚡ 选择标准、快速或超快。即使服务商目录只列出快速或未列出速度档位，本地会话的菜单也会显示快速和超快。显式设置的原生档位优先。默认关闭；切换前先读取 Codex 用户 `config.toml`，模型发现配置仍由原有确认弹窗决定是否修改。Fast / Ultrafast 本身不再改写用户或项目的模型目录地址：创建或恢复会话时，按该会话的工作区和服务商读取最新目录，仅通过本次请求的临时配置补充档位；调用方显式指定的目录优先。升级时只恢复仍由旧版 Panel 占用的目录字段，用户后来改过的值保持不变。已经加载的会话需重启 Codex 后生效。本地自定义服务缺少原生速度选项时，Panel 按服务和模型记住选择。远程主机沿用原生规则，关闭开关会保留已保存的速度偏好。实际支持、速度和计费由服务端决定。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。详见 [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)。
+在 **偏好设置 → 模型与高级 → 显示 Fast / Ultrafast 选项** 开启独立开关，支持 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra / Sol 和 GPT-6.3 Astra。开关默认关闭。切换前先读取 Codex 用户 `config.toml`，模型发现配置仍由原有确认弹窗决定是否修改。
+
+**Microsoft Store 版**沿用内置会话核心。本地自定义 API 的 ⚡ 菜单只显示模型目录中已有的速度档位，原生明确禁用的档位仍不可用。OpenAI 和远程主机沿用原生规则。重启 Panel 时，会重新连接匹配的受管 Codex 窗口。
+
+**其他版本**的本地 OpenAI 和自定义 API 会话即使目录只列出快速或未列出速度档位，也能通过 ⚡ 选择快速和超快。显式设置的原生档位优先。创建或恢复会话时，Panel 按工作区和服务商读取最新目录，仅通过本次请求的临时配置补充档位，保留用户和项目的模型目录地址。调用方显式指定的目录优先。升级时只恢复仍由旧版 Panel 占用的目录字段，用户后来改过的值保持不变。已经加载的会话需重启 Codex 后生效。本地自定义服务缺少原生速度选项时，Panel 按服务和模型记住选择。远程主机沿用原生规则，关闭开关会保留已保存的速度偏好。实际支持、速度和计费由服务端决定。首次安装或更新适配的加载时机见 [Rspack 兼容说明](docs/fork-capabilities.md#rspack-based-codex-builds)。详见 [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)。
 
 打开任务面板时自动读取已有的账号姓名和头像，不再主动展开原生头像菜单。
 再次打开已就绪的任务面板时，立即显示已有页面。Codex 通报登录状态变化时，Panel 会重新核对账号。[任务面板导航](docs/fork-capabilities.md#switch-between-panel-and-native-codex-destinations)
 任务面板导航栏入口保留原生图标对齐和未选中颜色，选中颜色不变；点击原生页面不会因缓存的面板标记而重新打开面板。 Codex 原地更新当前页面状态时，侧边栏和 App 打开的面板都会保持显示。 其他 Codex 窗口挂载重试时，已连接主窗口的连接状态保持就绪，无需点击打开面板刷新。 独立 Page 文档窗口及其隐藏预热窗口不注入 Panel；主窗口内的 Page 不受影响。重连后即使复用相同的适配缓存，也会刷新一次主窗口。
 macOS 上 Codex 更新后，连接端口可用时 Panel 自动重连；启动参数丢失时，管理窗口会提示“重启 Codex 并连接”，确认后才重启 Codex。详见[更新后恢复连接](docs/codex-compatibility.md#recovery-after-desktop-updates)。 macOS 原生确认框和提示框弹出前会先恢复隐藏或最小化的 Panel 管理窗口。
 
-macOS 上，已开启 Fast / Ultrafast 而当前 Codex 会话核心需要重启时，Panel 保持连接并提供「重启 Codex」。Microsoft Store 版 Codex 的「显示 Fast / Ultrafast 选项」不可用。[Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
+macOS 上，已开启 Fast / Ultrafast 而当前 Codex 会话核心需要重启时，Panel 保持连接并提供「重启 Codex」。[Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
 
 自定义 API 发送限制开关在重新连接已安装模块映射的窗口时，会重新识别输入框脚本并保留适配。
 

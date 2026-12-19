@@ -1204,6 +1204,10 @@ pub fn browser_source(
         ));
     }
     source.push_str(&format!(
+        "globalThis.__codexPanelProviderUltrafastV1__.storeCatalogOnly={};",
+        preferences["storeCatalogOnly"] == true
+    ));
+    source.push_str(&format!(
         "({})(globalThis.__codexPanelProviderUltrafastV1__);",
         include_str!("assets/ultrafast_runtime.js")
     ));
