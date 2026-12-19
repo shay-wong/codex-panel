@@ -216,6 +216,8 @@ npm run panelctl -- issue create \
 
 服务运行时，在 Codex Panel App 的“偏好设置 → 工作流 → 配置工作流”打开独立编辑页，编辑器占满左侧导航右边的区域。保存或点击“返回偏好设置”即可回到“工作流”标签的配置入口。可以分别为 AI 规划、任务执行、代码审核、任务交接选择有顺序的已安装 Skill，所有本地项目共用。阶段留空时分别使用 Codex 原生 Plan、默认 Codex 执行、官方 Codex CLI 审核、Panel 内置交接。任一选中 Skill 在目标项目不可用时，整个阶段使用默认流程并提示缺失项。进入适用阶段时读取当前配置，包括已有对话的后续阶段；已完成阶段不会重跑。需要沿用原规划流程时，依次选择 `grill-with-docs`、`to-spec`、`to-tickets`；执行阶段可选 `implement`。不会根据本机安装情况自动配置。默认行为与限制见[英文详细说明](docs/fork-capabilities.md#configurable-ai-workflows)。
 
+单独请求审核时只读。同一改动已有的有效检查可以复用，修复问题或对外发表评论需要相应授权。
+
 ## 安装 Codex Skills
 
 先安装依赖，再显式安装 Codex 集成：
