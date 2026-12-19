@@ -2007,6 +2007,15 @@ html[data-dream-skin="active"] :is(
   backdrop-filter: var(--ds-dialog-surface-blur) !important;
 }
 
+/* The native request-input card is rendered inside the Composer instead of a
+   dialog portal. Scope this to its active boundary so historical question
+   bubbles and unrelated character-input surfaces keep their native appearance. */
+html[data-dream-skin="active"] [data-question-open="true"] [data-codex-character-input-boundary] {
+  --ds-user-surface-alpha: var(--ds-overlay-alpha);
+  background: var(--ds-overlay-background) !important;
+  backdrop-filter: var(--ds-overlay-blur) !important;
+}
+
 /* A discussion can use a native important utility. Its content inherits the card's fill. */
 html[data-dream-skin="active"] [data-browser-comment-editor-surface] > .bg-surface-elevated-secondary {
   --color-surface-elevated: var(--ds-overlay-background);

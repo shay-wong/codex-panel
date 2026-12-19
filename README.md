@@ -219,6 +219,8 @@ Each stage has a complete editable workflow template alongside its Skill selecti
 
 In the Codex Panel App, open **Preferences → Workflow → Configure workflows** while the Panel service is running. The editor opens in the pane to the right of the sidebar. Save or use **Back to preferences** to return to the **Workflow** tab. Planning, execution, code review, and task handoff each accept an ordered selection of installed Skills, shared by all local projects. Leave a stage empty to use native Codex Plan, default Codex execution, the official Codex CLI reviewer, or Panel's built-in handoff. If any selected Skill is unavailable in the target project, the entire stage uses its default and reports the missing selection. The current configuration is read when an applicable stage begins, including later stages in an existing conversation; already completed stages are not rerun. To retain the previous planning flow, select `grill-with-docs`, `to-spec`, and `to-tickets` in that order; `implement` is an optional execution choice. Nothing is selected automatically from your installed Skills. See [workflow defaults and limits](docs/fork-capabilities.md#configurable-ai-workflows).
 
+When a check fails during implementation, the agent can keep working on the issue, correct the cause and verify the result before handing it back for review. A review request on its own is read-only. The agent reuses relevant checks for the same changes and needs separate authorization to fix findings or post comments.
+
 ## Install the Codex Skills
 
 Install dependencies first, then explicitly install the Codex integration:
