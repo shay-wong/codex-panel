@@ -199,10 +199,10 @@ impl Environment {
                 .unwrap_or(Value::Null),
             None => Value::Null,
         };
-        if !self.ultrafast_supported {
-            if let Some(value) = preferences.get_mut("customProviderUltrafast") {
-                *value = Value::Bool(false);
-            }
+        // Store keeps the packaged CLI. The menu can still use the service tiers
+        // returned by model/list without activating the proxy or rewriting a catalog.
+        if let Some(values) = preferences.as_object_mut() {
+            values.insert("storeCatalogOnly".into(), Value::Bool(!self.ultrafast_supported));
         }
         preferences
     }

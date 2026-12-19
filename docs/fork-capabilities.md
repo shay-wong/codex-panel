@@ -630,7 +630,17 @@ The direct path was verified in a disposable HOME, CODEX_HOME and workspace with
 
 ## Fast / Ultrafast
 
-Open **Preferences → Models & advanced → 显示 Fast / Ultrafast 选项** (Show Fast / Ultrafast) for local OpenAI and custom providers using `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-6.2-sol`, or `gpt-6.3-astra`. With the switch on, the model menu in a local chat offers both Fast and Ultrafast even when the catalog lists only Fast or neither tier. The independent switch defaults to off. The existing model-discovery confirmation remains separate; Fast / Ultrafast no longer sets `model_catalog_json` or `model_catalog_url` in user or project configuration and no longer starts a loopback catalog proxy. See [Rspack adapter startup](#rspack-based-codex-builds) if the overview shows that the adapter is waiting to load.
+Open **Preferences → Models & advanced → 显示 Fast / Ultrafast 选项** (Show Fast / Ultrafast) for `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-6.2-sol`, or `gpt-6.3-astra`. The independent switch defaults to off. The existing model-discovery confirmation remains separate. Fast / Ultrafast no longer sets `model_catalog_json` or `model_catalog_url` in user or project configuration and no longer starts a loopback catalog proxy. See [Rspack adapter startup](#rspack-based-codex-builds) if the overview shows that the adapter is waiting to load.
+
+**Microsoft Store**
+
+Codex keeps its bundled session core. For local custom providers, the lightning menu uses the speed tiers returned by `model/list`. If the catalog lists only Fast, the menu offers Standard and Fast. Panel respects explicit native restrictions and leaves OpenAI and remote hosts unchanged. When Panel restarts, it reconnects if exactly one managed Codex instance matches the app path and profile.
+
+商店版沿用 Codex 内置的会话核心。本地自定义 API 的 ⚡ 菜单按 `model/list` 返回的档位显示。若目录只列出快速，菜单就提供标准和快速。原生明确禁用的档位仍不可用。OpenAI 和远程主机沿用原生规则。重启 Panel 时，若应用路径和配置目录只匹配一个受管 Codex 实例，Panel 会重新连接该实例。
+
+**Other installations / 其他版本**
+
+With the switch on, the model menu for supported local OpenAI and custom providers offers both Fast and Ultrafast even when the catalog lists only Fast or neither tier.
 
 Before a local `thread/start` or `thread/resume`, including the native extension and prewarm entry points, Panel reads the actual workspace and provider’s latest catalog, adds the supported tiers to a separate file, and supplies it only through that request’s `config.model_catalog_json`. Extension requests retain their outer metadata and receive the catalog in the nested `request`. Early startup requests wait for the host API; the bridge attaches once the document is interactive so this does not wait on the same native initialization. Explicit request catalog settings take precedence. Catalogs are separated by workspace and provider, and regenerated when the thread is loaded so saved model selection and context changes are retained. Restart Codex for already-loaded threads: resuming a thread already in memory does not reload its catalog. Remote hosts retain native behavior. The native selection writer and request path still send the selected `serviceTier`; actual support, latency and billing are determined by the provider.
 
@@ -646,9 +656,9 @@ The picker gives reads and saves a nine-second deadline and waits up to ten seco
 
 速度读取和保存的请求期限为 9 秒，界面最多等待 10 秒。
 
-On macOS, if Fast / Ultrafast is enabled and Panel reconnects to Codex while it is still using the built-in session core directly, Panel stays connected and offers **Restart Codex**. Restarting through Panel loads its CLI integration. The Microsoft Store installation uses the core built into its app package, so Panel disables **Show Fast / Ultrafast** and explains why in the existing setting.
+On macOS, if Fast / Ultrafast is enabled and Panel reconnects to Codex while it is still using the built-in session core directly, Panel stays connected and offers **Restart Codex**. Restarting through Panel loads its CLI integration.
 
-macOS 上，开启 Fast / Ultrafast 后，Panel 若重新连接到仍直接使用内置会话核心的 Codex，会保持连接并提供「重启 Codex」。通过 Panel 重启后加载 CLI 适配。Microsoft Store 版使用应用包内置的会话核心，Panel 会将现有的「显示 Fast / Ultrafast 选项」标为不可用并显示原因。
+macOS 上，开启 Fast / Ultrafast 后，Panel 若重新连接到仍直接使用内置会话核心的 Codex，会保持连接并提供「重启 Codex」。通过 Panel 重启后加载 CLI 适配。
 
 The adapter replaces recognized native modules in memory without modifying the installed application. An unsupported client structure leaves native behavior intact and reports the unavailable adapter in the log.
 
