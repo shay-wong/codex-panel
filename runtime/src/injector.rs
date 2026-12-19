@@ -942,17 +942,30 @@ fn complete_adapter_application(
     (feature, result): (String, Result<Vec<String>, ApiError>),
     features: &mut BTreeMap<String, Value>,
 ) {
-    if features[&feature]["phase"] != "failed" {
-        features.insert(feature.clone(), json!({"feature":feature,"phase":"prepared","message":"已适配，等待统一应用"}));
+    if features
+        .get(&feature)
+        .is_some_and(|status| status["phase"] == "failed")
+    {
+        return;
     }
     match result {
         Ok(applied) => {
+            features.insert(
+                feature.clone(),
+                json!({"feature":feature,"phase":"prepared","message":"已适配，等待统一应用"}),
+            );
             for name in applied {
                 features.insert(name.clone(), json!({"feature":name,"phase":"ready","message":"已启用"}));
             }
             publish_adapter_progress("adapting", "已完成的原生服务已启用，其余模块继续适配。", features, None);
         }
-        Err(error) => eprintln!("Panel live native services: {}", error.message),
+        Err(error) => {
+            features.insert(
+                feature.clone(),
+                json!({"feature":feature,"phase":"failed","message":error.message}),
+            );
+            publish_adapter_progress("partial", "原生模块应用失败，其他模块继续适配。", features, None);
+        }
     }
 }
 
@@ -1041,7 +1054,11 @@ async fn native_adapters(
             let prepared = match prepared { Some(prepared) => prepared, None => legacy::prepare(&connection, &options.app_path, &environment).await? };
             for feature in prepared.status["features"].as_array().into_iter().flatten() {
                 let name = feature["feature"].as_str().or_else(|| feature["id"].as_str()).unwrap_or("");
-                if features.get(name).is_none_or(|status| status["phase"] != "ready") { features.insert(name.into(), feature.clone()); }
+                if features.get(name).is_none_or(|status| {
+                    !matches!(status["phase"].as_str(), Some("ready" | "failed"))
+                }) {
+                    features.insert(name.into(), feature.clone());
+                }
             }
             if !rspack {
                 features.insert("sidebarLayout".into(), json!({
@@ -1563,8 +1580,10 @@ async fn update_action(
                     let result=async{
                         let mut channel = channel?;
                         if !channel["beta"].is_boolean(){return Err(ApiError::new(409,"UPDATE_CHANNEL","无法读取 Codex 更新频道"));}
-                        let account=bridge::rpc(&connection,"local","account/read",json!({"refreshToken":false}),3000).await?;
-                        channel["planType"]=account["account"].get("planType").cloned().unwrap_or(json!("unknown"));
+                        let account=bridge::rpc(&connection,"local","account/read",json!({"refreshToken":false}),3000).await.ok();
+                        channel["planType"] = normalize_codex_plan_type(
+                            account.as_ref().and_then(|account| account["account"].get("planType")),
+                        );
                         let result=updates.check(channel).await?;
                         // 轮询缓存不复制私密清单，下载器独占保存本次校验过的 feed。
                         Ok::<_,ApiError>(json!({"status":result["status"],"installedVersion":result["installedVersion"],"versions":result["versions"]}))
@@ -1677,6 +1696,14 @@ async fn update_action(
         response["codexUpdateNativeDownloading"] = json!(native["downloading"] == true);
     }
     Ok(response)
+}
+
+fn normalize_codex_plan_type(value: Option<&Value>) -> Value {
+    let plan = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("unknown"));
+    json!(plan.unwrap_or("free"))
 }
 
 async fn start_server(environment: &Environment, cli: Option<&Path>) -> Result<Child, ApiError> {
@@ -2261,6 +2288,16 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn missing_or_unknown_codex_plan_uses_free_rollout() {
+        assert_eq!(normalize_codex_plan_type(None), json!("free"));
+        assert_eq!(normalize_codex_plan_type(Some(&Value::Null)), json!("free"));
+        assert_eq!(normalize_codex_plan_type(Some(&json!(""))), json!("free"));
+        assert_eq!(normalize_codex_plan_type(Some(&json!("unknown"))), json!("free"));
+        assert_eq!(normalize_codex_plan_type(Some(&json!("UNKNOWN"))), json!("free"));
+        assert_eq!(normalize_codex_plan_type(Some(&json!("pro"))), json!("pro"));
+    }
 
     #[tokio::test]
     async fn initial_attachment_accepts_interactive_but_reload_waits_for_complete() {

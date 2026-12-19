@@ -2850,6 +2850,8 @@ async function injectTarget(
             if (applied.includes("nativeUpdate")) cdp.nativeUpdatePrepared = true;
             publishAdapters("adapting", "已完成的原生服务已启用，其余模块继续适配。");
           }).catch(error => {
+            features.set(feature, { feature, phase: "failed", message: error.message || "原生模块应用失败" });
+            publishAdapters("partial", "原生模块应用失败，其他模块继续适配。");
             console.error(`Panel live native services unavailable: ${error.message}`);
           });
           liveApplications.push(application);
@@ -2858,6 +2860,7 @@ async function injectTarget(
         await Promise.all(liveApplications);
         if (cdp.closed) return false;
         for (const [feature, prepared] of Object.entries(adapters.prepared)) {
+          if (features.get(feature)?.phase === "failed") continue;
           features.set(feature, { feature, phase: prepared ? "prepared" : "failed", message: prepared ? "已适配，等待统一应用" : adapters.errors[feature] || "未找到兼容的原生模块" });
         }
         if (!adapters.source) throw new Error(cdp.threadTabsError || "原生适配脚本未准备成功");

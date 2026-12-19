@@ -33,11 +33,29 @@ function targetVersion(value, build) {
   return { availableVersion: value, availableBuildVersion: String(build) };
 }
 
-function appcastUrl(installed, architecture, systemVersion, beta, planType) {
+function appcastUrl(installed, architecture, systemVersion, beta, planType, installationId) {
   const url = new URL('https://updates.oaistatic.com/codex/app/appcast');
-  url.search = new URLSearchParams({ installation_id: randomUUID(), arch: architecture,
+  url.search = new URLSearchParams({ installation_id: installationId, arch: architecture,
     app_version: installed.CFBundleShortVersionString, beta: String(beta), 'os-version': systemVersion, plan_type: planType });
   return url.href;
+}
+
+export function normalizeCodexPlanType(value) {
+  const planType = typeof value === 'string' ? value.trim() : '';
+  return planType && planType.toLowerCase() !== 'unknown' ? planType : 'free';
+}
+
+async function stableInstallationId(root) {
+  const file = path.join(root, 'installation-id');
+  try {
+    const value = (await readFile(file, 'utf8')).trim();
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) return value;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const value = randomUUID();
+  await writeFile(file, value, { mode: 0o600 });
+  return value;
 }
 
 async function readCodexUpdateVersions(file, architecture, systemVersion, installedBuild, run) {
@@ -251,18 +269,25 @@ export function createCodexUpdateDownload({ appPath, dataDirectory, getPlanType 
   return {
     status: () => state && { ...state },
     restore,
-    async check({ beta, planType = 'unknown' }) {
+    async check({ beta, planType = 'free' }) {
       const signal = AbortSignal.timeout(30_000);
       const command = (file, args, options = {}) => run(file, args, { ...options, signal });
-      planType = await getPlanType?.() ?? planType;
+      let accountPlan = planType;
+      try {
+        accountPlan = await getPlanType?.() ?? planType;
+      } catch {
+        accountPlan = planType;
+      }
+      planType = normalizeCodexPlanType(accountPlan);
       const installed = await readAppInfo(appPath, command);
       const systemVersion = (await command('/usr/bin/sw_vers', ['-productVersion'], { timeout: 15_000 })).stdout.trim();
       await mkdir(root, { recursive: true, mode: 0o700 });
+      const installationId = await stableInstallationId(root);
       const temporary = path.join(root, `.check-${randomUUID()}`);
       await mkdir(temporary, { mode: 0o700 });
       try {
         const file = path.join(temporary, 'appcast.xml');
-        await downloadFile({ url: appcastUrl(installed, architecture, systemVersion, beta, planType),
+        await downloadFile({ url: appcastUrl(installed, architecture, systemVersion, beta, planType, installationId),
           destination: file, expectedLength: null, signal });
         const { versions, appcastXml } = await readCodexUpdateVersions(
           file, architecture, systemVersion, String(installed.CFBundleVersion), command);

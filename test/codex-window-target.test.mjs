@@ -304,7 +304,9 @@ test("applying adapters retains response interception while the reloading target
   assert.equal(connections.size, 0, "an actually closed connection is still removed during adaptation");
 });
 
-async function adapterHarness(prepare, initial = {}) {
+async function adapterHarness(prepare, initial = {}, applyFeature = (_cdp, plan) => {
+  return Object.keys(plan.nativeServices ?? {}).length ? ["nativeServices"] : [];
+}) {
   const { reconcileInjectionRuntime } = await import("../scripts/codex-injector-runtime.mjs");
   const start = source.indexOf("async function prepareNativeAdapters(");
   const end = source.indexOf("async function currentInjectionSource(", start);
@@ -331,7 +333,7 @@ async function adapterHarness(prepare, initial = {}) {
       assert.equal(Object.hasOwn(options, "adapterRevision"), false, "Panel runtime code does not determine adaptation identity");
       return prepare(options, result.preparations);
     },
-    applyCodexRspackFeature: async (_cdp, plan) => { live.push(plan); return Object.keys(plan.nativeServices ?? {}).length ? ["nativeServices"] : []; },
+    applyCodexRspackFeature: async (_cdp, plan) => { live.push(plan); return applyFeature(_cdp, plan); },
     waitForRendererReady: async () => {}, readInjectionStatus: async () => status(), reconcileInjectionRuntime,
     registerInjectionSource: async (_cdp, text) => { registeredSource = text; return String(++registration); },
     reloadRenderer: async () => { result.reloads++; page = createPage({}); vm.runInContext(registeredSource, page); await events.get("Page.loadEventFired")?.(); },
@@ -425,6 +427,19 @@ test("Panel connects before adaptation, publishes feature progress, and applies 
   assert.equal(harness.statuses.at(-1).progress, null);
   assert(harness.statuses.at(-1).features.some(feature => feature.feature === "quota" && feature.phase === "ready"));
   assert.equal(harness.statuses.some(status => status.event === "waitingForCodex"), false);
+});
+
+test("a native descriptor application failure remains a partial adaptation", async () => {
+  const harness = await adapterHarness(async options => {
+    options.onFeaturePrepared({ feature: "nativeServices", plan: {
+      prepared: {}, errors: {}, nativeServices: { desktopServices: { id: "services", exportName: "app" } },
+    } });
+    return adapterResult({ nativeServices: true });
+  }, {}, async () => { throw new Error("native service rejected"); });
+  await harness.run();
+  await harness.cdp.nativeAdaptersTask;
+  assert.equal(harness.statuses.at(-1).phase, "partial");
+  assert.equal(harness.statuses.at(-1).features.find(feature => feature.feature === "nativeServices")?.phase, "failed");
 });
 
 test("reconnecting to an already adapted version reuses the document without another reload", async () => {

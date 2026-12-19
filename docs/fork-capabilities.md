@@ -693,9 +693,9 @@ Local Codex composers show response-text receive rate and cache hit rate through
 
 ## Codex updates through Panel
 
-On macOS, the update check reads the current account plan through the desktop App Server before requesting the official feed. Build 36969 uses Electron request and response messages. Build 40556 uses the desktop App Server request service. Isolated fixtures cover both account-read paths. The updated flow awaits verification in the installed application.
+On macOS, the update check reads the current account plan through the desktop App Server before requesting the official feed. Build 36969 uses Electron request and response messages. Build 40556 uses the desktop App Server request service. If account reading fails, or the response has no plan or reports `unknown`, Panel uses the public `free` rollout so a temporary account-read gap does not hide available versions. Panel stores one update installation ID in its private data directory so official rollout assignment stays stable across checks. Isolated fixtures cover both account-read paths. The updated flow awaits verification in the installed application.
 
-macOS 上，Panel 先通过桌面 App Server 读取账号套餐，再查询官方更新清单。Build 36969 使用 Electron 消息请求和回包，Build 40556 使用桌面 App Server 请求服务。隔离测试覆盖两种账号读取路径，当前改动待在已安装应用复验。
+macOS 上，Panel 先通过桌面 App Server 读取账号套餐，再查询官方更新清单。Build 36969 使用 Electron 消息请求和回包，Build 40556 使用桌面 App Server 请求服务。账号读取失败、响应缺少套餐或返回 `unknown` 时，Panel 使用公开的 `free` 更新分流，避免临时账号读取异常隐藏可用版本。Panel 会在私有数据目录保存一个更新安装 ID，让官方灰度分流在多次检查之间保持稳定。隔离测试覆盖两种账号读取路径，当前改动待在已安装应用复验。
 
 Connection notifications keep the most recent update result visible. Only a full update-status query replaces that result; a real disconnect still resets the update controls. The connection heartbeat does not trigger additional update checks.
 

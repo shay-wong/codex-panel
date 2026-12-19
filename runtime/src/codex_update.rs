@@ -728,8 +728,9 @@ impl UpdateManager {
         .await?;
         let system = String::from_utf8_lossy(&system.stdout).trim().to_owned();
         let mut url = official_url("https://updates.oaistatic.com/codex/app/appcast")?;
+        let installation_id = stable_installation_id(&self.root).await?;
         url.query_pairs_mut()
-            .append_pair("installation_id", &uuid::Uuid::new_v4().to_string())
+            .append_pair("installation_id", &installation_id)
             .append_pair("arch", arch())
             .append_pair(
                 "app_version",
@@ -1320,6 +1321,21 @@ async fn private_dir(path: &Path) -> Result<(), ApiError> {
     }
     Ok(())
 }
+async fn stable_installation_id(root: &Path) -> Result<String, ApiError> {
+    private_dir(root).await?;
+    let path = root.join("installation-id");
+    if let Ok(bytes) = tokio::fs::read(&path).await {
+        if let Ok(value) = String::from_utf8(bytes) {
+            let value = value.trim();
+            if uuid::Uuid::parse_str(value).is_ok() {
+                return Ok(value.to_owned());
+            }
+        }
+    }
+    let value = uuid::Uuid::new_v4().to_string();
+    write_private(&path, value.as_bytes()).await?;
+    Ok(value)
+}
 async fn write_private(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
     use tokio::io::AsyncWriteExt;
     let mut options = tokio::fs::OpenOptions::new();
@@ -1520,6 +1536,14 @@ mod tests {
             versions(&verified, "arm64", "14.1", "29000", &app).unwrap()["versions"],
             json!([{"version":"26.1123.101703","build":"33106","verified":true,"adaptation":"verified","canDownload":true,"packageSize":42}]),
         );
+    }
+    #[tokio::test]
+    async fn reuses_the_codex_update_installation_id() {
+        let workspace = tempfile::tempdir().unwrap();
+        let first = stable_installation_id(workspace.path()).await.unwrap();
+        let second = stable_installation_id(workspace.path()).await.unwrap();
+        assert_eq!(first, second);
+        assert!(uuid::Uuid::parse_str(&first).is_ok());
     }
     #[tokio::test]
     async fn lists_and_selects_full_packages_when_no_direct_delta_exists() {

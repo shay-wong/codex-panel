@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { createCodexUpdateDownload, selectCodexUpdateArchive } from '../scripts/codex-update-download.mjs';
+import { createCodexUpdateDownload, normalizeCodexPlanType, selectCodexUpdateArchive } from '../scripts/codex-update-download.mjs';
 import { downloadCodexUpdate, readCodexUpdateStatus } from '../scripts/codex-update.mjs';
 
 const target = { availableVersion: '26.1029.61003', availableBuildVersion: '24614' };
@@ -45,6 +45,34 @@ test('selects the exact target delta from the installed build without falling ba
 });
 
 const checkedOffer = { ...target, appcastXml: appcast };
+
+test('uses the public free rollout when the account plan is missing or unknown', () => {
+  assert.equal(normalizeCodexPlanType(undefined), 'free');
+  assert.equal(normalizeCodexPlanType(''), 'free');
+  assert.equal(normalizeCodexPlanType('unknown'), 'free');
+  assert.equal(normalizeCodexPlanType('UNKNOWN'), 'free');
+  assert.equal(normalizeCodexPlanType('pro'), 'pro');
+});
+
+test('sends the free rollout when account/read has no plan', { skip: process.platform !== 'darwin' }, async t => {
+  const setup = await fixture(t, { feed: archive => addDelta(appcast, archive) });
+  const download = createCodexUpdateDownload({ ...setup.options, getPlanType: async () => undefined }, setup.dependencies);
+  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
+    ? { beta: true } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
+  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
+  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
+  assert.equal(setup.requests[0].searchParams.get('plan_type'), 'free');
+});
+
+test('uses the free rollout when account/read cannot be completed', { skip: process.platform !== 'darwin' }, async t => {
+  const setup = await fixture(t, { feed: archive => addDelta(appcast, archive) });
+  const download = createCodexUpdateDownload({ ...setup.options, getPlanType: async () => { throw new Error('account unavailable'); } }, setup.dependencies);
+  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
+    ? { beta: true } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
+  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
+  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
+  assert.equal(setup.requests[0].searchParams.get('plan_type'), 'free');
+});
 
 async function fixture(t, { badSignature = false, downloadError, downloadArchive, feed = '<rss><channel/></rss>' } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'panel-direct-update-'));
@@ -135,7 +163,8 @@ test('checks the official feed despite a skipped native update and preserves the
   assert.match(latest.message, /当前已是最新版/);
   assert.deepEqual(latest.versions, []);
   assert.equal(setup.requests.length, 2);
-  assert.deepEqual(await readdir(path.join(setup.options.dataDirectory, 'codex-update')), []);
+  assert.equal(setup.requests[1].searchParams.get('installation_id'), setup.requests[0].searchParams.get('installation_id'));
+  assert.deepEqual(await readdir(path.join(setup.options.dataDirectory, 'codex-update')), ['installation-id']);
 });
 
 test('lists compatible newer builds and downloads the verified target with an exact delta from the checked rollout', { skip: process.platform !== 'darwin' }, async t => {
