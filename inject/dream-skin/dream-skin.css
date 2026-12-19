@@ -1990,6 +1990,7 @@ html[data-dream-skin="active"] :is(
   .command-menu-dialog :is([cmdk-root], [data-cmdk-root]),
   [role="tooltip"].bg-surface-elevated-secondary,
   [role="presentation"].pointer-events-auto.overflow-hidden.bg-surface-elevated-secondary,
+  [data-selection-popup] > [data-selection-popup-surface],
   [data-selection-annotation-entry] > [aria-hidden="true"].bg-surface-elevated-secondary,
   [data-browser-comment-editor-surface] > .bg-surface-elevated-secondary,
   [data-browser-comment-editor-surface].bg-token-dropdown-background,
