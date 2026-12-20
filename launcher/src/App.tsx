@@ -769,7 +769,7 @@ export function App() {
                     <Heading as="h3" size="2" id="compatibilityTitle" mb="2">模型能力与兼容</Heading>
                     <div className="preference-rows">
                       <Setting id="customProviderUltrafast" title="显示 Fast / Ultrafast 选项" detail={ultrafastUnavailableReason ?? <>
-                        <span style={{ display: "block" }}>适用于本地 OpenAI 和自定义 API 的 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra / Sol 和 GPT-6.3 Astra。开启后，即使模型目录未列出 Fast 或 Ultrafast，也会显示这两个选项。</span>
+                        <span style={{ display: "block" }}>适用于 GPT-6 Astra、GPT-6.1 Sol、GPT-6.2 Astra / Sol 和 GPT-6.3 Astra。Windows 商店版使用内置会话核心，按本地自定义 API 的模型目录显示可用档位。其他版本沿用原有 Fast 和 Ultrafast 设置。</span>
                         <span style={{ display: "block" }}>需启用 <code>features.api_key_model_discovery = true</code>。</span>
                         <span style={{ display: "block" }}>保存后重启 Codex，使用时保持 Panel 运行。</span>
                         <span style={{ display: "block" }}>实际支持、速度和计费以服务端为准。</span>

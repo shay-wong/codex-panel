@@ -665,7 +665,7 @@ fn speed_settings(source: &str) -> Result<Option<String>, ApiError> {
     let native = ast.child(access, "init").unwrap();
     let runtime = "globalThis.__codexPanelProviderUltrafastV1__";
     let read=format!("const panelEnabled=(0,{}.useSyncExternalStore)({runtime}.subscribe,{runtime}.getSnapshot);const panelThreadProvider={}({},{});const panelConfig={}({},{});const panelProvider=panelThreadProvider??panelConfig.data?.model_provider;",ast.text(react),ast.text(query),ast.text(reader.provider),ast.text(ast.array(function,"params")[0]),ast.text(query),ast.text(reader.config),ast.text(context));
-    let wrapped=format!("(()=>{{const panelNative={};{read}const panelAccess=panelEnabled?({})({}.hostId,panelProvider,panelNative.serviceTierAccess,{}):panelNative.serviceTierAccess;panelCustomUltrafast=panelAccess!==panelNative.serviceTierAccess&&panelAccess.ultrafast;return{{...panelNative,serviceTierAccess:panelAccess}};}})()",ast.text(native),include_str!("assets/legacy_ultrafast_access.js"),ast.text(context),ast.text(ast.array(selected,"arguments")[1]));
+    let wrapped=format!("(()=>{{const panelNative={};{read}const panelAccess=panelEnabled?({})({}.hostId,panelProvider,panelNative.serviceTierAccess,{}):panelNative.serviceTierAccess;panelCustomUltrafast=!{runtime}.storeCatalogOnly&&panelAccess!==panelNative.serviceTierAccess&&panelAccess.ultrafast;return{{...panelNative,serviceTierAccess:panelAccess}};}})()",ast.text(native),include_str!("assets/legacy_ultrafast_access.js"),ast.text(context),ast.text(ast.array(selected,"arguments")[1]));
     let body = ast.child(function, "body").unwrap();
     let mut changes=vec![Edit{start:ast.start(body)+1,end:ast.start(body)+1,text:format!("let panelCustomUltrafast=false;const panelUltrafastModel=model=>panelCustomUltrafast?({})(model):model;",include_str!("assets/legacy_ultrafast_model.js"))},Edit{start:ast.start(native),end:ast.end(native),text:wrapped},Edit{start:ast.start(wrapper)+1,end:ast.start(wrapper)+1,text:format!("serviceTierAccess:{},",ast.text(wrapper_access))}];
     if let Some(binding) = ast.binding(model) {
@@ -1192,6 +1192,10 @@ pub async fn prepare(
             preferences[preference] == true
         ));
     }
+    source.push_str(&format!(
+        "globalThis.__codexPanelProviderUltrafastV1__.storeCatalogOnly={};",
+        preferences["storeCatalogOnly"] == true
+    ));
     source.push_str(&format!("globalThis.__codexPanelNativeAdaptersRevision__={};globalThis.__codexPanelNativeAdaptersPrepared__={};globalThis.__codexPanelQuotaBootstrapPrepared__={};globalThis.__codexPanelUltrafastBootstrapPrepared__={};globalThis.__codexPanelDotBootstrapPrepared__={};}})();",json!(revision),prepared,prepared["quota"]==true,prepared["ultrafast"]==true,prepared["dot"]==true));
     let mut events = connection.events();
     let active = connection.clone();
