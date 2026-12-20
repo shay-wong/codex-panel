@@ -1,5 +1,11 @@
 # Fork 维护说明
 
+### Codex 26.1215.41732 适配（Build 45005，等待上游吸收）
+
+macOS arm64 资源副本经 [Rust 整包检查](runtime/README.md#检查新版-codex-适配) 识别 28,687 个模块，17 项均准备成功，无不可读资源。当前窗口已加载配额、Dot、会话菜单、排队消息和宠物相关补丁。
+
+[版本列表](runtime/src/codex_update.rs) 仅补充该架构、版本和构建号对应的展示记录，保留当前版本的本机结果和 `verified` 选包顺序。可用 `git log -S'26.1215.41732' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
+
 ### 原生摘要布局（长期保留）
 
 [启动器](launcher/src/App.tsx) 在侧边栏布局下方提供「摘要布局」。[Tauri 偏好](src-tauri/src/main.rs) 通过 `set_native_summary_layout` 保存 `nativeSummaryLayout`，默认值为 `system`。[布局适配](runtime/src/injector/features.rs) 将标题栏和内容区的两处停靠判断接入同一个偏好。选择 `floating` 时复用 Codex 的非停靠分支，宽度和浮层交互仍由原生组件决定。[连接心跳](runtime/src/injector/bridge.rs) 与[注入脚本](inject/codex-panel.user.js) 负责同步选择。没有原生切换能力的版本保留偏好并禁用控件。合并时用 `git log -S'nativeSummaryLayout' -- launcher/src/App.tsx` 定位，上游提供等价设置后可移除。[摘要布局](docs/fork-capabilities.md#summary-layout) · [更新日志](CHANGELOG.md#未发布)
