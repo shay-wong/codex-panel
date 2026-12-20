@@ -2,7 +2,7 @@
 
 Panel 通过 CDP 注入 Codex。没有调试端口的 Codex 实例无法接收注入；应从 Codex Panel 启动可连接的 Codex。
 
-在 Fork 当前流程中，`scripts/codex-injector.mjs` 首次打开面板和接收后续 `open` 请求时，确认面板打开后调用 `activateWindowsCodexWindow()`，按本次系统包激活返回的 PID 唤醒托管窗口。只恢复最小化窗口，不改变最大化状态；不恢复上游旧的进程停止流程。
+在 Fork 当前流程中，[Rust 注入器](../../runtime/src/injector.rs) 首次打开面板和接收后续 `open` 请求时，确认面板打开后调用 [`activate_windows_window()`](../../runtime/src/windows_codex.rs)，按本次系统包激活返回的 PID 唤醒托管窗口。只恢复最小化窗口，不改变最大化状态；不恢复上游旧的进程停止流程。
 
 ## 只读诊断
 

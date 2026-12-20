@@ -18,11 +18,11 @@ import { fileURLToPath } from "node:url";
 
 import { resolvePanelDataDirectory, resolvePanelSupportRoot } from "../shared/panel-paths.mjs";
 import {
+  managedInjectorCommandMatches,
   readInjectorRuntime,
   readProcessCommand,
   stopManagedInjector,
 } from "./codex-injector-control.mjs";
-import { managedInjectorCommandMatches } from "./codex-injector-runtime.mjs";
 import { createLocalBuildEnvironment, runTauri } from "./run-tauri.mjs";
 import { verifyRuntimeIntegrity } from "./runtime-integrity.mjs";
 import {

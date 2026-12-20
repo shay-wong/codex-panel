@@ -1368,35 +1368,6 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(file: &str, name: &str) -> String {
-        let ast = Ast::parse(file, false).unwrap();
-        let declaration = ast.all(ast.root, |id| {
-            ast.kind(id) == "VariableDeclarator"
-                && ast
-                    .child(id, "id")
-                    .is_some_and(|id| ast.name(id).as_deref() == Some(name))
-        })[0];
-        let init = ast.child(declaration, "init").unwrap();
-        if let Some(value) = ast.field(init, "value").as_str() {
-            return value.into();
-        }
-        let quasis = ast.array(init, "quasis");
-        assert_eq!(quasis.len(), 1);
-        ast.field(quasis[0], "value")["cooked"]
-            .as_str()
-            .unwrap()
-            .into()
-    }
-    fn function(file: &str, name: &str) -> String {
-        let ast = Ast::parse(file, false).unwrap();
-        let node = ast.all(ast.root, |id| {
-            ast.kind(id) == "FunctionDeclaration"
-                && ast
-                    .child(id, "id")
-                    .is_some_and(|id| ast.name(id).as_deref() == Some(name))
-        })[0];
-        ast.text(node).into()
-    }
     fn run(source: &str) {
         let output = std::process::Command::new("node")
             .args(["-e", source])
@@ -1410,25 +1381,11 @@ mod tests {
     }
     #[test]
     fn legacy_quota_preserves_native_blockers_and_provider_boundary() {
-        let file = include_str!("../../../test/codex-provider-quota.test.mjs");
-        let begin = file.find("const source = `").unwrap();
-        let end = file.find("const renamed = ").unwrap();
-        let output = std::process::Command::new("node")
-            .args([
-                "-e",
-                &format!(
-                    "{};console.log(JSON.stringify(currentSource))",
-                    &file[begin..end]
-                ),
-            ])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let source: String = serde_json::from_slice(&output.stdout).unwrap();
+        let source = include_str!("../../tests/fixtures/legacy/quota.js");
         let patched = quota(
-            &source,
+            source,
             "app://-/assets/composer.js",
-            &source,
+            source,
             "app://-/assets/composer.js",
         )
         .unwrap()
@@ -1440,29 +1397,21 @@ mod tests {
     }
     #[test]
     fn legacy_speed_settings_menu_and_switch_remain_coherent() {
-        let file = include_str!("../../../test/codex-provider-ultrafast.test.mjs");
-        let initial = fixture(file, "initial");
-        let primary = fixture(file, "primary");
-        let patched_initial = speed_settings(&initial).unwrap().unwrap();
-        let patched_primary = speed_menu(&primary).unwrap().unwrap();
-        let harness = function(file, "fixture");
+        let initial = include_str!("../../tests/fixtures/legacy/speed-settings.js");
+        let primary = include_str!("../../tests/fixtures/legacy/speed-menu.js");
+        let patched_initial = speed_settings(initial).unwrap().unwrap();
+        let patched_primary = speed_menu(primary).unwrap().unwrap();
         run(&format!(
-            r#"const assert=require('node:assert/strict'),vm=require('node:vm');const initial={},primary={};const createCodexProviderQuotaRuntime={};const rewriteCodexProviderUltrafast=source=>source===initial?{}:{};{};(async()=>{{const f=fixture(false);assert.equal(f.menu().options.some(o=>o.value==='ultrafast'),false);f.runtime.setEnabled(true);assert.equal(f.menu().options.some(o=>o.value==='ultrafast'),true);assert.equal(await f.menu().select('ultrafast'),true);assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,'ultrafast');f.thread('openai');assert.equal(await f.menu().select('ultrafast'),true);f.thread(undefined);f.provider(undefined);assert.equal(await f.menu().select('ultrafast'),true);assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,'ultrafast');for(const invalid of['',' ',false,7,{{}},[]]){{f.thread(invalid);assert.equal(await f.menu().select('ultrafast'),false);}}f.thread('custom');f.host('remote');assert.equal(await f.menu().select('ultrafast'),false);}})().catch(e=>{{console.error(e);process.exitCode=1}});"#,
-            json!(initial),
-            json!(primary),
+            r#"const assert=require('node:assert/strict'),vm=require('node:vm');const createCodexProviderQuotaRuntime={};{};(async()=>{{const f=fixture({}, false);assert.equal(f.menu().options.some(o=>o.value==='ultrafast'),false);f.runtime.setEnabled(true);assert.equal(f.menu().options.some(o=>o.value==='ultrafast'),true);assert.equal(await f.menu().select('ultrafast'),true);assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,'ultrafast');f.thread('openai');assert.equal(await f.menu().select('ultrafast'),true);f.thread(undefined);f.provider(undefined);assert.equal(await f.menu().select('ultrafast'),true);assert.equal(f.settings().serviceTierSettings.serviceTierForRequest,'ultrafast');for(const invalid of['',' ',false,7,{{}},[]]){{f.thread(invalid);assert.equal(await f.menu().select('ultrafast'),false);}}f.thread('custom');f.host('remote');assert.equal(await f.menu().select('ultrafast'),false);}})().catch(e=>{{console.error(e);process.exitCode=1}});"#,
             include_str!("assets/preference_runtime.js"),
-            json!(patched_initial),
-            json!(patched_primary),
-            harness
+            include_str!("../../tests/fixtures/legacy/speed-harness.js"),
+            json!(patched_initial + &patched_primary)
         ));
     }
     #[test]
     fn legacy_dot_uses_explicit_signal_key_and_preserves_other_capabilities() {
-        let source = fixture(
-            include_str!("../../../test/codex-dot-entry.test.mjs"),
-            "initial",
-        );
-        let patched = dot(&source).unwrap().unwrap();
+        let source = include_str!("../../tests/fixtures/legacy/dot.js");
+        let patched = dot(source).unwrap().unwrap();
         run(&format!(
             r#"const assert=require('node:assert/strict'),vm=require('node:vm');let enabled=true;const get=vm.runInNewContext({}+';capability',{{__codexPanelDotEntryV1__:{{getSnapshot:()=>enabled,subscribe(){{}}}},scope:{{}},account:'account',flag:'flag',providerConfig:'provider',signal:(_,read)=>({{read}}),derived:(_,read)=>name=>read({{name}},{{get:(atom,...key)=>{{if(atom==='account')return{{isCapable:false}};if(atom==='flag')return true;if(atom==='provider')return'custom';assert.equal(key.length,1);return atom.read()}}}})}});assert.equal(get('orbit').isCapable,true);assert.equal(get('cloud').isCapable,false);enabled=false;assert.equal(get('orbit').isCapable,false);"#,
             json!(patched)
@@ -1470,19 +1419,15 @@ mod tests {
     }
     #[test]
     fn legacy_tabs_use_native_ownership_and_sidebar_focus() {
-        let file = include_str!("../../../test/codex-thread-tabs.test.mjs");
-        let initial = fixture(file, "initial");
-        let primary = fixture(file, "primary");
-        let patched = tabs(&primary, &initial, "app://-/assets/tabs-core.js")
+        let initial = include_str!("../../tests/fixtures/legacy/tabs-core.js");
+        let primary = include_str!("../../tests/fixtures/legacy/tabs-sidebar.js");
+        let patched = tabs(primary, initial, "app://-/assets/tabs-core.js")
             .unwrap()
             .unwrap();
-        let harness = function(file, "harness");
         run(&format!(
-            r#"const assert=require('node:assert/strict'),vm=require('node:vm');const initial={},primary={},rewriteCodexThreadTabs=()=>{};{};(async()=>{{const f=harness();let items=await f.menu({{scope:f.root,target:f.target,surface:'sidebar',paneItems:[]}});assert.equal(items.length,2);await items.find(i=>i.id==='panel-thread-tab').onSelect();assert.equal(f.opens.length,1);items=await f.menu({{scope:f.root,target:f.target,surface:'sidebar',paneItems:[]}});await items.find(i=>i.id==='panel-thread-split').onSelect();assert.equal(f.opens.length,1);f.sidebar(f.root,'second','local');await new Promise(r=>setImmediate(r));assert.equal(f.currentComposer(),'local:second');}})().catch(e=>{{console.error(e);process.exitCode=1}});"#,
-            json!(initial),
-            json!(primary),
-            json!(patched),
-            harness
+            r#"const assert=require('node:assert/strict'),vm=require('node:vm');{};(async()=>{{const f=harness({});let items=await f.menu({{scope:f.root,target:f.target,surface:'sidebar',paneItems:[]}});assert.equal(items.length,2);await items.find(i=>i.id==='panel-thread-tab').onSelect();assert.equal(f.opens.length,1);items=await f.menu({{scope:f.root,target:f.target,surface:'sidebar',paneItems:[]}});await items.find(i=>i.id==='panel-thread-split').onSelect();assert.equal(f.opens.length,1);f.sidebar(f.root,'second','local');await new Promise(r=>setImmediate(r));assert.equal(f.currentComposer(),'local:second');}})().catch(e=>{{console.error(e);process.exitCode=1}});"#,
+            include_str!("../../tests/fixtures/legacy/tabs-harness.js"),
+            json!(patched)
         ));
     }
 }

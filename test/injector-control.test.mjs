@@ -7,13 +7,51 @@ import { test } from "node:test";
 
 import {
   closeInjectorControlServer,
+  developmentInjectorOwnership,
   injectorControlSocketPath,
+  managedInjectorCommandMatches,
   publishInjectorRuntime,
   readInjectorRuntime,
   sendInjectorControlRequest,
   startInjectorControlServer,
   stopManagedInjector,
 } from "../scripts/codex-injector-control.mjs";
+
+test("legacy injector ownership pins Node, the absolute injector, and watch mode", () => {
+  const nodePath = "/opt/homebrew/Cellar/node/24.14.1/bin/node";
+  const injectorPath = "/Users/example/Library/Application Support/Codex Panel/runtime/scripts/codex-injector.mjs";
+  const command = `${nodePath} ${injectorPath} --launch --watch --cdp-pipe --startup-token managed-token`;
+
+  assert.equal(managedInjectorCommandMatches(command, {
+    nodePath,
+    injectorPath,
+    startupToken: "managed-token",
+  }), true);
+  assert.equal(managedInjectorCommandMatches(`"${nodePath}" "${injectorPath}" --launch --watch --cdp-pipe --startup-token managed-token`, {
+    nodePath,
+    injectorPath,
+    startupToken: "managed-token",
+  }), true);
+  assert.equal(managedInjectorCommandMatches(
+    command.replace(nodePath, "/usr/local/bin/node"),
+    { nodePath, injectorPath },
+  ), false);
+  assert.equal(managedInjectorCommandMatches(
+    command.replace(injectorPath, "/workspace/other/scripts/codex-injector.mjs"),
+    { nodePath, injectorPath },
+  ), false);
+  assert.equal(managedInjectorCommandMatches(
+    command.replace(" --watch", ""),
+    { nodePath, injectorPath },
+  ), false);
+  assert.equal(managedInjectorCommandMatches(command, {
+    nodePath,
+    injectorPath,
+    startupToken: "another-token",
+  }), false);
+});
+
+const rustInjector = developmentInjectorOwnership();
 
 test("the injector control endpoint requires the manager token and stays private", async (context) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "codex-panel-control-"));
@@ -68,10 +106,9 @@ test("the injector control endpoint requires the manager token and stays private
   });
 
   const ownership = {
-    nodePath: process.execPath,
-    injectorPath: "/tmp/codex-injector.mjs",
+    ...rustInjector,
     readCommand: async () => (
-      `${process.execPath} /tmp/codex-injector.mjs --watch --cdp-pipe --startup-token manager-token`
+      `"${rustInjector.nodePath}" inject --watch --cdp-pipe --startup-token manager-token`
     ),
   };
   assert.deepEqual(await sendInjectorControlRequest({
@@ -152,10 +189,9 @@ test("the Windows named pipe action boundary accepts interruption and the built-
     transport: "pipe",
   });
   const ownership = {
-    nodePath: process.execPath,
-    injectorPath: "/tmp/codex-injector.mjs",
+    ...rustInjector,
     readCommand: async () => (
-      `${process.execPath} /tmp/codex-injector.mjs --watch --cdp-pipe --startup-token manager-token`
+      `"${rustInjector.nodePath}" inject --watch --cdp-pipe --startup-token manager-token`
     ),
   };
 
@@ -211,10 +247,9 @@ test("the control client keeps the socket open for asynchronous handler replies"
     startupToken,
     action: "status",
     ownership: {
-      nodePath: process.execPath,
-      injectorPath: "/tmp/codex-injector.mjs",
+      ...rustInjector,
       readCommand: async () => (
-        `${process.execPath} /tmp/codex-injector.mjs --watch --startup-token manager-token`
+        `"${rustInjector.nodePath}" inject --watch --startup-token manager-token`
       ),
     },
   }), { ready: true });
@@ -248,10 +283,9 @@ test("a runtime descriptor cannot redirect the manager token to another socket",
       startupToken: "manager-token",
       action: "status",
       ownership: {
-        nodePath: process.execPath,
-        injectorPath: "/tmp/codex-injector.mjs",
+        ...rustInjector,
         readCommand: async () => (
-          `${process.execPath} /tmp/codex-injector.mjs --watch --cdp-pipe --startup-token manager-token`
+          `"${rustInjector.nodePath}" inject --watch --cdp-pipe --startup-token manager-token`
         ),
       },
     }),

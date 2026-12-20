@@ -2,22 +2,18 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-const source = await readFile(new URL("../scripts/codex-injector.mjs", import.meta.url), "utf8");
+const bridge = await readFile(new URL("../runtime/src/injector/bridge.rs", import.meta.url), "utf8");
 const injectedSource = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
-const functionStart = source.indexOf("async function prefillTaskComposerViaCdp");
-const functionEnd = source.indexOf("\nasync function sendHostResponse", functionStart);
-const functionSource = source.slice(functionStart, functionEnd);
+const steps = await Promise.all([0, 1, 2, 3, 4].map(index =>
+  readFile(new URL(`../runtime/src/injector/assets/prefill_${index}.js`, import.meta.url), "utf8")));
 
-test("composer prefill waits for the Skill menu to close between linked Skills", async () => {
-  let now = 0;
+test("composer prefill waits for the Skill menu to close between linked Skills", () => {
   let selectedAll = false;
   let pendingSkill = null;
   let menuSkillIndex = 0;
   let overlayClosePolls = 0;
   let delayedMention = null;
-  let delayedMentionAt = 0;
   let editorText = "";
-  const inserted = [];
   const instruction = [
     "Continue work on issue LOCAL-42: Preserve context",
     "Before acting, use panelctl to read the latest issue content and every comment.",
@@ -38,10 +34,6 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
     getClientRects: () => [1],
     focus() {},
     querySelectorAll(selector) {
-      if (delayedMention && now >= delayedMentionAt) {
-        mentions.push(delayedMention);
-        delayedMention = null;
-      }
       return selector === "[skill-mention-name]" ? mentions : [];
     },
   };
@@ -57,7 +49,6 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
       };
       if (skill.name === "grill-me") {
         delayedMention = mention;
-        delayedMentionAt = now + 8_400;
       } else {
         mentions.push(mention);
       }
@@ -87,48 +78,32 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
   const window = {
     getSelection: () => ({ addRange() {}, removeAllRanges() {} }),
   };
-  class FakeDate extends Date {
-    static now() {
-      return now;
+  const resolvedSkills = skills.map(skill => ({ ...skill, resolvedPath: skill.path.replace("/links/", "/source/") }));
+  const evaluate = (index, skill) => {
+    const values = {
+      instruction, resolvedSkills, skill_displayName: skill?.displayName, skill_name: skill?.name,
+      skill_path: skill?.path, skill_resolvedPath: skill?.resolvedPath,
+    };
+    const expression = steps[index].replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(values[key]));
+    return new Function("document", "window", `return (${expression})`)(document, window);
+  };
+  assert.match(bridge, /if index \+ 1 < skills\.len\(\) \{\s*wait_evaluation\([\s\S]*?prefill_3\.js[\s\S]*?\.await\?;\s*cdp\.send\("Input\.insertText", json!\(\{"text":" "\}\)\)/);
+  assert.deepEqual(evaluate(0), { ready: true, matches: false });
+  assert.equal(selectedAll, true);
+  for (const skill of resolvedSkills) {
+    pendingSkill = skills[menuSkillIndex++];
+    assert.deepEqual(evaluate(1, skill), { ready: true, found: true });
+    if (delayedMention) {
+      assert.equal(evaluate(2, skill).ready, false);
+      mentions.push(delayedMention);
+    } else {
+      assert.equal(evaluate(3), false);
+      assert.equal(evaluate(3), true);
     }
+    assert.deepEqual(evaluate(2, skill), { ready: true, pathMatches: true });
   }
-  const fakeSetTimeout = (callback, delay) => {
-    now += delay;
-    callback();
-  };
-  const prefillTaskComposerViaCdp = new Function(
-    "Date",
-    "setTimeout",
-    "realpath",
-    `${functionSource}\nreturn prefillTaskComposerViaCdp;`,
-  )(FakeDate, fakeSetTimeout, async (skillPath) => skillPath.replace("/links/", "/source/"));
-  const cdp = {
-    async send(method, params) {
-      if (method === "Input.insertText") {
-        inserted.push(params.text);
-        if (params.text === "$") {
-          if (selectedAll) editorText = "$";
-          if (!pendingSkill) pendingSkill = skills[menuSkillIndex++];
-          selectedAll = false;
-        } else {
-          editorText += params.text;
-        }
-        return {};
-      }
-      const evaluate = new Function("document", "window", `return ${params.expression}`);
-      return { result: { value: evaluate(document, window) } };
-    },
-  };
-
-  assert.deepEqual(
-    await prefillTaskComposerViaCdp(cdp, undefined, {
-      instruction,
-      skills,
-    }),
-    { prefilled: true },
-  );
-  assert.deepEqual(inserted, ["$", " ", "$", instruction]);
-  assert.ok(editorText.includes("LOCAL-42"));
+  editorText += instruction;
+  assert.equal(evaluate(4), true);
   assert.equal(mentions.length, 2);
   assert.match(injectedSource, /const COMPOSER_PREFILL_REQUEST_TIMEOUT_MS = 60_000/);
   assert.match(

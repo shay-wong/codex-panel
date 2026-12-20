@@ -1,8 +1,22 @@
 # Rust 运行时
 
-默认桌面安装包使用 `codex-panel-runtime`，不再包含 Node.js、主机侧 `.mjs` 或 `node_modules`。现有 React 界面和 Codex 渲染器注入资源继续使用 JavaScript；Node.js 只参与源码构建和旧实现差分测试。
+默认桌面安装包使用 `codex-panel-runtime`，不再包含 Node.js、主机侧 `.mjs` 或 `node_modules`。现有 React 界面和 Codex 渲染器注入资源继续使用 JavaScript；Node.js 用于前端构建、开发工具和测试。
 
 运行路径：Tauri → `codex-panel-runtime inject` → 原生 Panel HTTP 服务和 Codex CDP 连接。模型设置、宠物资源、官方更新、共享会话和自动化由同一原生运行时处理。`panelctl` 包装器调用 `codex-panel-runtime ctl`；交接 Skill 调用 `panelctl handoff publish`。
+
+## 检查新版 Codex 适配
+
+桌面版与源码启动命令均使用 [Rust 注入器](src/injector.rs)。新版适配从 [Rust 适配器](src/injector/adapters.rs) 检查，原生模块测试样本保存在 [tests/fixtures](tests/fixtures/)。
+
+从仓库根目录运行以下命令，将 `CODEX_PANEL_ASAR_FIXTURE` 指向隔离临时目录中的 `webview.asar` 副本。旧版合并资源包可使用 `app.asar` 副本。
+
+```sh
+CODEX_PANEL_ASAR_FIXTURE="/path/to/isolated/webview.asar" \
+  cargo test --locked --manifest-path runtime/Cargo.toml --lib \
+  injector::adapters::tests::actual_archive_preparation -- --ignored --exact --nocapture
+```
+
+确认执行了 1 项测试，核对输出中的资源摘要、`unreadable`、`errors` 和每项 `prepared`。静态检查验证模块识别与改写。实际加载和用户操作需另行核对。
 
 ## 构建与验证
 

@@ -13,7 +13,7 @@
       2  The required environment (injector, CDP endpoint, or main target) is missing.
 
 .PARAMETER CdpPort
-    CDP port. When omitted, the port is read from the running codex-injector.mjs process.
+    CDP port. When omitted, the port is read from the running codex-panel-runtime.exe inject process.
 #>
 [CmdletBinding()]
 param(
@@ -30,8 +30,8 @@ function Write-Report($report, $exitCode) {
 }
 
 function Get-InjectorProcesses {
-    @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'codex-injector' })
+    @(Get-CimInstance Win32_Process -Filter "Name='codex-panel-runtime.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match '(?:^|\s)"?inject"?(?:\s|$)' })
 }
 
 function Get-InjectorPort($commandLine) {

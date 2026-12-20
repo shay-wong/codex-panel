@@ -7,7 +7,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { createCodexUpdateDownload, normalizeCodexPlanType, selectCodexUpdateArchive } from '../scripts/codex-update-download.mjs';
-import { downloadCodexUpdate, readCodexUpdateStatus } from '../scripts/codex-update.mjs';
 
 const target = { availableVersion: '26.1029.61003', availableBuildVersion: '24614' };
 const execute = promisify(execFile);
@@ -57,20 +56,14 @@ test('uses the public free rollout when the account plan is missing or unknown',
 test('sends the free rollout when account/read has no plan', { skip: process.platform !== 'darwin' }, async t => {
   const setup = await fixture(t, { feed: archive => addDelta(appcast, archive) });
   const download = createCodexUpdateDownload({ ...setup.options, getPlanType: async () => undefined }, setup.dependencies);
-  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
-    ? { beta: true } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
-  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
+  await download.check({ beta: true });
   assert.equal(setup.requests[0].searchParams.get('plan_type'), 'free');
 });
 
 test('uses the free rollout when account/read cannot be completed', { skip: process.platform !== 'darwin' }, async t => {
   const setup = await fixture(t, { feed: archive => addDelta(appcast, archive) });
   const download = createCodexUpdateDownload({ ...setup.options, getPlanType: async () => { throw new Error('account unavailable'); } }, setup.dependencies);
-  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
-    ? { beta: true } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
-  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
+  await download.check({ beta: true });
   assert.equal(setup.requests[0].searchParams.get('plan_type'), 'free');
 });
 
@@ -138,29 +131,20 @@ async function fixture(t, { badSignature = false, downloadError, downloadArchive
   return { options, dependencies, commands, requests, applied, archive, installedBuild: value => { installedBuild = value; }, offeredTarget: value => { offeredTarget = value; } };
 }
 
-test('checks the official feed despite a skipped native update and preserves the selected channel', { skip: process.platform !== 'darwin' }, async t => {
+test('requests the selected channel and reuses the installation identifier', { skip: process.platform !== 'darwin' }, async t => {
   const setup = await fixture(t, { feed: (archive) => addDelta(appcast, archive) });
   const download = createCodexUpdateDownload({ ...setup.options, getPlanType: async () => 'pro' }, setup.dependencies);
-  const cdp = { send: async (_method, params) => {
-    assert.ok(!params.expression.includes('checkForUpdateInformation'), 'never ask the updater to filter skipped versions');
-    return { result: { value: params.expression.includes('})("channel",')
-      ? { beta: true } : { isUpdateReady: false, lifecycleState: 'idle' } } };
-  } };
-  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
-  const result = await readCodexUpdateStatus(cdp, { download });
-  assert.equal(result.available, true);
-  assert.match(result.message, /当前版本 26.1027.61615/);
+  const result = await download.check({ beta: true });
+  assert.equal(result.status, 'available');
+  assert.equal(result.installedVersion, '26.1027.61615');
   assert.deepEqual(result.versions, [{ version: '26.1029.61003', build: '24614', verified: false, canDownload: true }]);
   assert.equal(setup.requests[0].searchParams.get('beta'), 'true');
   assert.equal(setup.requests[0].searchParams.get('plan_type'), 'pro');
   assert.equal(setup.requests.length, 1);
   assert.equal(setup.applied.length, 0);
   setup.installedBuild(target.availableBuildVersion);
-  assert.equal((await readCodexUpdateStatus(cdp, { download, force: true })).checking, true);
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
-  const latest = await readCodexUpdateStatus(cdp, { download });
-  assert.match(latest.message, /当前已是最新版/);
+  const latest = await download.check({ beta: true });
+  assert.equal(latest.status, 'up_to_date');
   assert.deepEqual(latest.versions, []);
   assert.equal(setup.requests.length, 2);
   assert.equal(setup.requests[1].searchParams.get('installation_id'), setup.requests[0].searchParams.get('installation_id'));
@@ -180,28 +164,21 @@ test('lists compatible newer builds and downloads the verified target with an ex
     return appcast.replace('</channel>', `${addDelta(verified, archive)}${verifiedWithoutDelta}${addDelta(newer, archive, 'latest')}${addDelta(addDelta(duplicateDeltas, archive), archive, 'duplicate')}</channel>`);
   } });
   const download = createCodexUpdateDownload(setup.options, { ...setup.dependencies, selectArchive: selectCodexUpdateArchive });
-  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
-    ? { beta: false } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
-  assert.equal((await readCodexUpdateStatus(cdp, { download })).checking, true);
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
-  const noDelta = await readCodexUpdateStatus(cdp, { download });
-  assert.equal(noDelta.available, false);
-  assert.match(noDelta.message, /未提供.*增量包/);
+  const noDelta = await download.check({ beta: false });
+  assert.equal(noDelta.status, 'no_delta');
   assert.deepEqual(noDelta.versions, [{ version: '26.1029.61003', build: '24614', verified: false, canDownload: false }]);
-  assert.equal((await readCodexUpdateStatus(cdp, { force: true, download })).checking, true);
-  await waitFor(async () => (await readCodexUpdateStatus(cdp, { download })).available);
-  assert.deepEqual((await readCodexUpdateStatus(cdp, { download })).versions, [
+  const result = await download.check({ beta: false });
+  assert.equal(result.status, 'available');
+  assert.deepEqual(result.versions, [
     { version: '26.1125.1', build: '33300', verified: false, canDownload: false },
     { version: '26.1124.1', build: '33200', verified: false, canDownload: true },
     { version: '26.1123.101703', build: '33106', verified: true, canDownload: false },
     { version: '26.1123.92249', build: '32874', verified: true, canDownload: true },
     { version: '26.1029.61003', build: '24614', verified: false, canDownload: false },
   ]);
-  await assert.rejects(downloadCodexUpdate(cdp, download, '24613'), /没有所选版本/);
-  await assert.rejects(downloadCodexUpdate(cdp, download, '33106'), /未提供.*增量包/);
-  await assert.rejects(downloadCodexUpdate(cdp, download, '33300'), /未提供.*增量包/);
-  setup.offeredTarget({ availableVersion: '26.1123.92249', availableBuildVersion: '32874' });
-  await downloadCodexUpdate(cdp, download);
+  const selected = { availableVersion: '26.1123.92249', availableBuildVersion: '32874' };
+  setup.offeredTarget(selected);
+  download.start({ ...selected, appcastXml: result.appcastXml });
   await download.wait();
   assert.equal(checks, 2, 'only the two explicit checks request the rollout feed');
   assert.equal(setup.requests.at(-1).pathname, '/checked.delta');
@@ -210,17 +187,10 @@ test('lists compatible newer builds and downloads the verified target with an ex
   assert.equal(setup.applied.length, 1);
 });
 
-test('an invalid official feed reports an error rather than the latest version', { skip: process.platform !== 'darwin' }, async t => {
+test('an invalid official feed fails the check', { skip: process.platform !== 'darwin' }, async t => {
   const setup = await fixture(t, { feed: '' });
   const download = createCodexUpdateDownload(setup.options, setup.dependencies);
-  const cdp = { send: async (_method, params) => ({ result: { value: params.expression.includes('})("channel",')
-    ? { beta: false } : { isUpdateReady: false, lifecycleState: 'idle' } } }) };
-  await readCodexUpdateStatus(cdp, { download });
-  await waitFor(async () => !(await readCodexUpdateStatus(cdp, { download })).checking);
-  const result = await readCodexUpdateStatus(cdp, { download });
-  assert.equal(result.available, false);
-  assert.match(result.message, /暂时无法检查更新/);
-  assert.doesNotMatch(result.message, /当前已是最新版/);
+  await assert.rejects(download.check({ beta: false }), /appcast\.xml/);
 });
 
 test('downloads in the background, verifies signature, stages, restores, and drops an installed update', async t => {
@@ -420,7 +390,7 @@ test('propagates native resume validation failure without applying corrupt bytes
   assert.equal(await partialFile(setup), undefined);
 });
 
-test('cancels a partial download, cleans it after abort settles, and retries after reconnect', async t => {
+test('cancels a partial download, cleans it after abort settles, and retries the download', async t => {
   let requests = 0;
   const setup = await fixture(t, { downloadArchive: async (archive, options) => {
     if (++requests === 1) return pauseAfterChunk(archive, options);
@@ -439,17 +409,7 @@ test('cancels a partial download, cleans it after abort settles, and retries aft
   await download.wait();
   assert.equal(await partialFile(setup), undefined);
   assert.equal(setup.applied.length, 0);
-  const cdp = { send: async (_method, params) => {
-    if (params.expression.includes('})("channel",')) return { result: { value: { beta: false } } };
-    return { result: { value: { isUpdateReady: false, lifecycleState: 'idle' } } };
-  } };
-  let checks = 0;
-  download.check = async () => { checks++; return { status: 'available', ...checkedOffer }; };
-  assert.equal((await downloadCodexUpdate(cdp, download)).checking, true);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal((await readCodexUpdateStatus(cdp, { download })).available, true);
-  assert.equal(checks, 1);
-  await downloadCodexUpdate(cdp, download);
+  download.start(checkedOffer);
   await download.wait();
   assert.equal(download.status().phase, 'ready');
   assert.equal(setup.applied.length, 1);

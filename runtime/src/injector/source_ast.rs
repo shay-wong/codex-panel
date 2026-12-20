@@ -1091,4 +1091,56 @@ mod tests {
         assert!(rewritten.contains("React.useSyncExternalStore"));
         Ast::parse(&rewritten, true).unwrap();
     }
+
+    #[test]
+    fn projectless_chat_respects_the_switch_and_explicit_projects() {
+        let sources: BTreeMap<String, String> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/rspack/projectless-chat.json"
+        ))
+        .unwrap();
+        let selector = &sources["selectorSource"];
+        let action = &sources["actionSource"];
+        let shuffled_selector = selector
+            .replace(
+                "canStartProjectlessChat:t,currentThreadKey:n,localProjectActionsEnabled:d,projectless:s=!1",
+                "projectless:s=!1,localProjectActionsEnabled:d,currentThreadKey:n,canStartProjectlessChat:t",
+            )
+            .replace(
+                r#"if(s)return{assignment:null,kind:"projectless"};"#,
+                r#"if(s){const target={kind:"projectless",assignment:null};return target}"#,
+            );
+        let shuffled_action = action
+            .replace(
+                "activeProject:n,defaultCloudEnvironment:r,",
+                "defaultCloudEnvironment:r,",
+            )
+            .replace(
+                "onFreshChatDraftCreated:w,...O",
+                "onFreshChatDraftCreated:w,activeProject:n,...O",
+            )
+            .replace(
+                "startNewConversation:N",
+                "startNewConversation:N,alternateNewChat:N",
+            );
+        let rewrite = |source: &str| projectless_chat(source).unwrap().unwrap();
+        let patched = json!({
+            "selectorSource": rewrite(selector),
+            "actionSource": rewrite(action),
+            "selection": rewrite(&shuffled_selector),
+            "shuffledAction": rewrite(&shuffled_action),
+        });
+        let output = std::process::Command::new("node")
+            .args([
+                "-e",
+                include_str!("../../tests/fixtures/rspack/projectless-chat.js"),
+            ])
+            .arg(patched.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

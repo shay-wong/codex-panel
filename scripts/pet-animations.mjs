@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sendInjectorControlRequest } from './codex-injector-control.mjs';
+import { developmentInjectorOwnership, sendInjectorControlRequest } from './codex-injector-control.mjs';
 
 const states = new Set(['idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review']);
 const imageLimit = 32 * 1024 * 1024;
@@ -300,7 +300,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       ? await sendInjectorControlRequest({
         runtimeFile: path.join(dataDirectory, 'launcher-runtime.json'), action: operation,
         ...(['use-pet', 'cancel-pet'].includes(operation) ? { payload: { petId: value } } : {}),
-        ownership: { nodePath: process.execPath, injectorPath: fileURLToPath(new URL('./codex-injector.mjs', import.meta.url)) },
+        ownership: developmentInjectorOwnership(),
       })
       : operation === 'list' ? await listPetAnimations(dataDirectory)
         : operation === 'import' ? await importPetAnimation(dataDirectory, value) : await removePetAnimation(dataDirectory, value);

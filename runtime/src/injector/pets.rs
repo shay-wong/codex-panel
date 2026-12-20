@@ -460,16 +460,9 @@ mod tests {
     use serde_json::json;
     #[test]
     fn native_renderer_uses_custom_grid_without_changing_native_pet() {
-        let original = include_str!("../../../test/codex-rspack-pets.test.mjs");
-        let line = original
-            .lines()
-            .find(|line| line.starts_with("const nativeSource = "))
-            .unwrap();
-        let native: String = serde_json::from_str(
-            line.trim_start_matches("const nativeSource = ")
-                .trim_end_matches(';'),
-        )
-        .unwrap();
+        let native = include_str!("../../tests/fixtures/rspack/pet-renderer.txt")
+            .trim_end()
+            .to_owned();
         let catalog="function(m,e,r){const pets=[{assetRef:'codex',description:'The original Codex companion.'}];r.d(e,{pets:()=>pets})}";
         let cloud="function(m,e,r){const label='cloud-pet-selection';const pets=[];function valid(id){return id.startsWith('pet_')||pets.some(({id:other})=>other===id)}function select(id){if(valid(id))client.safePatch('/settings/account_user_setting',{value:id})}r.d(e,{select:()=>select})}";
         let modules = [
@@ -504,9 +497,7 @@ mod tests {
             .unwrap()
             .unwrap();
         Ast::parse(&rewritten, true).unwrap();
-        let render_start = original.find("function render(").unwrap();
-        let render_end = original[render_start..].find("\ntest(").unwrap() + render_start;
-        let renderer = &original[render_start..render_end];
+        let renderer = include_str!("../../tests/fixtures/rspack/render-pet.js");
         let script = format!(
             r#"const assert=require('node:assert/strict'),vm=require('node:vm');const createPetAnimationRuntime={};const pack={{petId:'custom-pet',columns:4,rows:3,spritesheetUrl:'data:image/webp;base64,fixture',animations:{{idle:{{frames:[[9,1680],[10,660]],loop:true}},jumping:{{frames:[[8,938],[0,59],[1,58],[2,59]],loop:false}}}},lookFrames:Array.from({{length:16}},(_,i)=>i%12)}};{};const source={};const playing=render(source,[pack],{{hover:true}});assert.equal(playing.output.props.style.backgroundSize,'400% 300%');assert.equal(playing.output.props.style.backgroundImage,'url('+pack.spritesheetUrl+')');playing.advance(938);assert.equal(playing.element.style.backgroundPosition,'0% 0%');playing.cleanup();const before=render({},[],{{petId:'native'}}),after=render(source,[pack],{{petId:'native'}});assert.deepEqual({{...after.output.props.style}},{{...before.output.props.style}});before.cleanup?.();after.cleanup?.();"#,
             include_str!("assets/pet_runtime.js"),

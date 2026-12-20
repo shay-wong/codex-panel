@@ -2459,11 +2459,8 @@ pub fn ultrafast(
 mod tests {
     use super::super::adapters::{Module, Variant};
     use super::*;
-    fn fixture(name: &str) -> String {
-        let source = include_str!("../../../test/codex-rspack-quota.test.mjs");
-        let marker = format!("const {name} = `");
-        let start = source.find(&marker).unwrap() + marker.len();
-        source[start..start + source[start..].find('`').unwrap()].to_owned()
+    fn ultrafast_fixtures() -> BTreeMap<String, String> {
+        serde_json::from_str(include_str!("../../tests/fixtures/rspack/ultrafast.json")).unwrap()
     }
     fn catalog(sources: Vec<(&str, String)>) -> Catalog {
         let modules = sources
@@ -2504,40 +2501,27 @@ mod tests {
     }
     #[test]
     fn queue_recovery_keeps_single_active_subscription() {
-        let file = include_str!("../../../test/codex-rspack-queue.test.mjs");
-        let get = |name: &str| {
-            let marker = format!("const {name} = '");
-            let start = file.find(&marker).unwrap() + marker.len();
-            file[start..start + file[start..].find("';").unwrap()].to_owned()
-        };
-        let queue_source = get("queueSource");
-        let publication = get("publicationSource");
-        let version = get("versionSource");
-        let other = get("otherSource");
+        let sources: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../tests/fixtures/rspack/queue.json")).unwrap();
+        let queue_source = &sources["queueSource"];
         let catalog = catalog(vec![
             ("MYVk", queue_source.clone()),
-            ("jMec", publication.clone()),
-            ("CfsC", version.clone()),
-            ("other", other.clone()),
+            ("jMec", sources["publicationSource"].clone()),
+            ("CfsC", sources["versionSource"].clone()),
+            ("other", sources["otherSource"].clone()),
         ]);
         let context = Context::new(&catalog);
-        let rewritten = queue(&queue_source, "MYVk", &context).unwrap().unwrap();
+        let rewritten = queue(queue_source, "MYVk", &context).unwrap().unwrap();
         Ast::parse(&rewritten, true).unwrap();
-        let scope_start = file.find("function scopeFixture()").unwrap();
-        let scope_end = file[scope_start..].find("\nfunction harness").unwrap() + scope_start;
-        let harness_start = scope_end + 1;
-        let harness_end = file[harness_start..].find("\ntest(").unwrap() + harness_start;
-        let harness=file[harness_start..harness_end].replace("const plan = buildRspackPlan({ factories }, adapt ? { queue: rewriteRspackQueue } : {});","const plan = {patches:{MYVk:[{before:queueSource,after:rewritten,features:['queue']}]},prepared:{queue:true},chunks:{},nativeServices:{},nativeUpdate:{}};");
         let script = format!(
-            r#"const assert=require('node:assert/strict'),vm=require('node:vm');const queueSource={},publicationSource={},versionSource={},otherSource={},rewritten={};const createCodexRspackRuntime={};{}{}const adapted=harness(true);assert.equal(adapted.messages().length,0);adapted.publish(true);assert.equal(adapted.messages().length,1);adapted.publish(false);assert.equal(adapted.messages().length,0);adapted.publish(true);assert.equal(adapted.active.size,1);adapted.stop();assert.equal(adapted.active.size,0);assert.equal(adapted.published.listeners.size,0);"#,
-            json!(queue_source),
-            json!(publication),
-            json!(version),
-            json!(other),
-            format_args!("({rewritten})"),
+            r#"const assert=require('node:assert/strict'),vm=require('node:vm');
+const {{queueSource, publicationSource, versionSource, otherSource}} = {};
+const rewritten = ({rewritten});
+const createCodexRspackRuntime = {};
+{}"#,
+            json!(sources),
             include_str!("assets/rspack_runtime.js"),
-            &file[scope_start..scope_end],
-            harness
+            include_str!("../../tests/fixtures/rspack/queue.js")
         );
         run_js(script);
     }
@@ -2608,10 +2592,8 @@ enabled=false;assert.equal((await local.sendRequest('thread/start',original)).pa
 
     #[test]
     fn ultrafast_catalog_covers_extension_and_prewarm_requests() {
-        let fixtures = include_str!("../../../test/codex-provider-ultrafast.test.mjs");
-        let marker = "const requestClient = `";
-        let start = fixtures.find(marker).unwrap() + marker.len();
-        let source = format!("function(module){{{};module.exports=Client}}", &fixtures[start..start + fixtures[start..].find('`').unwrap()]);
+        let client = include_str!("../../tests/fixtures/legacy/request-client.js");
+        let source = format!("function(module){{{client};module.exports=Client}}");
         let catalog = catalog(vec![("requests", source.clone())]);
         let rewritten = ultrafast(&source, "requests", &Context::new(&catalog)).unwrap().unwrap();
         Ast::parse(&rewritten, true).unwrap();
@@ -2665,16 +2647,11 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
 
     #[test]
     fn ultrafast_keeps_provider_and_model_scope() {
-        let file = include_str!("../../../test/codex-rspack-capabilities.test.mjs");
-        let get = |name: &str| {
-            let marker = format!("const {name} = `");
-            let start = file.find(&marker).unwrap() + marker.len();
-            file[start..start + file[start..].find('`').unwrap()].to_owned()
-        };
-        let source = get("hookSource");
+        let sources = ultrafast_fixtures();
+        let source = sources["hookSource"].clone();
         let catalog = catalog(vec![
             ("subject", source.clone()),
-            ("reader", get("providerSource")),
+            ("reader", sources["providerSource"].clone()),
             ("target-module", "function(){}".into()),
             ("config-module", "function(){}".into()),
             ("provider-module", "function(){}".into()),
@@ -2689,22 +2666,17 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
     }
     #[test]
     fn openai_ultrafast_reaches_compiled_menu_and_request() {
-        let file = include_str!("../../../test/codex-rspack-capabilities.test.mjs");
-        let get = |name: &str| {
-            let marker = format!("const {name} = `");
-            let start = file.find(&marker).unwrap() + marker.len();
-            file[start..start + file[start..].find('`').unwrap()].to_owned()
-        };
-        let source = get("hookSource")
+        let sources = ultrafast_fixtures();
+        let source = sources["hookSource"]
             .replace("(0,signal.read)(extra.atom,e)", "signal.readValue(signal.read(extra.atom,e))")
             .replace("serviceTierForRequest:available.some(t=>t.value===\"ultrafast\")?\"ultrafast\":null", "serviceTierForRequest:selection.serviceTier!==\"ultrafast\"||allowed.ultrafast?selection.serviceTier:null")
             .replace("setServiceTier:t=>t!==\"ultrafast\"||allowed.ultrafast", "setServiceTier:t=>{if(t===\"ultrafast\"&&!allowed.ultrafast)return false;selection.serviceTier=t;return true}")
             .replace("let set=value=>value!==\"ultrafast\"||chosen.ultrafast;", "let set=value=>(value!==\"ultrafast\"||chosen.ultrafast)&&rest.setServiceTier(value);");
-        let menu = get("modernMenuSource");
+        let menu = sources["modernMenuSource"].clone();
         let catalog = catalog(vec![
             ("settings", source.clone()),
             ("menu", menu.clone()),
-            ("reader", get("providerSource")),
+            ("reader", sources["providerSource"].clone()),
             ("target-module", "function(){}".into()),
             ("config-module", "function(){}".into()),
             ("provider-module", "function(){}".into()),
@@ -2712,50 +2684,26 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
         let context = Context::new(&catalog);
         let patched_source = ultrafast(&source, "settings", &context).unwrap().unwrap();
         let patched_menu = ultrafast(&menu, "menu", &context).unwrap().unwrap();
-        let fixtures = json!({source:patched_source,menu:patched_menu});
-        // 使用同一套端到端夹具执行 Rust 生成的浏览器函数，检查菜单选中后序列化的 serviceTier。
-        let body = file
-            .lines()
-            .filter(|line| !line.starts_with("import "))
-            .collect::<Vec<_>>()
-            .join("\n");
-        run_js(format!("const assert=require('node:assert/strict'),vm=require('node:vm');const fixtures={fixtures};const rspackSourceContext=()=>({{}});const rewriteRspackUltrafast=source=>{{assert.ok(source in fixtures);return fixtures[source]}};let ran=0;const test=(name,callback)=>{{if(name==='compiled native menu selects OpenAI Ultrafast and produces the request service tier'){{callback();ran++}}}};{body};assert.equal(ran,1);"));
+        let fixtures = json!({ "source": patched_source, "menu": patched_menu });
+        let body = include_str!("../../tests/fixtures/rspack/ultrafast-menu.js");
+        run_js(format!("const assert=require('node:assert/strict'),vm=require('node:vm');const fixtures={fixtures};{body}"));
     }
     #[test]
     fn quota_preserves_non_quota_blockers_and_provider_boundary() {
+        let sources: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../tests/fixtures/rspack/quota.json")).unwrap();
         for shape in ["composer", "composerWithReasons", "composerWithQuotaSignal"] {
-            let source = fixture(shape);
-            let mut modules = BTreeMap::new();
-            for (id, source) in [
+            let source = &sources[shape];
+            let catalog = catalog(vec![
                 ("composer", source.clone()),
-                ("reader", fixture("reader")),
-                ("quota-signal", fixture("quotaSignal")),
+                ("reader", sources["reader"].clone()),
+                ("quota-signal", sources["quotaSignal"].clone()),
                 ("targets", "function(){}".into()),
                 ("config", "function(){}".into()),
                 ("providers", "function(){}".into()),
-            ] {
-                modules.insert(
-                    id.into(),
-                    Module {
-                        source: source.clone(),
-                        exports: Vec::new(),
-                        variants: vec![Variant {
-                            source,
-                            chunks: Vec::new(),
-                            asset_size: 0,
-                        }],
-                    },
-                );
-            }
-            let catalog = Catalog {
-                main_url_path: String::new(),
-                main_source: String::new(),
-                digest: String::new(),
-                modules,
-                unreadable: Vec::new(),
-            };
+            ]);
             let context = Context::new(&catalog);
-            let rewritten = quota(&source, "composer", &context).unwrap().unwrap();
+            let rewritten = quota(source, "composer", &context).unwrap().unwrap();
             Ast::parse(&rewritten, true).unwrap();
             // 构建测试仍可使用 Node；交付运行时不调用它。这里实际执行改写后的浏览器函数以核对领域边界。
             let script = format!(

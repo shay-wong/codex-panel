@@ -284,11 +284,9 @@ fn write_archive(app: &Path, with_tabs: bool) {
     // 复用 adapters 的 factory archive 和 settings_presentation 的已知成功输入。
     let mut chunk = "export const __rspack_esm_ids=[42],__webpack_modules__={12:function(m,e,r){let appServices=null;function setAppServices(value){appServices=value}r.d(e,{appServices:()=>appServices,setAppServices:()=>setAppServices})},settings:function(a,b,c){function Settings(){React.useState(0);return gate('3561799561')}}".to_owned();
     if with_tabs {
-        let fixture = include_str!("../../test/codex-rspack-tabs.test.mjs");
-        let modules = fixture.split_once("const fixtures = {\n").unwrap().1.split_once("\n};").unwrap().0;
-        for line in modules.lines() {
-            let (id, source) = line.trim().split_once(": '").unwrap();
-            let source = source.trim_end_matches(',').strip_suffix('\'').unwrap();
+        let modules: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("fixtures/rspack/tabs.json")).unwrap();
+        for (id, source) in modules {
             chunk.push_str(&format!(",{id}:{source}"));
         }
     }

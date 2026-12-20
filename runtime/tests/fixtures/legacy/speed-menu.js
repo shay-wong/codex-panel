@@ -1,0 +1,1 @@
+function menu(e){let{serviceTierSettings:rt,setServiceTier:it}=wrapper(e),at;let{serviceTierAccess:ot}=account(at),s;let Kt=rt.selectedServiceTier,Qt=true&&supported(model,Kt),show=ot!=null&&rt.availableOptions.length>1,command=`composer.openModelPicker`;return {show,icon:Qt,access:ot,options:rt.availableOptions,select:it}}

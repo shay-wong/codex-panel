@@ -11,8 +11,65 @@ import {
 } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { managedInjectorCommandMatches } from "./codex-injector-runtime.mjs";
+// Source tools only control the Rust injector built for this checkout.
+export function developmentInjectorOwnership() {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const target = path.resolve(root, process.env.CARGO_TARGET_DIR || "runtime/target");
+  return {
+    nodePath: path.join(target, "debug", process.platform === "win32" ? "codex-panel-runtime.exe" : "codex-panel-runtime"),
+    injectorPath: "inject",
+  };
+}
+
+// The installer checks ownership for both Rust and pre-migration launchers.
+function residentInjectorCommandMatches(
+  command,
+  injectorPath,
+  port = null,
+  defaultPort = 9229,
+) {
+  const escapedPath = escapeRegExp(injectorPath);
+  const absoluteScript = new RegExp(`(?:^|\\s)(?:${escapedPath}|"${escapedPath}")(?=\\s|$)`);
+  return absoluteScript.test(command)
+    && /(?:^|\s)--watch(?=\s|$)/.test(command)
+    && (port === null || commandPort(command, defaultPort) === port);
+}
+
+export function managedInjectorCommandMatches(command, {
+  nodePath,
+  injectorPath,
+  startupToken = null,
+  port = null,
+  defaultPort = 9229,
+} = {}) {
+  if (typeof command !== "string" || !nodePath || !injectorPath) return false;
+  const absoluteNode = new RegExp(`^(?:${escapeRegExp(nodePath)}|"${escapeRegExp(nodePath)}")(?=\\s|$)`);
+  return absoluteNode.test(command)
+    && residentInjectorCommandMatches(command, injectorPath, port, defaultPort)
+    && (
+      startupToken === null
+      || commandArgumentMatches(command, "--startup-token", startupToken)
+    );
+}
+
+function commandPort(command, defaultPort) {
+  const match = command.match(/(?:^|\s)--port(?:=(\d+)|\s+(\d+))(?=\s|$)/);
+  return match ? Number(match[1] ?? match[2]) : defaultPort;
+}
+
+function commandArgumentMatches(command, option, value) {
+  const escapedOption = escapeRegExp(option);
+  const escapedValue = escapeRegExp(value);
+  return new RegExp(
+    `(?:^|\\s)${escapedOption}(?:=${escapedValue}|\\s+${escapedValue})(?=\\s|$)`,
+  ).test(command);
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 const allowedActions = new Set(["status", "open", "retry-thread-tabs", "codex-update-status", "check-codex-updates", "download-codex-update", "pause-codex-update", "resume-codex-update", "cancel-codex-update", "interrupt-thread", "pet-selection", "use-lumi", "cancel-lumi", "use-pet", "cancel-pet", "shutdown"]);
 const maximumMessageBytes = 64 * 1024;

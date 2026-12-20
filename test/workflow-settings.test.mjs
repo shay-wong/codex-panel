@@ -7,7 +7,6 @@ import { createPanelServer, resolveServerOptions } from "../server/app.mjs";
 import { ClaimQueueService } from "../server/claim-queue.mjs";
 import { PanelDatabase } from "../server/database.mjs";
 import { main as panelctl } from "../cli/panelctl.mjs";
-import { continueTaskConversation } from "../scripts/codex-injector-runtime.mjs";
 
 test("global workflow settings drive default, custom and unavailable-Skill actions", async () => {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "panel-workflow-")));
@@ -179,12 +178,6 @@ test("global workflow settings drive default, custom and unavailable-Skill actio
     await app.aiChat.waitForRun(run.id);
     assert.equal(app.aiChat.getRun(run.id).status, "completed");
     assert.match(app.database.listComments(handoffTask.id)[0].body, /Confirmed handoff/);
-    const calls = [];
-    await continueTaskConversation({ threadId: "same-thread", targetRoot: workspace, instruction: "Execute", skills: [], collaborationMode: "default" }, async (method, params) => {
-      calls.push({ method, params });
-      return method === "turn/start" ? { turn: { id: "turn" } } : { thread: { id: "same-thread", cwd: workspace, turns: [] }, model: "gpt-test", reasoningEffort: "high" };
-    });
-    assert.deepEqual(calls.at(-1).params.collaborationMode, { mode: "default", settings: { model: "gpt-test", reasoning_effort: "high", developer_instructions: null } });
   } finally {
     queue?.close();
     await app.close();

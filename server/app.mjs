@@ -44,7 +44,7 @@ import { createJiraConfigStore } from "./jira-config.mjs";
 import { JiraAutoCompleteService } from "./jira-auto-complete.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
-import { sendInjectorControlRequest } from "../scripts/codex-injector-control.mjs";
+import { developmentInjectorOwnership, sendInjectorControlRequest } from "../scripts/codex-injector-control.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const execFileAsync = promisify(execFile);
@@ -2118,10 +2118,7 @@ export function createPanelServer(options = {}) {
         threadId: binding.threadId,
         codexHostId: binding.codexHostId,
       },
-      ownership: {
-        nodePath: process.execPath,
-        injectorPath: path.join(PROJECT_ROOT, "scripts", "codex-injector.mjs"),
-      },
+      ownership: developmentInjectorOwnership(),
     })
   ));
   let hostRuntime = null;

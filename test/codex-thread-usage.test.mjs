@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import { JSDOM } from "jsdom";
 import { summarizeThreadUsage, readThreadUsage } from "../scripts/codex-thread-usage.mjs";
-import { handleHostBindingPayload } from "../scripts/codex-injector-runtime.mjs";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const epoch = 1_700_000_000_000;
@@ -91,22 +90,6 @@ test("accepts native continuation filenames while rejecting another thread's log
       }
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
-});
-
-test("host bridge validates thread identity and does not forward renderer file paths", async () => {
-  const request = { id: "usage-1", action: "read-thread-usage", threadId: id, path: "/secret" };
-  let invalid;
-  await handleHostBindingPayload({ payload: JSON.stringify({ ...request, threadId: "../../file" }), executionContextId: 1 }, {
-    sendResponse: async (_, value) => { invalid = value; },
-  });
-  assert.equal(invalid.ok, false);
-  let response;
-  await handleHostBindingPayload({ payload: JSON.stringify(request), executionContextId: 1 }, {
-    isAuthorizedContext: () => true,
-    readThreadUsage: async (accepted) => { assert.equal(accepted.path, undefined); return { usage: { speed: 20, cache: 81 } }; },
-    sendResponse: async (_, value) => { response = value; },
-  });
-  assert.equal(response.usage.cache, 81);
 });
 
 test("composer status follows its own thread and removes values on Home", async () => {

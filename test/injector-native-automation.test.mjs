@@ -3,11 +3,13 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { buildPanelAutomationSpec, panelAutomationPolicyOperation, reconcilePanelAutomation } from "../shared/panel-automation.mjs";
-import { findCodexRspackRequire } from "../scripts/codex-update.mjs";
 
-const source = await readFile(new URL("../scripts/codex-injector.mjs", import.meta.url), "utf8");
-const start = source.indexOf("async function requestCodexAutomationViaCdp(");
-const functionSource = source.slice(start, source.indexOf("async function requestCodexAppServerViaCdp(", start));
+const assets = new URL("../runtime/src/injector/assets/", import.meta.url);
+const findRequire = await readFile(new URL("find_require.js", assets), "utf8");
+const automation = (await readFile(new URL("automation_0.js", assets), "utf8"))
+  .replace("__FIND_REQUIRE__", findRequire)
+  .replaceAll("import(url)", "importModule(url)")
+  .replaceAll("import(script.src)", "importModule(script.src)");
 
 function harness(service, { discovery = "legacy", delayStartup = false } = {}) {
   const fetches = [];
@@ -25,12 +27,6 @@ function harness(service, { discovery = "legacy", delayStartup = false } = {}) {
     load.c.nativeServices = { exports: load("nativeServices") };
   };
   if (!delayStartup) installRegistry();
-  const request = vm.runInNewContext(`(() => {
-    const codexAutomationMethods = new Set(["list-automations", "automation-create", "automation-update", "automation-run-now", "inbox-items"]);
-    let codexAutomationRequestSequence = 0;
-    ${functionSource}
-    return requestCodexAutomationViaCdp;
-  })()`, { process: { pid: 1 }, findCodexRspackRequire });
   const mainEntry = "app://-/assets/348410.fixture.js";
   const legacyModule = "app://-/modules/current-services?v=fixture";
   const page = vm.createContext({
@@ -74,19 +70,16 @@ function harness(service, { discovery = "legacy", delayStartup = false } = {}) {
       } },
     },
   });
-  const cdp = {
-    async send(method, { expression }) {
-      assert.equal(method, "Runtime.evaluate");
-      try {
-        const value = await vm.runInContext(expression.replaceAll("import(url)", "importModule(url)")
-          .replaceAll("import(script.src)", "importModule(script.src)"), page);
-        return { result: { value } };
-      } catch (error) {
-        return { exceptionDetails: { exception: { description: error.message } } };
-      }
-    },
-  };
-  return { fetches, imports, reads, rpc: (method, body) => request(cdp, undefined, method, body) };
+  async function rpc(method, params) {
+    const values = { method, params, requestId: "fixture" };
+    const expression = automation.replace("__METHOD_PATH__", method)
+      .replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(values[key]));
+    const result = await vm.runInContext(expression, page);
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 200);
+    return JSON.parse(result.bodyJsonString);
+  }
+  return { fetches, imports, reads, rpc };
 }
 
 for (const discovery of ["legacy", "rspack", "startup", "cached"]) test(`legacy automation migration lists and pauses through ${discovery} discovery`, async () => {
@@ -122,7 +115,7 @@ test("older hosts keep the fetch path and native update failures are never retri
   assert.equal(failed.fetches.length, 0);
 });
 
-test("saved quota policies restore through the native service before Panel bootstrap", async () => {
+test("a recovered quota resumes the paused automation through the native service", async () => {
   const request = {
     operation: "apply-policy", panelProjectId: "fixture", codexProjectId: "fixture-project",
     projectName: "Fixture", workspacePath: "/disposable/project", skillPath: "/disposable/skills/manage-panel/SKILL.md",
@@ -137,24 +130,11 @@ test("saved quota policies restore through the native service before Panel boots
     },
     async update(spec) { calls.push(spec.status); return { item: spec }; },
   }, { discovery: "startup", delayStartup: true });
-  const policyFunctions = source.slice(source.indexOf("async function applyPanelAutomationPolicy("), source.indexOf("function storedAutomationPolicy("))
-    + source.slice(source.indexOf("function enqueueQuotaPolicyMutation("), source.indexOf("async function updateAndApplyQuotaPolicy("))
-    + source.slice(source.indexOf("async function enqueueCurrentQuotaPolicy("), source.indexOf("function normalizeWorkspaceRoot("));
-  let persisted = 0;
-  const restore = vm.runInNewContext(`(() => {
-    const quotaPolicyRecords = new Map([[request.panelProjectId, { request, version: 1, quota: { state: "blocked" } }]]);
-    const quotaPolicyQueues = new Map(), quotaPolicyRestorePromises = new Map(), restoredQuotaPolicyCdps = new Set();
-    ${policyFunctions}
-    return restoreQuotaPolicies;
-  })()`, {
-    request, reconcilePanelAutomation, panelAutomationPolicyOperation,
-    readCodexQuotaStatus: async () => ({ state: "available" }),
-    requestCodexAutomationViaCdp: (_cdp, _context, method, body) => rpc(method, body),
-    ensureQuotaPoliciesLoaded: async () => {}, registerQuotaPolicyCdp() {}, currentQuotaPolicyCdp: () => ({}),
-    persistQuotaPolicies: async () => { persisted++; }, scheduleQuotaPolicyCheck() {},
+  const listed = await reconcilePanelAutomation({ ...request, operation: "list" }, rpc);
+  const operation = panelAutomationPolicyOperation(request, {
+    explicit: false, previousQuotaState: "blocked", quotaState: "available", currentStatus: listed.items[0].status,
   });
-  await restore({});
+  await reconcilePanelAutomation({ ...request, operation }, rpc);
   assert.deepEqual(calls, ["list", "list", "ACTIVE"]);
-  assert.equal(persisted, 1);
   assert.equal(fetches.length, 0);
 });

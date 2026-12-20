@@ -7,7 +7,7 @@ import { parsePanelAutomationHostRequest } from "../shared/panel-automation.mjs"
 
 const sourceUrl = new URL("../inject/codex-panel.user.js", import.meta.url);
 const source = (await readFile(sourceUrl, "utf8")).replaceAll("\r\n", "\n");
-const injectorSource = await readFile(new URL("../scripts/codex-injector.mjs", import.meta.url), "utf8");
+const injectorSource = await readFile(new URL("../runtime/src/injector/bridge.rs", import.meta.url), "utf8");
 const webStyles = await readFile(new URL("../web/src/styles.css", import.meta.url), "utf8");
 const webApp = await readFile(new URL("../web/src/App.tsx", import.meta.url), "utf8");
 const createThreadSource = source.slice(
@@ -494,15 +494,10 @@ test("complete App automation payloads cross the injected forwarder into the cur
 
 });
 
-test("stored automation policies are reconciled before returning automation state", () => {
-  assert.match(
-    injectorSource,
-    /request\.operation === "list"[\s\S]*?reconcileStoredAutomationPolicy\([\s\S]*?request\.panelProjectId,[\s\S]*?return stored \?\? reconcilePanelAutomation\(request, rpc\)/,
-  );
-  assert.match(
-    injectorSource,
-    /request\.operation === "apply-policy"[\s\S]*?updateAndApplyQuotaPolicy\(request, rpc\)[\s\S]*?: reconcilePanelAutomation\(request, rpc\)/,
-  );
+test("stored automation policies are reconciled before returning automation state", async () => {
+  const policy = await readFile(new URL("../runtime/src/automation.rs", import.meta.url), "utf8");
+  assert.match(policy, /"list" => \{[\s\S]*?request\["panelProjectId"\][\s\S]*?self\.mutate\(key, record\.version, rpc, false\)\.await\?[\s\S]*?reconcile\(/);
+  assert.match(policy, /"apply-policy" => \{[\s\S]*?self\.mutate\(&key, version, rpc, true\)\.await/);
 });
 
 test("issues open an unsent native Codex composer in the confirmed project", () => {
@@ -593,8 +588,8 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
   );
   assert.match(source, /data-composer-navigation-target="run-location"/);
   assert.match(createThreadSource, /await selectNativeWorktree\(payload\.useWorktree !== false\)/);
-  assert.match(injectorSource, /nativeDevelopmentContext\([\s\S]*?result\.thread\.cwd/);
-  assert.match(injectorSource, /gitValue\(root, \["branch", "--show-current"\]\)/);
+  assert.match(injectorSource, /let workspace\s*=\s*thread\["cwd"\][\s\S]*?development_context\(workspace,/);
+  assert.match(injectorSource, /git_value\(&root, &\["branch", "--show-current"\]\)/);
   assert.match(createThreadSource, /if \(!autoSubmit\) setPendingThreadAssociation\(\{/);
   assert.doesNotMatch(createThreadSource, /Input\.dispatchKeyEvent/);
   assert.doesNotMatch(openRemoteThreadSource, /moveTaskRequest/);
@@ -602,8 +597,8 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
   assert.match(webApp, /Panel claims the issue and binds the new SSH conversation only after this draft is sent/);
   assert.match(source, /type: "panel:thread-prepared", payload: \{ taskId \}/);
   assert.match(source, /requestHost\("confirm-task-conversation"/);
-  assert.match(injectorSource, /item\?\.type === "userMessage"/);
-  assert.match(injectorSource, /firstUserText\.includes\(request\.identifier\)/);
+  assert.match(injectorSource, /item\["type"\] == "userMessage"/);
+  assert.match(injectorSource, /turn_text\.contains\(text\(request, "identifier"\)\?\)/);
   assert.match(bindRemoteThreadSource, /latestTask\.projectId !== pending\.projectId/);
   assert.match(bindRemoteThreadSource, /JSON\.stringify\(latestTask\.developmentContext\) !== pending\.developmentContext/);
 });
@@ -978,39 +973,6 @@ test("only the prepared composer submit unlocks thread association", () => {
   assert.equal(pending.submitted, false);
   markSubmitted(pending, { type: "keydown", target: editor, key: "Enter", shiftKey: false, isComposing: false });
   assert.equal(pending.submitted, true);
-});
-
-test("manual execution confirms a new user turn before returning its actual binding", async () => {
-  const start = injectorSource.indexOf("async function confirmTaskConversationViaCdp");
-  const end = injectorSource.indexOf("\nasync function startTaskConversationViaCdp", start);
-  let reads = 0;
-  const calls = [];
-  const confirm = vm.runInNewContext(`(${injectorSource.slice(start, end)})`, {
-    setTimeout: (resolve) => resolve(),
-    normalizeWorkspaceRoot: (value) => value,
-    gitValue: () => "feature",
-    requestCodexAppServerViaCdp: async (_cdp, _host, method, payload) => {
-      calls.push([method, payload]);
-      if (method === "thread/read") {
-        reads += 1;
-        return { thread: { id: "existing", name: reads >= 3 ? "Execution" : "Skill fallback", cwd: "/disposable/repo", turns: [{
-          id: reads === 1 ? "previous" : "submitted",
-          items: [{ type: "userMessage", content: [{ type: "text", text: "Execute TEST-1" }] }],
-        }] } };
-      }
-      return {};
-    },
-  });
-  const result = await confirm({}, {
-    threadId: "existing", previousTurnId: "previous", identifier: "TEST-1", title: "Execution",
-    targetRoot: "/disposable/repo", codexProjectId: "project", codexHostId: "local",
-    executionPreparation: true, useWorktree: false,
-  });
-  assert.equal(reads, 3);
-  assert.equal(result.threadBinding.workspacePath, "/disposable/repo");
-  assert.equal(result.threadBinding.threadId, "existing");
-  assert.equal(result.developmentContext.branch, "feature");
-  assert.equal(calls.filter(([method]) => method === "thread/name/set").length, 1);
 });
 
 test("a submitted issue draft publishes only after project and host confirmation", async () => {

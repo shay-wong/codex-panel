@@ -1794,24 +1794,7 @@ mod tests {
     use super::super::adapters::{Catalog, Module, Variant};
     use super::*;
     fn fixtures() -> BTreeMap<String, String> {
-        let file = include_str!("../../../test/codex-rspack-tabs.test.mjs");
-        let start = file.find("const fixtures = {").unwrap();
-        let stop = file[start..].find("\n};").unwrap() + start;
-        file[start..stop]
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                let (key, value) = line.split_once(": '")?;
-                Some((
-                    key.to_owned(),
-                    value
-                        .strip_suffix("',")
-                        .or_else(|| value.strip_suffix('\''))
-                        .unwrap()
-                        .replace("\\'", "'"),
-                ))
-            })
-            .collect()
+        serde_json::from_str(include_str!("../../tests/fixtures/rspack/tabs.json")).unwrap()
     }
     fn catalog(sources: &BTreeMap<String, String>) -> Catalog {
         let modules = sources
