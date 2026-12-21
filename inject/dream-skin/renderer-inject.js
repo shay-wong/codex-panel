@@ -89,7 +89,7 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
     "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-activity-text", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
-    "--ds-thread-tint", "--ds-thread-paper-alpha", "--ds-sidebar-text", "--ds-sidebar-muted",
+    "--ds-thread-tint", "--ds-thread-paper-alpha", "--ds-titlebar-tint", "--ds-sidebar-text", "--ds-sidebar-muted",
     "--ds-accent-alt-rgb", "--ds-secondary-rgb", "--ds-highlight-rgb",
     "--ds-text-rgb", "--ds-muted-rgb", "--ds-line-rgb",
     "--dream-art-focus-x", "--dream-art-focus-y", "--dream-art-position",
@@ -368,15 +368,17 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     // foregrounds, keeping primary and secondary text distinct on thin tints.
     const brightness = analysis?.brightness ?? 1;
     const tintLightness = panelAlpha + (1 - panelAlpha) * brightness;
+    const threadLightness = 0.987 * tintLightness;
+    // The navigation sits directly on the tinted artwork, without message paper.
+    const darkBackdrop = threadLightness * panelAlpha + brightness * (1 - panelAlpha) < 0.46;
     const lightInkScale = Math.max(0.35, tintLightness);
     return shell === "light" ? {
       background: neutral(0.965, 0.07),
       panel: neutral(0.987, 0.035),
-      threadTint: neutral(0.987 * tintLightness, 0),
-      // The sidebar has no message backing. Switch its ink when the tinted
-      // artwork is below the equal-contrast point for black and white.
-      sidebarText: tintLightness < 0.46 ? neutral(0.98, 0.025) : null,
-      sidebarMuted: tintLightness < 0.46 ? neutral(0.88, 0.03) : null,
+      threadTint: neutral(threadLightness, 0),
+      titlebarTint: neutral(darkBackdrop ? 0.08 : 0.98, 0.035),
+      sidebarText: darkBackdrop ? neutral(0.98, 0.025) : null,
+      sidebarMuted: darkBackdrop ? neutral(0.88, 0.03) : null,
       panelAlt: neutral(0.945, 0.09),
       accent: rgbToHex(accent),
       accentAlt: rgbToHex(accentAlt),
@@ -488,11 +490,13 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     // text instead of whitening the entire photograph. Respect authored fills.
     if (shell === "light" && Number.isFinite(artAnalysis?.brightness) && !pick("panel", null) && !pick("background", null)) {
       setStyleProperty(root, "--ds-thread-tint", `rgb(${rgbString(adaptive.threadTint)} / ${panelAlpha})`);
+      setStyleProperty(root, "--ds-titlebar-tint", adaptive.titlebarTint);
       setStyleProperty(root, "--ds-thread-paper-alpha", String(panelAlpha * (1 - artAnalysis.brightness)));
       setStyleProperty(root, "--ds-sidebar-text", pick("text", adaptive.sidebarText ?? adaptive.text));
       setStyleProperty(root, "--ds-sidebar-muted", pick("muted", adaptive.sidebarMuted ?? adaptive.muted));
     } else {
       root.style.removeProperty("--ds-thread-tint");
+      root.style.removeProperty("--ds-titlebar-tint");
       root.style.removeProperty("--ds-thread-paper-alpha");
       root.style.removeProperty("--ds-sidebar-text");
       root.style.removeProperty("--ds-sidebar-muted");

@@ -301,6 +301,14 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:is(
     --color-token-foreground: var(--ds-text);
     color: var(--ds-text) !important;
   }
+
+  /* Both ends of the sidebar gradient sit on the same art as the thread. */
+  &[style*="--ds-thread-tint:"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
+    --ds-immersive-sidebar: var(--ds-thread-tint);
+    --ds-immersive-edge: var(--ds-thread-tint);
+    --ds-task-immersive-sidebar: var(--ds-thread-tint);
+    --ds-task-immersive-edge: var(--ds-thread-tint);
+  }
 }
 
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button,
@@ -1896,9 +1904,31 @@ html[data-dream-skin="active"][data-dream-shell="light"][data-dream-art-wide="tr
     }
   }
 
+  /* Mask the blur with Codex's own gradient so scrolling content fades
+     under the controls without adding a hard edge or changing the inset. */
+  &[style*="--ds-titlebar-tint:"] [data-app-shell-main-pane]
+    [data-app-shell-fade="true"]:has(+ [data-app-shell-focus-area="main"] .thread-scroll-container:not([data-app-shell-active-page="false"] *)) {
+    color: var(--ds-titlebar-tint);
+    background: rgb(from var(--ds-titlebar-tint) r g b / var(--ds-upload-panel-alpha));
+    backdrop-filter: blur(10px);
+    mask-image: var(--app-shell-content-fade);
+  }
+
   /* The thread pane extends under the titlebar. Keep its native scroll fade. */
   & [data-app-shell-frame]:has(main[data-app-shell-main-surface] .thread-scroll-container:not([data-app-shell-active-page="false"] *))
     [data-app-shell-titlebar="true"] {
+    --ds-text: var(--ds-sidebar-text, var(--ds-theme-color-text));
+    --ds-muted: var(--ds-sidebar-muted, var(--ds-theme-color-muted));
+    --color-text: var(--ds-text);
+    --color-text-primary: var(--ds-text);
+    --color-text-emphasis: var(--ds-text);
+    --color-text-secondary: var(--ds-muted);
+    --color-text-tertiary: var(--ds-muted);
+    --color-text-toolbar-action: var(--ds-text);
+    --color-text-secondary-ghost: var(--ds-text);
+    --color-text-secondary-ghost-hover: var(--ds-text);
+    color: var(--ds-text);
+
     &::after,
     & [data-app-shell-header-slot="start"] {
       background: transparent !important;
