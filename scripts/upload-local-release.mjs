@@ -10,6 +10,7 @@ const env = { ...process.env };
 delete env.TAURI_SIGNING_PRIVATE_KEY;
 delete env.TAURI_SIGNING_PRIVATE_KEY_PATH;
 delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH;
 
 export function gh(args, capture = false) {
   const result = spawnSync("gh", args, {

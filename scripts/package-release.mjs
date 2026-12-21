@@ -35,6 +35,7 @@ const env = { ...process.env };
 delete env.TAURI_SIGNING_PRIVATE_KEY;
 delete env.TAURI_SIGNING_PRIVATE_KEY_PATH;
 delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
+delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH;
 delete env.GITHUB_ENV;
 
 function run(command, args, { cwd = root, env: childEnv = env, capture = false } = {}) {
@@ -161,21 +162,17 @@ function savedPackage(root, tag, commit) {
 }
 
 function updaterSigningEnvironment() {
-  const envKey = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim();
-  const envKeyPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH;
   const envFile = path.join(root, ".env");
-  const config = !envKey && !envKeyPath && existsSync(envFile)
-    ? parseEnv(readFileSync(envFile, "utf8"))
-    : {};
-  const configKeyPath = config.TAURI_SIGNING_PRIVATE_KEY_PATH;
-  const keyPath = envKeyPath || (configKeyPath && path.resolve(root, configKeyPath));
-  const privateKey = envKey || (keyPath && readFileSync(keyPath, "utf8").trim());
+  const config = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
+  const keyPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || config.TAURI_SIGNING_PRIVATE_KEY_PATH;
+  const privateKey = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim()
+    || (keyPath && readFileSync(path.resolve(root, keyPath), "utf8").trim());
   if (!privateKey) {
     throw new Error("Set TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH in the environment, or set TAURI_SIGNING_PRIVATE_KEY_PATH in the repository .env");
   }
 
-  const passwordPath = config.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH;
-  const password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? (passwordPath
+  const passwordPath = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH || config.TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH;
+  const password = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || (passwordPath
     ? readFileSync(path.resolve(root, passwordPath), "utf8").replace(/\r?\n$/, "")
     : "");
   return { TAURI_SIGNING_PRIVATE_KEY: privateKey, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: password };

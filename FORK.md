@@ -555,7 +555,9 @@ npm run package
 
 首次配置使用仓库支持的 Node.js、Rustup 和完整 Xcode。用 `gh` 登录有权推送 `main` 和标签、读取 Actions 变量及写入 Release 的 GitHub 账号。脚本会读取仓库的更新公钥并为构建所用的 Rust 工具链安装两个 macOS 目标。
 
-在 Git 忽略的仓库根目录 `.env` 中用 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向现有 Fork 更新签名私钥文件。加密私钥另用 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH` 指向口令文件。两项都接受绝对路径或相对仓库根目录的路径。命令环境中提供的 `TAURI_SIGNING_PRIVATE_KEY` 或 `TAURI_SIGNING_PRIVATE_KEY_PATH` 优先，配套口令可通过 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供。
+在 Git 忽略的仓库根目录 `.env` 中用 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指向现有 Fork 更新签名私钥文件。加密私钥另用 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_PATH` 指向口令文件。两项都接受绝对路径或相对仓库根目录的路径。
+
+[打包脚本](scripts/package-release.mjs) 分别读取私钥和口令。每项优先使用环境变量中的非空值（`TAURI_SIGNING_PRIVATE_KEY` 或 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`），其次使用环境变量中的文件路径，最后使用仓库 `.env` 中的对应路径。终端预先加载其中一个或两个路径时，仍能读到配套的口令文件。
 
 脚本给当前提交打上带 `Codex-Panel-Packaging: local` 附注的标签，并把标签和需要快进的 `main` 一并推送到 GitHub。标签触发 Actions 构建 Windows x64。脚本按标签和提交查找并等待该次运行的 `.exe` 与 `.sig`，沿用同一个 Build 号，在本机临时检出中编译 macOS 通用包。
 
