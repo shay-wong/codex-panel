@@ -87,8 +87,9 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     "--ds-composer-default-alpha", "--ds-composer-background-alpha",
     "--ds-composer-color-background", "--ds-composer-color-panel-alt",
     "--ds-bg", "--ds-panel", "--ds-panel-2", "--ds-green", "--ds-lime", "--ds-on-accent",
-    "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-line",
+    "--ds-cyan", "--ds-purple", "--ds-text", "--ds-muted", "--ds-activity-text", "--ds-line",
     "--ds-bg-rgb", "--ds-panel-rgb", "--ds-panel-2-rgb", "--ds-accent-rgb",
+    "--ds-thread-tint", "--ds-thread-paper-alpha",
     "--ds-accent-alt-rgb", "--ds-secondary-rgb", "--ds-highlight-rgb",
     "--ds-text-rgb", "--ds-muted-rgb", "--ds-line-rgb",
     "--dream-art-focus-x", "--dream-art-focus-y", "--dream-art-position",
@@ -353,8 +354,8 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     return "light";
   };
 
-  const makeAdaptivePalette = (sample, shell) => {
-    const source = sample || { r: 108, g: 126, b: 136 };
+  const makeAdaptivePalette = (analysis, shell, panelAlpha) => {
+    const source = analysis?.accentRgb || { r: 108, g: 126, b: 136 };
     const hsl = rgbToHsl(source);
     const hue = hsl.s < 0.12 ? 214 : hsl.h;
     const saturation = clamp(hsl.s, 0.38, 0.72);
@@ -363,16 +364,22 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     const secondary = hslToRgb({ h: hue - 24, s: saturation * 0.64, l: shell === "light" ? 0.56 : 0.62 });
     const highlight = hslToRgb({ h: hue + 24, s: saturation * 0.76, l: shell === "light" ? 0.36 : 0.58 });
     const neutral = (lightness, chroma = 0.08) => rgbToHex(hslToRgb({ h: hue, s: chroma, l: lightness }));
+    // Dark artwork shows through the light tint. Deepen only the automatic
+    // foregrounds, keeping primary and secondary text distinct on thin tints.
+    const brightness = analysis?.brightness ?? 1;
+    const tintLightness = panelAlpha + (1 - panelAlpha) * brightness;
+    const lightInkScale = Math.max(0.35, tintLightness);
     return shell === "light" ? {
       background: neutral(0.965, 0.07),
       panel: neutral(0.987, 0.035),
+      threadTint: neutral(0.987 * tintLightness, 0),
       panelAlt: neutral(0.945, 0.09),
       accent: rgbToHex(accent),
       accentAlt: rgbToHex(accentAlt),
       secondary: rgbToHex(secondary),
       highlight: rgbToHex(highlight),
-      text: neutral(0.13, 0.10),
-      muted: neutral(0.42, 0.08),
+      text: neutral(0.13 * lightInkScale, 0.10),
+      muted: neutral(0.38 * lightInkScale, 0.08),
       line: `rgba(${Math.round(accent.r)}, ${Math.round(accent.g)}, ${Math.round(accent.b)}, .24)`,
     } : {
       background: neutral(0.055, 0.045),
@@ -464,14 +471,24 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
       setAttribute(root, "data-dream-upload-alpha", "true");
     } else root.removeAttribute("data-dream-upload-alpha");
 
-    const adaptive = makeAdaptivePalette(artAnalysis?.accentRgb, shell);
+    const adaptive = makeAdaptivePalette(artAnalysis, shell, panelAlpha);
     const legacyLight = (THEME.appearance === undefined || THEME.appearance === "auto")
       && THEME.colorMode !== "explicit" && shell === "light";
     const structural = new Set(["background", "panel", "panelAlt", "text", "muted"]);
-    const pick = (name) => {
+    const pick = (name, automatic = adaptive[name]) => {
       const allowExplicit = explicit.has(name) && !(legacyLight && structural.has(name));
-      return userColors[name] ?? (allowExplicit && typeof colors[name] === "string" ? colors[name] : adaptive[name]);
+      return userColors[name] ?? (allowExplicit && typeof colors[name] === "string" ? colors[name] : automatic);
     };
+    setStyleProperty(root, "--ds-activity-text", pick("muted", "var(--ds-text)"));
+    // Keep the selected tint opacity, but concentrate the light backing under
+    // text instead of whitening the entire photograph. Respect authored fills.
+    if (shell === "light" && Number.isFinite(artAnalysis?.brightness) && !pick("panel", null) && !pick("background", null)) {
+      setStyleProperty(root, "--ds-thread-tint", `rgb(${rgbString(adaptive.threadTint)} / ${panelAlpha})`);
+      setStyleProperty(root, "--ds-thread-paper-alpha", String(panelAlpha * (1 - artAnalysis.brightness)));
+    } else {
+      root.style.removeProperty("--ds-thread-tint");
+      root.style.removeProperty("--ds-thread-paper-alpha");
+    }
     const preferredAccent = userColors.accent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
     const accent = preferredAccent ?? pick("accent");
     const accentAlt = userColors.accentAlt ?? preferredAccent
