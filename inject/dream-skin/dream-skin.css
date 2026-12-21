@@ -282,6 +282,27 @@ html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel
   background: transparent !important;
 }
 
+/* The docked workspace otherwise paints a second tint under both sidebars. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]:is(
+  :not([data-dream-task-mode="off"]),
+  :has(main[data-app-shell-main-surface] [role="main"]:not([data-app-shell-active-page="false"] *))
+) {
+  & [data-app-shell-frame][data-app-shell-page-surface="true"] > [data-app-shell-workspace-row] {
+    background-color: transparent !important;
+  }
+
+  & :is(aside.app-shell-left-panel, [data-codex-panel-rail], [data-app-shell-header-slot="start"]) {
+    --ds-text: var(--ds-sidebar-text, var(--ds-theme-color-text));
+    --ds-muted: var(--ds-sidebar-muted, var(--ds-theme-color-muted));
+    --color-text: var(--ds-text);
+    --color-text-secondary: var(--ds-muted);
+    --color-text-tertiary: var(--ds-muted);
+    --color-text-toolbar-action: var(--ds-text);
+    --color-token-foreground: var(--ds-text);
+    color: var(--ds-text) !important;
+  }
+}
+
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) button,
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) a {
   color: var(--ds-text) !important;
@@ -295,13 +316,13 @@ html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel
 }
 
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) [class*="text-token-input-placeholder-foreground"] {
-  color: rgb(var(--ds-muted-rgb) / .92) !important;
+  color: rgb(from var(--ds-muted) r g b / .92) !important;
 }
 
 /* Preserve native inline color declarations for sidebar indicators without
    mistaking background-color or custom properties for a foreground color. */
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) svg:not([style^="color:"]):not([style*=";color:"]):not([style*="; color:"]) {
-  color: rgb(var(--ds-muted-rgb) / .96) !important;
+  color: rgb(from var(--ds-muted) r g b / .96) !important;
 }
 
 html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel-rail]) :is(button, a):hover {
@@ -1461,10 +1482,15 @@ html[data-dream-skin="active"] main:is(.main-surface, [data-app-shell-main-surfa
   background-image: none !important;
 }
 
-/* Keep wide tables and inline diagrams inside the themed message. */
+/* Native wide blocks size against the pane. Fit the block to the bubble
+   so its image and zoom button share the same available width. */
 html[data-dream-skin="active"] [data-markdown-text-style] [data-markdown-table="true"],
-html[data-dream-skin="active"] :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"])
-  [data-wide-markdown-block="true"][data-wide-markdown-block-kind="mermaid"]:not([data-app-shell-active-page="false"] *) {
+html[data-dream-skin="active"] :is(
+  [data-ds-part="message"], [data-local-conversation-final-assistant="true"],
+  .thread-scroll-container [data-response-annotation-conversation][data-response-annotation-target]
+) [data-wide-markdown-block="true"]:is(
+  [data-wide-markdown-block-kind="mermaid"], [data-wide-markdown-block-kind="image"], [data-markdown-image-gallery]
+):not([data-app-shell-active-page="false"] *) {
   box-sizing: border-box;
   width: 100% !important;
   max-width: 100% !important;
@@ -1481,21 +1507,24 @@ html[data-dream-skin="active"] [data-markdown-text-style]
   overflow-y: hidden !important;
 }
 
-/* The native user message color is a translucent foreground tint. */
-html[data-dream-skin="active"] [data-ds-part="message"].bg-user-message {
+/* Codex mounts the bubble before the renderer refreshes public theme parts.
+   Pending messages can also be rendered without a user anchor. */
+html[data-dream-skin="active"] :is(
+  .thread-scroll-container [data-user-message-bubble], [data-ds-part="message"].bg-user-message
+):not([data-app-shell-active-page="false"] *) {
   --ds-user-message-color: color-mix(in srgb, var(--ds-panel), var(--color-background-user-message, transparent));
   background-color: rgb(from var(--ds-user-message-color) r g b / var(--ds-message-alpha)) !important;
   backdrop-filter: var(--ds-message-blur) !important;
 }
 
-html[data-dream-skin="active"] :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
+html[data-dream-skin="active"] :is(.thread-scroll-container [data-user-message-bubble], [data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
   [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
 ) {
   --ds-user-surface-alpha: initial;
 }
 
 html[data-dream-skin="active"][style*="--ds-message-alpha:"]
-  :is([data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
+  :is(.thread-scroll-container [data-user-message-bubble], [data-ds-part="message"], [data-local-conversation-final-assistant="true"]):not(
     [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
   ) {
   --ds-user-surface-alpha: var(--ds-message-alpha);
@@ -1746,6 +1775,7 @@ html[data-dream-skin="active"] :is(.composer-surface-chrome, [class*="_ComposerL
 }
 
 html[data-dream-skin="active"] article,
+html[data-dream-skin="active"] .thread-scroll-container [data-user-message-bubble]:not([data-app-shell-active-page="false"] *),
 html[data-dream-skin="active"] [data-ds-part="message"] { border-radius: 16px; }
 
 @media (max-width: 1120px) {
@@ -1776,7 +1806,7 @@ html[data-dream-skin="active"] [data-ds-part="message"] { border-radius: 16px; }
 @layer dreamskin-accessibility {
   /* An explicit local setting takes precedence over community CSS. */
   html[data-dream-skin="active"][style*="--ds-message-blur:"]
-    :is([data-ds-part="message"].bg-user-message, [data-local-conversation-final-assistant="true"]):not(
+    :is(.thread-scroll-container [data-user-message-bubble], [data-ds-part="message"].bg-user-message, [data-local-conversation-final-assistant="true"]):not(
       [data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *
     ) {
     backdrop-filter: var(--ds-message-blur) !important;
@@ -1856,7 +1886,7 @@ html[data-dream-skin="active"][data-dream-shell="light"][data-dream-art-wide="tr
     --ds-message-paper: linear-gradient(var(--ds-paper-color), var(--ds-paper-color));
     background: linear-gradient(var(--ds-thread-background), var(--ds-thread-background)) var(--ds-thread-wallpaper-layer,) !important;
 
-    & [data-ds-part="message"].bg-user-message,
+    & :is(.thread-scroll-container [data-user-message-bubble], [data-ds-part="message"].bg-user-message):not([data-app-shell-active-page="false"] *),
     & [data-local-conversation-item-target-ids] .flex.flex-col > aside.isolate.bg-surface.rounded-3xl.gap-3[class~="electron:border-hairline"] {
       background-image: var(--ds-message-paper) !important;
     }

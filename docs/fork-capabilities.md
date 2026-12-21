@@ -131,9 +131,9 @@ Hover over a card to reveal **删除皮肤** (Delete skin) in its upper-left cor
 
 The **背景底色不透明度** (Background tint opacity), **浮层不透明度** (Overlay opacity), **输入框不透明度** (Composer opacity), and **消息背景不透明度** (Message background opacity) sliders update the active skin as you drag and save for each skin. At 0% the fill is transparent, and at 100% it is opaque. Sent messages, work in progress, expanded execution details, in-chat system errors, and completed replies share the message opacity and blur settings. In-chat errors keep their native banner dimensions. Message backgrounds default to 46% opacity. Menus, dropdowns, tooltips, dialogs, floating previews, editor selection controls, the toolbar for selected reply text, floating summaries and Quick phrases share the overlay opacity and blur settings. Overlay opacity defaults to 85%. The bottom terminal and right-hand file preview follow the background tint setting. The file preview uses a single tint layer. The composer keeps its current opacity when you adjust the background. Resetting composer opacity takes the current background value once.
 
-In light mode, the default conversation tint adapts to the brightness of wide wallpapers. On dark images, the lighter backing stays behind the text, so more of the picture shows through between messages. Activity rows such as “Read 2 files” use the message opacity and blur settings. Custom text colors take precedence.
+Wide wallpapers extend behind the conversation list and icon rail. Use the background tint slider to control how much of the wallpaper shows through. In light mode, the conversation tint and sidebar text adapt to the wallpaper’s brightness. On dark images, the lighter backing stays behind the text, so more of the picture shows through between messages. Activity rows such as “Read 2 files” use the message opacity and blur settings. Custom text colors take precedence.
 
-When switching conversations, the reply card background and border appear with the reply text. Mermaid diagrams and their controls fit inside the themed reply card. Use the expand button to view a larger diagram.
+When switching conversations, the reply card background and border appear with the reply text. New messages, including follow-ups and temporary chats, use the selected opacity and blur as soon as they appear. Wide images scale to fit the reply card. Click an image to enlarge it. Mermaid diagrams and their controls also fit inside the card. Use the expand button to view a larger diagram.
 
 Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and **消息模糊** (Message blur) independently from opacity. Each slider ranges from 0% (off) to 100% (strongest). The built-in skin displays 83% for overlay and message blur and 0% for composer blur. **皮肤默认** (Skin default) follows the imported skin until you set a value. The queued message bar uses the composer’s opacity and blur. The comment editor for selected text uses the overlay blur.
 
@@ -149,9 +149,9 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 
 **背景底色不透明度**、**浮层不透明度**、**输入框不透明度**和**消息背景不透明度**按皮肤保存，拖动时即时更新正在应用的皮肤。0% 底色全透，100% 为实色。已发送消息、工作进度、展开的执行详情、会话中的系统错误和最终回复共用消息不透明度和模糊设置。报错底色随原生横幅的尺寸绘制。消息背景不透明度默认 46%。菜单、下拉框、提示、弹窗、悬浮预览、编辑器选区工具栏、选中回复文字时的操作栏、浮动摘要和快捷短语共用浮层不透明度和模糊设置。浮层不透明度默认 85%。底部终端和右侧文件预览随背景底色不透明度调整，右侧文件预览只绘制一层底色。调整背景时，输入框保留当前不透明度。点输入框不透明度下方的「恢复默认」时取一次当前背景值。
 
-亮色模式下，会话区的默认底色随宽幅壁纸的亮度调整。使用深色壁纸时，浅色衬底集中在文字下方，消息之间能看清壁纸细节。「已读取 2 个文件」等活动行跟随消息的不透明度和模糊设置。自定义文字颜色仍然优先。
+宽幅壁纸延伸到会话列表和图标栏，拖动「背景底色不透明度」可以调整壁纸的透出程度。亮色模式下，会话底色和侧栏文字颜色会随壁纸亮度调整。使用深色壁纸时，浅色衬底集中在文字下方，消息之间能看清壁纸细节。「已读取 2 个文件」等活动行跟随消息的不透明度和模糊设置。自定义文字颜色仍然优先。
 
-切换会话时，回复卡片的底色和边框随正文一起显示。Mermaid 图表和操作按钮显示在皮肤的回复卡片内。点右上角的展开按钮可以放大查看。
+切换会话时，回复卡片的底色和边框随正文一起显示。普通消息、追加消息和临时聊天消息一显示就采用设定的不透明度和模糊。宽图按比例缩放到回复卡片内，点击图片可放大。Mermaid 图表和操作按钮也显示在卡片内。点右上角的展开按钮可以放大查看。
 
 **浮层模糊**、**输入框模糊**和**消息模糊**可独立于不透明度调整。0% 关闭模糊，100% 为最强。内置皮肤的浮层和消息模糊默认显示 83%，输入框模糊默认 0%。导入的皮肤在选定数值前显示「皮肤默认」，沿用皮肤本身的样式。排队消息栏使用输入框的不透明度和模糊。选中文字后打开的批注输入框使用浮层模糊。
 
