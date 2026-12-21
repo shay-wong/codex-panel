@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "codex-panel-runtime"
-version = "0.10.1-fork"
+version = "0.11.0-fork"
 dependencies = [
  "axum",
  "base64 0.22.1",

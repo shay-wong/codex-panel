@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "codex-panel-launcher"
-version = "0.10.1-fork"
+version = "0.11.0-fork"
 dependencies = [
  "base64 0.22.1",
  "dispatch2",
