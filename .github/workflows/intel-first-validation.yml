@@ -30,8 +30,12 @@ jobs:
           set -euo pipefail
           APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Codex Panel.app"
           EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
-          lipo -verify_arch x86_64 arm64 "$APP/Contents/MacOS/$EXECUTABLE"
-          lipo -verify_arch x86_64 arm64 "$APP/Contents/MacOS/codex-panel-runtime"
+          for binary in "$APP/Contents/MacOS/$EXECUTABLE" "$APP/Contents/MacOS/codex-panel-runtime"; do
+            lipo "$binary" -archs
+            for arch in x86_64 arm64; do
+              lipo "$binary" -verify_arch "$arch"
+            done
+          done
           codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP/Contents/MacOS/$EXECUTABLE"
           codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP"
           node scripts/verify-packaged-taskctl.mjs "$APP"
