@@ -59,10 +59,10 @@ pub fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
             command.env_remove(&key);
         }
     }
-    if std::env::var_os("CODEX_CLI_PATH")
-        .is_some_and(|path| native_cli::is_proxy_alias(Path::new(&path)))
-    {
-        command.env_remove("CODEX_CLI_PATH");
+    for key in ["CODEX_CLI_PATH", "CODEX_APP_RUNTIME_CLI_PATH"] {
+        if std::env::var_os(key).is_some_and(|path| native_cli::is_proxy_alias(Path::new(&path))) {
+            command.env_remove(key);
+        }
     }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -70,7 +70,9 @@ pub fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 async fn native_cli_enabled(environment: &Environment) -> Result<bool, ApiError> {
-    if !environment.ultrafast_supported {
+    // 宿主把 CODEX_CLI_PATH 同时写入 CUA 配置，且浏览器管道校验整个进程链。
+    // 保留宿主直接启动的 app-server；Fast 继续由界面层按会话准备目录。
+    if environment.bundled_cua || !environment.ultrafast_supported {
         return Ok(false);
     }
     Ok(match &environment.preferences_file {
@@ -147,12 +149,13 @@ const MACOS_CLI_PATHS: [&str; 2] = [
 ];
 
 #[cfg(target_os = "macos")]
-fn unproxied_macos_core(
+fn macos_core_needs_restart(
     listeners: &str,
     processes: &str,
     app: &Path,
     executable: &Path,
     port: u16,
+    bundled_cua: bool,
 ) -> bool {
     fn arguments<'a>(command: &'a str, executable: &Path) -> Option<&'a str> {
         command
@@ -195,6 +198,20 @@ fn unproxied_macos_core(
                 .any(|argument| argument == "--utility-sub-type=node.mojom.NodeService"))
         .then_some(pid)
     }));
+    if bundled_cua {
+        // 重新附着不会更换已启动的会话核心。只有确认当前窗口仍在使用 Panel 代理时才提示。
+        core_parents =
+            processes
+                .iter()
+                .filter_map(|&(pid, parent, command)| {
+                    (core_parents.contains(&parent)
+                        && command.split_once("/codex-panel-cli-proxy ").is_some_and(
+                            |(_, args)| args.split_whitespace().any(|arg| arg == "app-server"),
+                        ))
+                    .then_some(pid)
+                })
+                .collect();
+    }
     let cores = MACOS_CLI_PATHS.map(|path| app.join(path));
     processes.iter().any(|&(_, parent, command)| {
         core_parents.contains(&parent)
@@ -212,7 +229,9 @@ pub(super) async fn ultrafast_restart_required(
     options: &Options,
     environment: &Environment,
 ) -> bool {
-    if options.pipe || !native_cli_enabled(environment).await.unwrap_or(false) {
+    if options.pipe
+        || (!environment.bundled_cua && !native_cli_enabled(environment).await.unwrap_or(false))
+    {
         return false;
     }
     let Ok(executable) = executable(options).await else {
@@ -239,12 +258,13 @@ pub(super) async fn ultrafast_restart_required(
     };
     listeners.status.success()
         && processes.status.success()
-        && unproxied_macos_core(
+        && macos_core_needs_restart(
             &String::from_utf8_lossy(&listeners.stdout),
             &String::from_utf8_lossy(&processes.stdout),
             &options.app_path,
             &executable,
             options.port,
+            environment.bundled_cua,
         )
 }
 
@@ -742,8 +762,17 @@ mod tests {
         let proxy = "  103 101 /fixture/data/native-cli/codex-panel-cli-proxy app-server";
 
         let matches = |listeners: &str, rows: &str| {
-            unproxied_macos_core(listeners, rows, app, &executable, 3456)
+            macos_core_needs_restart(listeners, rows, app, &executable, 3456, false)
         };
+        let bundled =
+            |rows: &str| macos_core_needs_restart("100\n", rows, app, &executable, 3456, true);
+        assert!(!bundled(&format!("{browser}\n{utility}\n{direct}")));
+        assert!(bundled(&format!(
+            "{browser}\n{utility}\n{proxy}\n{proxied}"
+        )));
+        assert!(!bundled(&format!(
+            "{browser}\n{utility}\n{proxy}\n{direct}"
+        )));
         assert!(matches(
             "100\n101\n",
             &format!("{browser}\n{utility}\n{direct}")
@@ -760,6 +789,66 @@ mod tests {
             "100\n",
             &format!("{}\n{utility}\n{direct}", browser.replace("3456", "34560"))
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn bundled_cua_starts_without_proxy_and_reads_an_offline_tab() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let app = root.join("Test Host.app");
+        let node = app.join("Contents/Resources/cua_node/bin/node");
+        let repl = app.join("Contents/Resources/cua_node/bin/node_repl");
+        let executable = app.join("Contents/MacOS/Host.mjs");
+        std::fs::create_dir_all(repl.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&node, b"fixture").unwrap();
+        std::fs::write(&repl, b"fixture").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&repl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            &executable,
+            concat!(
+                include_str!("../../tests/fixtures/iab-host.mjs"),
+                include_str!("../../tests/iab-smoke.mjs"),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let preferences = root.join("preferences.json");
+        std::fs::write(&preferences, br#"{"customProviderUltrafast":true}"#).unwrap();
+        let options = Options::parse(&["--app-path".into(), app.display().to_string()]).unwrap();
+        let host = Environment {
+            app_root: root.into(),
+            data_dir: root.join("data"),
+            runtime_file: None,
+            preferences_file: Some(preferences),
+            profile: root.join("profile"),
+            panel_port: 1,
+            token: None,
+            secret: None,
+            version: "fixture".into(),
+            capability: "fixture".into(),
+            codex_executable: Some(root.join("codex")),
+            ultrafast_supported: true,
+            bundled_cua: options.has_bundled_cua(),
+        };
+        // TCP 和 pipe 启动共用的环境必须留给宿主自行选择 CLI。
+        assert!(native_cli_environment(&host).await.unwrap().is_empty());
+        assert!(!ultrafast_restart_required(&options, &host).await);
+        let prefs = host.renderer_preferences().await;
+        assert_eq!(prefs["bundledCua"], true);
+        assert_eq!(prefs["customProviderUltrafast"], true);
+        assert_eq!(prefs["storeCatalogOnly"], false);
+
+        let (mut child, connection) = launch_pipe(&executable, &host).await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+        connection.close();
+        let result = std::fs::read(executable.with_file_name("result.json")).unwrap();
+        let page: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(page["title"], "Example Domain");
+        assert!(!host.data_dir.join("native-cli").exists());
     }
 
     #[tokio::test]
@@ -784,6 +873,7 @@ mod tests {
             capability: "fixture".into(),
             codex_executable: Some(cli.clone()),
             ultrafast_supported: true,
+            bundled_cua: false,
         };
         assert!(native_cli_environment(&environment)
             .await

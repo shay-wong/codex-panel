@@ -1,6 +1,66 @@
 function attachUltrafastCatalog(runtime) {
+  // 菜单和提交入口共享宿主的 ComposerScope.node。预热请求不代表用户提交。
+  const drafts = runtime.draftSpeeds ??= new WeakMap();
+  runtime.withDraftSpeed = (composer, start) => async request => {
+    const node = composer?.node;
+    const draft = drafts.get(node);
+    const base = request.baseParams;
+    const model = base?.collaborationMode?.settings?.model ?? base?.model;
+    if (!draft || !runtime.getSnapshot() || request.hostId !== "local"
+      || base?.serviceTier != null || base?.serviceTierForTurn != null
+      || (model && model !== draft.model)) return start(request);
+    // 宿主会在创建会话时就确定首轮档位。重查当前模型和服务商，避免沿用过期选择。
+    const bridge = globalThis.__codexPanelInjection__?.requestSpeed;
+    let current;
+    try {
+      current = await bridge({ threadId: null, model: draft.model, cwd: base?.cwd || undefined });
+    } catch {
+      return start(request);
+    }
+    if (current?.scope !== draft.scope || drafts.get(node) !== draft || !runtime.getSnapshot()) return start(request);
+    return start({
+      ...request,
+      baseParams: { ...base, serviceTier: draft.tier },
+      async afterConversationCreated(id, ...rest) {
+        const threadId = typeof id === "string" && id.replace(/^local:/, "");
+        if (threadId && drafts.get(node) === draft && runtime.getSnapshot()) {
+          drafts.delete(node);
+          try {
+            // 宿主在首轮发送前等待此回调。只提交档位和标识，不传入消息内容。
+            await bridge({ ...draft, threadId, fromDraft: true });
+          } catch {
+            // 保存失败仍执行原生回调，不能阻止创建会话。
+          }
+        }
+        return request.afterConversationCreated?.(id, ...rest);
+      },
+    });
+  };
   runtime.prepareCatalog = async (hostId, method, params, readNative) => {
-    if (runtime.storeCatalogOnly || !["thread/start", "thread/resume"].includes(method)) return params;
+    if (runtime.storeCatalogOnly) return params;
+    if (method === "turn/start") {
+      // 原生输入框与 Panel 都在请求入队前经过这里。只传查档所需的字段。
+      if (!runtime.bundledCua || !runtime.getSnapshot() || hostId !== "local") return params;
+      const request = params?.request ?? params;
+      if (!request?.threadId || request.serviceTierForTurn != null || request.serviceTier != null
+        || params.serviceTierForTurn != null || params.serviceTier != null) return params;
+      try {
+        const choice = await globalThis.__codexPanelInjection__?.requestSpeed?.({
+          threadId: request.threadId,
+          model: request.collaborationMode?.settings?.model ?? request.model ?? undefined,
+          cwd: request.cwd || undefined,
+          forTurn: true,
+        });
+        if (runtime.getSnapshot() && (choice?.tier === "priority" || choice?.tier === "ultrafast")) {
+          const prepared = { ...request, serviceTierForTurn: choice.tier };
+          return request === params ? prepared : { ...params, request: prepared };
+        }
+      } catch {
+        // 速度偏好暂时不可用时，仍发送原请求。
+      }
+      return params;
+    }
+    if (!["thread/start", "thread/resume"].includes(method)) return params;
     // 仅记录阶段和布尔状态，便于排查真实启动路径，不记录提示词、目录或凭据。
     const status = runtime.catalogStatus = { method, stage: "skipped", enabled: runtime.getSnapshot(), local: hostId === "local" };
     if (!runtime.getSnapshot() || hostId !== "local"
@@ -44,14 +104,15 @@ function attachUltrafastCatalog(runtime) {
     return wrapped ? { ...params, request: prepared } : prepared;
   };
   runtime.RequestSpeedPicker ??= function RequestSpeedPicker({
-    panelPicker: Picker, panelReact: React, panelSpeedScope: [conversationId, hostId, cwd], ...props
+    panelPicker: Picker, panelReact: React, panelSpeedScope: [conversationId, hostId, cwd], panelComposer, ...props
   }) {
     const enabled = React.useSyncExternalStore(runtime.subscribe, runtime.getSnapshot);
     const threadId = conversationId?.replace(/^local:/, "") || null;
+    const node = threadId ? null : panelComposer?.node;
     const { model, open } = props;
     const bridge = globalThis.__codexPanelInjection__?.requestSpeed;
     const eligible = !runtime.storeCatalogOnly && enabled && hostId === "local" && !!bridge && !props.serviceTierOptionsLoading
-      && props.serviceTierOptions?.length === 0;
+      && props.serviceTierOptions?.length === 0 && (threadId !== null || node != null);
     const key = JSON.stringify([threadId, hostId, cwd, model]);
     const version = React.useRef(0);
     const [choice, setChoice] = React.useState(null);
@@ -60,12 +121,15 @@ function attachUltrafastCatalog(runtime) {
       const current = ++version.current;
       if (eligible) {
         bridge({ threadId, cwd, model }).then(result => {
-          if (version.current === current) setChoice(result?.scope ? { ...result, key } : null);
+          if (version.current !== current) return;
+          const draft = drafts.get(node);
+          const tier = threadId ? result?.tier : draft?.scope === result?.scope ? draft?.tier : null;
+          setChoice(result?.scope ? { scope: result.scope, tier, key, node } : null);
         }).catch(() => { if (version.current === current) setChoice(null); });
       }
       return () => { ++version.current; };
-    }, [bridge, eligible, key, open]);
-    if (!eligible || choice?.key !== key) return React.createElement(Picker, props);
+    }, [bridge, eligible, key, node, open]);
+    if (!eligible || choice?.key !== key || choice.node !== node) return React.createElement(Picker, props);
 
     // 控件、图标、快捷键和勾号都由 Codex 绘制。自定义 API 的档位说明以服务商实际响应为准。
     const chinese = /^zh(?:-|$)/i.test(globalThis.document?.documentElement?.lang ?? "");
@@ -81,11 +145,17 @@ function attachUltrafastCatalog(runtime) {
       if (choice.saving) return;
       const current = ++version.current;
       setError(null);
+      if (!threadId) {
+        if (tier == null) drafts.delete(node);
+        else drafts.set(node, { model, scope: choice.scope, tier });
+        setChoice({ ...choice, tier });
+        return;
+      }
       setChoice({ ...choice, saving: true });
       try {
         const saved = await bridge({ threadId, cwd, model, scope: choice.scope, tier });
         if (saved?.scope !== choice.scope || saved.tier !== tier) throw new Error("Request speed changed");
-        if (version.current === current) setChoice({ ...saved, key });
+        if (version.current === current) setChoice({ ...saved, key, node });
       } catch {
         if (version.current === current) {
           setChoice({ ...choice, saving: false });

@@ -464,7 +464,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
   expect(document.getElementById("embeddedStatus")?.textContent).toBe("可以打开");
 
-  const runtimeRestartNotice = () => screen.queryByText(/当前 Codex 进程尚未加载 Panel 的 Fast \/ Ultrafast 支持/);
+  const runtimeRestartNotice = () => screen.queryByText(/当前 Codex 进程与 Panel 的 Fast \/ Ultrafast 启动配置不一致/);
   await publish({ ultrafastRestartRequired: true });
   expect(runtimeRestartNotice()).toBeTruthy();
   expect(screen.getByText(/Codex 自动检查更新 设置已保存/)).toBeTruthy();

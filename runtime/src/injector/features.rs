@@ -966,7 +966,7 @@ fn sidebar_entry_menu_candidate(source: &str) -> bool {
         && source.contains("sidebarElectron.customizationNavigation")
 }
 
-fn sidebar_entry_destinations_candidate(source: &str) -> bool {
+pub(super) fn sidebar_entry_destinations_candidate(source: &str) -> bool {
     source.contains("data-sidebar-primary-navigation")
         && source.contains("sidebarCustomization.customizeSidebar")
         && source.contains("availableDestinations")
@@ -1128,9 +1128,9 @@ fn sidebar_entry_menu(ast: &Ast, context: &Context) -> Result<Option<String>, Ap
     let args = ast.array(render, "arguments");
     let (destinations_module, _) = context.imported(ast, args[0])
         .ok_or_else(|| failure("Native sidebar destinations component is unavailable"))?;
-    if !context.catalog.modules.get(&destinations_module)
-        .is_some_and(|module| sidebar_entry_destinations_candidate(&module.source))
-    {
+    let destinations = context.catalog.modules.get(&destinations_module)
+        .ok_or_else(|| failure("未找到侧边栏快捷方式模块"))?;
+    if !sidebar_entry_destinations_candidate(&destinations.source) {
         return Ok(None);
     }
     let available = ast.property_value(args[1], "availableDestinations").unwrap();
@@ -2038,6 +2038,22 @@ fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
         }
         let [(owner, scope)] = matches.as_slice() else { continue };
         let react = react(ast, *owner)?;
+        // 原生菜单记录焦点时保留了所属 ComposerScope。同目录的两个草稿也有不同的 node。
+        let composers = ast
+            .all(*owner, |id| {
+                ast.kind(id) == "ObjectExpression"
+                    && ast.property(id, "input").is_some()
+                    && ast.property(id, "escapeEvent").is_some()
+            })
+            .into_iter()
+            .filter_map(|id| ast.property_value(id, "scope"))
+            .filter(|id| ast.kind(*id) == "Identifier")
+            .map(|id| ast.text(id))
+            .collect::<BTreeSet<_>>();
+        let composer = match composers.len() {
+            1 => *composers.first().unwrap(),
+            _ => "null",
+        };
         return Ok(vec![
             Edit {
                 start: ast.start(args[0]),
@@ -2048,7 +2064,7 @@ fn custom_request_picker(ast: &Ast) -> Result<Vec<Edit>, ApiError> {
                 start: ast.start(props) + 1,
                 end: ast.start(props) + 1,
                 text: format!(
-                    "panelPicker:{},panelReact:{react},panelSpeedScope:{},",
+                    "panelPicker:{},panelReact:{react},panelSpeedScope:{},panelComposer:{composer},",
                     ast.text(args[0]),
                     scope
                 ),
@@ -2150,6 +2166,30 @@ pub fn ultrafast(
     module: &str,
     context: &Context,
 ) -> Result<Option<String>, ApiError> {
+    if source.contains("startConversationWithPrimaryRuntimeForFirstTurn")
+        && !source.contains(".withDraftSpeed(")
+    {
+        let ast = context.ast(module)?;
+        let mut changes = Vec::new();
+        for options in ast.all(ast.root, |id| {
+            ast.kind(id) == "ObjectExpression"
+                && ast.property(id, "clientThreadId").is_some()
+                && ast.property(id, "serviceTier").is_some()
+        }) {
+            let Some(scope) = ast.property_value(options, "scope") else { continue };
+            let Some(prop) = ast.property(options, "startConversationWithPrimaryRuntimeForFirstTurn") else { continue };
+            let Some(start) = ast.child(prop, "value") else { continue };
+            if ast.boolean(prop, "shorthand") || ast.kind(scope) != "Identifier" || ast.kind(start) != "Identifier" {
+                continue;
+            }
+            changes.push(Edit {
+                start: ast.start(start),
+                end: ast.end(start),
+                text: format!("globalThis.__codexPanelProviderUltrafastV1__.withDraftSpeed({},{})", ast.text(scope), ast.text(start)),
+            });
+        }
+        if !changes.is_empty() { return Ok(Some(edits(source, changes)?)); }
+    }
     if source.contains("mcp_request_enqueued") {
         if source.contains(".prepareCatalog?.(") {
             return Ok(None);
@@ -2538,6 +2578,34 @@ const createCodexRspackRuntime = {};
         ));
     }
     #[test]
+    fn ultrafast_draft_uses_the_native_composer_for_both_actions() {
+        let picker = r#"function(m){m.exports=(composer,thread,host,cwd)=>{
+            React.useState(null);
+            const focus=()=>({scope:composer,input:editor.view.dom,escapeEvent:null});
+            const reset={resetContextKey:JSON.stringify([thread,host,cwd])};
+            const settings=state.serviceTierSettings;
+            return jsx(Menu,{modelPickerTriggerConfig:{},onSelectModel:setModel,
+                selectedServiceTier:null,onSelectServiceTier:setSpeed,serviceTierOptions:[],powerSelections:[]})
+        }}"#;
+        let submit = r#"function(m){m.exports=(scope,start)=>submit({
+            scope:scope,clientThreadId:null,serviceTier:null,
+            startConversationWithPrimaryRuntimeForFirstTurn:start
+        })}"#;
+        let inputs = catalog(vec![("menu", picker.into()), ("submit", submit.into())]);
+        let context = Context::new(&inputs);
+        for (id, source, mark) in [
+            ("menu", picker, "panelComposer:composer,"),
+            ("submit", submit, ".withDraftSpeed(scope,start)"),
+        ] {
+            let patched = ultrafast(source, id, &context).unwrap().unwrap();
+            Ast::parse(&patched, true).unwrap();
+            assert_eq!(patched.matches(mark).count(), 1);
+            context.set_source(id, &patched).unwrap();
+            assert!(ultrafast(&patched, id, &context).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn ultrafast_catalog_is_scoped_to_native_thread_requests() {
         let source = r#"function(module){class Client{constructor(hostId){this.hostId=hostId;this.dispatchMessage=true;this.sent=[]}async sendRequest(method,params,options,abort){if(!this.dispatchMessage)throw Error('missing dispatcher');return method==='config/read'&&!abort?this.sendConfigReadRequest(params,options):this.enqueueRequest(method,params,options)}sendConfigReadRequest(params){return Promise.resolve({config:params})}enqueueRequest(method,params,options){console.debug('mcp_request_enqueued');const request={id:'fixture',method,params:options?.shared?{...params,threadAccess:'shared'}:params,trace:options?.trace};this.sent.push(request);return Promise.resolve(method==='thread/read'?{thread:{cwd:'/stored',modelProvider:'stored-provider'}}:request)}}module.exports=Client}"#;
         let source_catalog = catalog(vec![("request-client", source.into())]);
@@ -2603,7 +2671,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
 (async()=>{{
   const state={{}},module={{}};
   let enabled=true;
-  state.__codexPanelProviderUltrafastV1__=({})({{getSnapshot:()=>enabled}});
+  state.__codexPanelProviderUltrafastV1__=vm.runInNewContext('('+{}+')',state)({{getSnapshot:()=>enabled}});
   const runtime=state.__codexPanelProviderUltrafastV1__,scopes=[];
   runtime.resolveCatalog=async scope=>{{scopes.push(scope);return {{catalogPath:scope.cwd+'/session.json'}}}};
   vm.runInNewContext('('+{}+')',state)(module);
@@ -2621,6 +2689,13 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
   assert.equal(prewarmed.options,options);
   assert.equal(client.prewarmed[0],prewarmed);
   assert.equal(scopes.length,2);
+  runtime.bundledCua=true;
+  state.__codexPanelInjection__={{requestSpeed:async({{threadId}})=>({{tier:threadId==='a'?'priority':null}})}};
+  const turn={{threadId:'a',model:'gpt-6.3-astra'}};
+  assert.equal((await client.sendRequest('turn/start',turn)).params.serviceTierForTurn,'priority');
+  assert.equal((await client.sendAppServerExtensionRequest('turn/start',{{request:turn}},options)).params.serviceTierForTurn,'priority');
+  assert.equal((await client.sendRequest('turn/start',{{...turn,threadId:'b'}})).params.serviceTierForTurn,undefined);
+  assert.equal(turn.serviceTierForTurn,undefined);
   enabled=false;
   assert.equal((await client.prewarmThreadStart(request,options)).params,request);
   enabled=true;
@@ -2631,7 +2706,7 @@ const assert=require('node:assert/strict'),vm=require('node:vm');
   await assert.rejects(client.prewarmThreadStart(request,options),/catalog failed/);
   assert.equal(client.sent.length,before);
 }})().catch(error=>{{console.error(error);process.exitCode=1}});
-"#, include_str!("assets/ultrafast_runtime.js"), json!(rewritten)));
+"#, json!(include_str!("assets/ultrafast_runtime.js")), json!(rewritten)));
     }
 
     #[test]

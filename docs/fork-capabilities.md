@@ -401,9 +401,9 @@ The rail entry preserves its native icon wrapper and alignment, uses the native 
 
 Panel sidebar mounting also supports Free-account layouts without Plugins or pets. If the existing navigation anchors are absent, Panel uses the visible New chat row inside the main sidebar, with its own icon and keyboard activation. Nested New chat and Quick chat controls remain in their original row; Panel occupies a separate row below it.
 
-On compatible Codex builds, **Panel** is the first native shortcut by default. It follows the personal Dot when that entry is visible. Open **更多 → 自定义侧边栏** (More → Customize sidebar) to reorder it or move it into **更多** (More). The menu is available even when the sidebar has no Space. When you switch from Code Review to Panel, the review pane collapses and releases its space. It returns with its contents when you go back. Shortcut verification uses isolated native module replay.
+On compatible Codex builds, **Panel** is the first native shortcut by default. It follows the personal Dot when that entry is visible. Open **更多 → 自定义侧边栏** (More → Customize sidebar) to reorder it or move it into **更多** (More). The menu is available even when the sidebar has no Space. On layouts without native shortcut registration, the launcher checks that the Panel button has appeared in the sidebar. When you switch from Code Review to Panel, the review pane collapses and releases its space. It returns with its contents when you go back. Shortcut verification uses isolated native module replay.
 
-在兼容的 Codex 版本中，「任务面板」默认排在原生快捷方式第一位。个人 Dot 可见时，任务面板排在它后面。通过「更多 → 自定义侧边栏」可调整顺序或将入口移到「更多」。侧边栏没有空间时也可使用此菜单。从「代码审查」切到「任务面板」时，审查栏收起并释放宽度。返回时恢复审查栏及其内容。快捷方式的验证范围为隔离原生模块复放。
+在兼容的 Codex 版本中，「任务面板」默认排在原生快捷方式第一位。个人 Dot 可见时，任务面板排在它后面。通过「更多 → 自定义侧边栏」可调整顺序或将入口移到「更多」。侧边栏没有空间时也可使用此菜单。无法注册原生快捷方式时，启动器会检查「任务面板」按钮是否已加载。从「代码审查」切到「任务面板」时，审查栏收起并释放宽度。返回时恢复审查栏及其内容。快捷方式的验证范围为隔离原生模块复放。
 
 The Panel entry opens from conversations as well as native pages such as Plugins and Sites. Panel remembers every selected project, including **All projects**, and restores it the next time the sidebar entry opens without a `project` query parameter. An explicit `project` query parameter still takes priority. No configuration or migration is required.
 
@@ -654,19 +654,23 @@ Before a local `thread/start` or `thread/resume`, including the native extension
 
 On upgrade, the old adapter state is used once to restore only user-layer fields whose current value still matches the Panel-managed URL or file. Later user changes are never overwritten. Disabling Fast / Ultrafast stops adding request overrides and keeps saved speed preferences. The original catalog files and authentication remain unchanged.
 
-Managed launches also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum.
+Managed launches on hosts without bundled macOS computer use also supply a private CLI alias through the child process environment. This forwards the native session service's real stdio requests and applies the same per-thread catalog before `thread/start` or `thread/resume` reaches the core. Other commands, request IDs, notifications and reverse approval requests retain their native behavior. No executable or persistent user configuration is replaced. The local diagnostic file `native-cli-status.json` contains only the proxy PID, method, catalog counters and the selected speed enum.
 
-If a supported local custom provider’s composer has no native speed choices, open the model menu and use the lightning button next to the reasoning effort. Choose Standard, Fast or Ultrafast. The native menu marks the selected tier with a check, and Panel remembers it for the provider endpoint and model. **Standard** clears the saved choice. On the next turn, an explicit native speed takes precedence. When the saved choice applies, Codex sends `service_tier` as `priority` or `ultrafast`. The provider determines the actual tier.
+When the CLI proxy or bundled-host bridge is active and a supported local custom provider’s composer has no native speed choices, open the model menu and use the lightning button next to the reasoning effort. Choose Standard, Fast or Ultrafast. The native menu marks the selected tier with a check, and Panel remembers it for the current thread, provider endpoint and model. **Standard** clears the saved choice. On the next turn, an explicit native speed takes precedence. When the saved choice applies, Codex sends `service_tier` as `priority` or `ultrafast`. The provider determines the actual tier.
+
+When Codex provides its own speed options, it manages the selection. When Panel supplies the menu, each draft keeps its selection in memory until the local thread is created. The first message uses the selected speed and subsequent messages use the saved thread preference. Selecting Standard clears the draft choice. Reloading the window clears unsent draft choices.
 
 The picker gives reads and saves a nine-second deadline and waits up to ten seconds for the result.
 
-开启「显示 Fast / Ultrafast 选项」后，GPT-6.3 Astra 与其他受支持的本地模型一样，即使目录只列出快速或未列出速度档位，也能在会话的模型菜单中选择快速和超快。原生菜单用勾号显示当前选择，Panel 按服务商端点和模型记住选择。「标准」清除已保存档位。发送时优先使用显式设置的原生档位。应用已保存的档位时，Codex 以 `priority` 或 `ultrafast` 发送 `service_tier`。实际档位由服务商决定。
+开启「显示 Fast / Ultrafast 选项」后，GPT-6.3 Astra 与其他受支持的本地模型一样，即使目录只列出快速或未列出速度档位，也能在会话的模型菜单中选择快速和超快。原生菜单用勾号显示当前选择，Panel 按当前会话、服务商端点和模型记住选择。「标准」清除已保存档位。发送时优先使用显式设置的原生档位。应用已保存的档位时，Codex 以 `priority` 或 `ultrafast` 发送 `service_tier`。实际档位由服务商决定。
+
+Codex 自带速度选项时，由它管理选择，无需另写 Panel 偏好文件。使用 Panel 补充的速度菜单时，即使两个草稿使用相同项目和模型，也各自选档。首条消息使用草稿选择的速度。创建本地会话后，Panel 将选择保存到该会话。选回「标准」可清除草稿的选择。未发送时档位只保留在内存里，刷新窗口后需要重选。
 
 速度读取和保存的请求期限为 9 秒，界面最多等待 10 秒。
 
-On macOS, if Fast / Ultrafast is enabled and Panel reconnects to Codex while it is still using the built-in session core directly, Panel stays connected and offers **Restart Codex**. Restarting through Panel loads its CLI integration.
+On macOS hosts with bundled computer use, fully quit and reopen the host after upgrading. If Panel reconnects to a window still using the old proxy, use **Restart Codex**. The host launches its own session core for browser automation. Per-thread catalogs and the host-bridge speed picker remain active, with saved choices isolated by thread. Older hosts may prompt for a restart to load the CLI proxy.
 
-macOS 上，开启 Fast / Ultrafast 后，Panel 若重新连接到仍直接使用内置会话核心的 Codex，会保持连接并提供「重启 Codex」。通过 Panel 重启后加载 CLI 适配。
+macOS 宿主内置电脑操作组件时，升级后需完全退出并重新启动宿主。若重连的窗口仍使用旧代理，启动器会提示「重启 Codex」。重启后宿主直接启动原生会话核心，供内置浏览器自动化使用。按会话准备模型目录和宿主桥接速度菜单均保留，已保存的档位按会话隔离。旧版宿主仍可能提示重启以加载 CLI 代理。
 
 The adapter replaces recognized native modules in memory without modifying the installed application. An unsupported client structure leaves native behavior intact and reports the unavailable adapter in the log.
 

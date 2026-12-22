@@ -973,7 +973,7 @@ fn set_sidebar_status(feature: &mut Value, ready: bool) {
     let (phase, message) = if ready {
         ("ready", "已启用")
     } else if feature["feature"] == "sidebarEntry" {
-        ("failed", "任务面板尚未接入原生侧边栏")
+        ("failed", "侧边栏尚未加载任务面板入口")
     } else {
         ("failed", "原生侧边栏布局未加载")
     };
@@ -1018,7 +1018,7 @@ async fn native_adapters(
 ) {
     let sidebar_features = [
         ("sidebarLayout", "sidebarLayoutApplied", "正在确认侧边栏布局是否已加载…"),
-        ("sidebarEntry", "sidebarEntryRegistered", "正在确认任务面板是否已接入原生侧边栏…"),
+        ("sidebarEntry", "sidebarEntryRegistered", "正在确认侧边栏是否已加载任务面板入口…"),
     ];
     let mut handler: Option<AbortTask> = None;
     retry.notified().await;
@@ -1131,7 +1131,15 @@ async fn native_adapters(
                 menu["message"] = json!("正在确认会话菜单是否已加载…");
                 emit("threadTabsStatus", json!({"phase":"loading","message":menu["message"]}));
             }
+            // 没有原生快捷方式列表时，按实际挂载的 Panel 按钮验收。
+            // 原生模块改写失败仍保留失败状态，不能用临时按钮掩盖。
+            let uses_panel_entry = rspack && status["nativeAdaptersPrepared"]["sidebarEntry"] == false
+                && !features.contains_key("sidebarEntry");
+            if uses_panel_entry {
+                features.insert("sidebarEntry".into(), json!({"feature":"sidebarEntry","phase":"prepared"}));
+            }
             for (name, field, message) in sidebar_features {
+                let field = if uses_panel_entry && name == "sidebarEntry" { "entryMounted" } else { field };
                 let Some(feature) = features.get_mut(name).filter(|feature| feature["phase"] == "prepared") else {
                     continue;
                 };
@@ -1790,6 +1798,7 @@ async fn launch_codex(
 pub async fn run(args: &[String]) -> Result<(), ApiError> {
     let mut options = Options::parse(args)?;
     let mut environment = Environment::read()?;
+    environment.bundled_cua = options.has_bundled_cua();
     #[cfg(windows)]
     {
         let app = options.app_executable.as_deref().unwrap_or(&options.app_path);
@@ -2341,7 +2350,8 @@ mod tests {
             app_root: directory.path().into(), data_dir: directory.path().into(),
             runtime_file: None, preferences_file: None, profile: directory.path().into(),
             panel_port: 47823, token: None, secret: None, version: "fixture".into(),
-            capability: "fixture-capability".into(), codex_executable: None, ultrafast_supported: true,
+            capability: "fixture-capability".into(), codex_executable: None,
+            ultrafast_supported: true, bundled_cua: false,
         };
         let policies = crate::automation::PolicyManager::new(
             directory.path(), &directory.path().join("unused-runtime"), None,

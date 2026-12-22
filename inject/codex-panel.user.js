@@ -3488,9 +3488,14 @@
     return reply.result;
   }
 
-  function requestSpeed(params) {
-    // CLI 先到保存期限，窗口随后结束等待。
-    return requestComposerRpc("local", "codexPanel/requestSpeed", { ...params, deadlineMs: Date.now() + 9_000 });
+  async function requestSpeed(params) {
+    const request = { ...params, deadlineMs: Date.now() + 9_000 };
+    if (window.__codexPanelProviderUltrafastV1__?.bundledCua === true) {
+      // 宿主把对象字段直接合并到响应，只有原生 RPC 才有 result 包装。
+      const response = await requestHost("request-speed", request, 10_000);
+      return response.scope ? { scope: response.scope, tier: response.tier } : null;
+    }
+    return requestComposerRpc("local", "codexPanel/requestSpeed", request);
   }
 
   async function quickPhraseSkills(composer, projectId, workspaceLookup) {

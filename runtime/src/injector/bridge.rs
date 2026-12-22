@@ -85,6 +85,30 @@ pub async fn rpc(
     Ok(result["result"].clone())
 }
 
+async fn request_speed(
+    cdp: &Connection,
+    environment: &Environment,
+    params: &Value,
+) -> Result<Value, ApiError> {
+    let Some(preferences) = environment
+        .preferences_file
+        .as_deref()
+        .filter(|_| environment.bundled_cua)
+    else {
+        return Ok(Value::Null);
+    };
+    let speeds = crate::native_cli::RequestSpeeds {
+        data: &environment.data_dir,
+        preferences,
+        query: |method, params, timeout: Duration| {
+            rpc(cdp, "local", method, params, timeout.as_millis() as u64)
+        },
+    };
+    speeds
+        .request_speed(params, crate::native_cli::request_speed_deadline(params))
+        .await
+}
+
 pub async fn automation(cdp: &Connection, method: &str, params: Value) -> Result<Value, ApiError> {
     if !matches!(
         method,
@@ -480,6 +504,7 @@ pub async fn handle(
         }
         "load-frame" => load_frame(cdp, client, environment, &request).await,
         "read-thread-usage" => read_usage(cdp, text(&request, "threadId")?).await,
+        "request-speed" => request_speed(cdp, environment, &request).await,
         "prepare-ultrafast-catalog" => {
             if !environment.ultrafast_supported {
                 return Ok(json!({"catalogPath":null}));
@@ -637,6 +662,24 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
         "read-thread-usage" => {
             uuid::Uuid::parse_str(text(request, "threadId")?)
                 .map_err(|_| invalid_request("Invalid thread id"))?;
+        }
+        "request-speed" => {
+            for (name, limit) in [("threadId", 256), ("model", 256), ("cwd", 4096)] {
+                if !request[name].is_null() {
+                    bounded(request, name, 1, limit, name != "cwd")?;
+                }
+            }
+            if let Some(cwd) = request["cwd"].as_str() {
+                if !Path::new(cwd).is_absolute() {
+                    return Err(invalid_request("Request speed workspace must be absolute"));
+                }
+            }
+            optional_text(request, "scope", 64, 64, true)?;
+            if let Some(tier) = request.get("tier") {
+                if !(tier.is_null() || tier == "priority" || tier == "ultrafast") {
+                    return Err(invalid_request("Invalid request speed"));
+                }
+            }
         }
         "load-frame" => {
             let name = text(request, "frameName")?;
