@@ -1,0 +1,42 @@
+name: Validate Intel-hosted universal app
+on:
+  push:
+    branches: [ci/intel-first-validation]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@2eae45db285e407f22119950686d47e1101e071b
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+      - name: Build universal app without publishing
+        run: |
+          test "$(uname -m)" = x86_64
+          npm run app:prepare -- --target universal-apple-darwin
+          npm run tauri -- build --target universal-apple-darwin --bundles app --no-sign --ci --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Verify both architectures and local packaging
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/universal-apple-darwin/release/bundle/macos/Codex Panel.app"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          lipo -verify_arch x86_64 arm64 "$APP/Contents/MacOS/$EXECUTABLE"
+          lipo -verify_arch x86_64 arm64 "$APP/Contents/MacOS/codex-panel-runtime"
+          codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP/Contents/MacOS/$EXECUTABLE"
+          codesign --force --options runtime --entitlements src-tauri/Entitlements.plist --sign - "$APP"
+          node scripts/verify-packaged-taskctl.mjs "$APP"
+          mkdir -p "$RUNNER_TEMP/dmg-content"
+          ditto "$APP" "$RUNNER_TEMP/dmg-content/Codex Panel.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-content/Applications"
+          hdiutil create -volname "Codex Panel" -srcfolder "$RUNNER_TEMP/dmg-content" -ov -format UDZO "$RUNNER_TEMP/test.dmg"
+          hdiutil verify "$RUNNER_TEMP/test.dmg"
