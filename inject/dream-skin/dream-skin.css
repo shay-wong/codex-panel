@@ -2140,6 +2140,7 @@ html[data-dream-skin="active"] :is(
   [data-composer-overlay-floating-ui] > [class*="bg-surface-elevated"]:has(> [data-mention-list-scroll-area]),
   [data-anchor-positioning][class*="bg-surface-elevated"],
   .command-menu-dialog :is([cmdk-root], [data-cmdk-root]),
+  [data-content-search-bar] > .bg-surface-secondary,
   [role="tooltip"].bg-surface-elevated-secondary,
   [role="presentation"].pointer-events-auto.overflow-hidden.bg-surface-elevated-secondary,
   [data-selection-popup] > [data-selection-popup-surface],
