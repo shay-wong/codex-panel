@@ -69,32 +69,10 @@ jobs:
       needs['release-mode'].outputs.build_macos == 'true' && needs['macos-physical'].outputs.artifact_id == ''
     uses: ./.github/workflows/build-release-macos.yml
     with:
-      runner: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-15-intel' }}
+      runner: macos-15-intel
     secrets:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-  dispatch-macos-fallback:
-    needs: [macos-hosted, build-windows]
-    # ARM 未获分配时上游作业会被取消，仍需查询 GitHub 的分配结果。
-    if: >-
-      always() && github.repository == 'shay-wong/codex-panel' && github.event_name == 'push' &&
-      github.run_attempt == '1' && needs['macos-hosted'].result != 'skipped' &&
-      needs['macos-hosted'].outputs.artifact_id == ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      checks: read
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Dispatch Intel retry after ARM allocation failure
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/retry-macos-release.sh dispatch "$GITHUB_RUN_ID"
 
   release:
     needs: [macos-physical, macos-hosted, build-windows]

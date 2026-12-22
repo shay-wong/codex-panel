@@ -125,7 +125,7 @@ jobs:
     name: macOS Rust check
     needs: main-check-scope
     if: ${{ !cancelled() && github.event_name != 'push' && needs['main-check-scope'].outputs.run_native != 'false' }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       # 编译检查不生成安装包；正式 tag 构建继续使用真实资源和完整性清单。
