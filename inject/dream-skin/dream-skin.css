@@ -1653,13 +1653,15 @@ html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-containe
 html[data-dream-skin="active"] .thread-scroll-container
   [data-local-conversation-item-target-ids]:has(> :is([data-spacing="activity"], [class*="indented-"][class*="steps-"])) {
   margin-block-start: calc(var(--spacing) * 3);
+}
 
-  & > :is([data-spacing="activity"], [class*="indented-"][class*="steps-"]) {
-    padding-block-start: 0;
+/* Match the steps directly so their styles don't repeat the parent's :has() check. */
+html[data-dream-skin="active"] .thread-scroll-container [data-local-conversation-item-target-ids]
+  > :is([data-spacing="activity"], [class*="indented-"][class*="steps-"]) {
+  padding-block-start: 0;
 
-    &::before {
-      inset-block-start: 0;
-    }
+  &::before {
+    inset-block-start: 0;
   }
 }
 
@@ -1974,8 +1976,8 @@ html[data-dream-skin="active"][data-dream-shell="light"][data-dream-art-wide="tr
     }
   }
 
-  /* Build 45005 paints both footer fades on the parent of the scroll footer. */
-  & .thread-scroll-container > :has(> [data-thread-scroll-footer="true"] [data-thread-composer-backdrop] [data-composer-body]) {
+  /* Only the pointer-inert footer wrapper paints the fades. Skip the message list. */
+  & .thread-scroll-container > .pointer-events-none:has(> [data-thread-scroll-footer="true"] [data-thread-composer-backdrop] [data-composer-body]) {
     &::before,
     &::after {
       background: transparent !important;
