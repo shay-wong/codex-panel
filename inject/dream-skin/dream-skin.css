@@ -1628,6 +1628,12 @@ html[data-dream-skin="active"] .thread-scroll-container
   backdrop-filter: var(--ds-message-blur) !important;
 }
 
+/* Keep Codex's opaque backing behind transparent pixels in viewed images. */
+html[data-dream-skin="active"] .thread-scroll-container
+  [data-horizontal-scroll] [class^="thumbnail-"] button[class*="frame-"] {
+  --color-surface-secondary: var(--app-color-background-surface-under);
+}
+
 /* Collapsed activity summaries sit outside the expanded result's message surface. */
 html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-container
   :is([class~="group/activity-header"], [data-turn-disclosure-button]) {
