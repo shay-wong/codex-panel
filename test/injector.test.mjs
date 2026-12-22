@@ -16,7 +16,7 @@ function appServerRequest(context, method, params, timeoutMs = 1000) {
 
 test("内置 CUA 使用宿主的对象响应，普通聊天和 Panel 按会话发送速度档位", async () => {
   const renderer = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
-  const speed = renderer.slice(renderer.indexOf("  async function requestSpeed("),
+  const speed = renderer.slice(renderer.indexOf("  const pendingSpeedSaves ="),
     renderer.indexOf("  async function quickPhraseSkills("));
   const source = await readFile(new URL("../runtime/src/injector/assets/ultrafast_runtime.js", import.meta.url), "utf8");
   const requests = [], sent = [];
