@@ -104,9 +104,7 @@ test("tag releases try the enabled physical Mac before selecting a hosted runner
   assert.equal(tryHosted("skipped", "", false, "false"), false);
 
   assert.equal(physicalMacos.with.runner, "codex-panel-release");
-  for (const [attempt, runner] of [["1", "macos-15"], ["2", "macos-15-intel"], ["3", "macos-15-intel"]]) {
-    assert.equal(expressionValue(hostedMacos.with.runner, { github: { run_attempt: attempt } }), runner);
-  }
+  assert.equal(hostedMacos.with.runner, "macos-15-intel");
   for (const job of [buildMacos, packageMacos]) {
     for (const runner of ["codex-panel-release", "macos-15", "macos-15-intel"]) {
       const context = { inputs: { runner } };
@@ -132,28 +130,15 @@ test("publication requires a macOS artifact from either runner and a successful 
   }
 });
 
-test("runner fallback is dispatched only for ARM allocation failure and retries the original job", {
+test("Intel-first release has no automatic ARM fallback; manual retry only handles historical ARM allocation failures", {
   skip: spawnSync("jq", ["--version"]).status !== 0 && "The retry workflow uses jq",
 }, async t => {
   const fallback = yaml.load(await readFile(new URL("../.github/workflows/release-macos-runner-fallback.yml", import.meta.url), "utf8"));
-  const dispatch = workflow.jobs["dispatch-macos-fallback"];
+  assert.equal(workflow.jobs["dispatch-macos-fallback"], undefined);
   const retry = fallback.jobs["retry-macos"];
-  const dispatchScript = dispatch.steps.find(step => step.run).run;
   const retryScript = retry.steps.find(step => step.run).run;
   assert.deepEqual(Object.keys(fallback.on), ["workflow_dispatch"]);
   assert.equal(fallback.on.workflow_dispatch.inputs.run_id.required, true);
-  assert.deepEqual(dispatch.needs, ["macos-hosted", "build-windows"]);
-  const shouldCheck = (result, { attempt = "1", artifactId = "", event = "push" } = {}) => expressionValue(dispatch.if, {
-    always: () => true,
-    github: { repository, run_attempt: attempt, event_name: event },
-    needs: { "macos-hosted": { result, outputs: { artifact_id: artifactId } } },
-  });
-  assert.equal(shouldCheck("success", { artifactId: "101" }), false);
-  assert.equal(shouldCheck("skipped"), false);
-  assert.equal(shouldCheck("cancelled"), true);
-  assert.equal(shouldCheck("failure"), true);
-  assert.equal(shouldCheck("failure", { attempt: "2" }), false);
-  assert.equal(shouldCheck("failure", { event: "workflow_dispatch" }), false);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: "refs/heads/main" } }), true);
   assert.equal(expressionValue(retry.if, { github: { repository, ref: `refs/tags/${tag}` } }), false);
 
@@ -173,8 +158,6 @@ gh() {
     'api repos/'"$GITHUB_REPOSITORY"'/actions/runs/123 --jq '*) jq -r "$4" <<< "$MOCK_CURRENT_RUN" ;;
     'api repos/'"$GITHUB_REPOSITORY"'/actions/runs/123/attempts/1/jobs --jq '*) jq -r "$4" <<< "$MOCK_JOBS" ;;
     'api --paginate repos/'"$GITHUB_REPOSITORY"'/check-runs/22/annotations --jq '*) jq -r "$5" <<< "$MOCK_ANNOTATIONS" ;;
-    'api --method POST repos/'"$GITHUB_REPOSITORY"'/actions/workflows/release-macos-runner-fallback.yml/dispatches --input - --silent')
-      jq -c . ;;
     'api --method POST repos/'"$GITHUB_REPOSITORY"'/actions/jobs/11/rerun --silent') printf '%s\n' "$4" ;;
     'run watch 123 --repo '"$GITHUB_REPOSITORY"' --interval 5 --compact') printf '%s\n' 'wait for 123' ;;
     *) return 1 ;;
@@ -190,7 +173,6 @@ export -f gh
     annotation_level: "failure",
     message: "The job was not acquired by Runner of type hosted even after multiple attempts",
   };
-  const dispatchRequest = JSON.stringify({ ref: "main", inputs: { run_id: "123" } });
   const retryUrl = `repos/${repository}/actions/jobs/11/rerun`;
   const check = (script, { macosJob = armJob, annotations = [annotation], initialRun = releaseRun, currentRun = completedRun } = {}) => {
     const result = run(mockApi + script, directory, {
@@ -203,15 +185,14 @@ export -f gh
   };
   for (const name of ["macos-hosted / build-macos", "macos-hosted / package-macos", "build-macos", "package-macos"]) {
     const macosJob = { ...armJob, name };
-    assert.equal(check(dispatchScript, { macosJob }), dispatchRequest);
     assert.equal(check(retryScript, { macosJob, initialRun: completedRun }), retryUrl);
   }
   const physicalJob = { ...armJob, name: "macos-physical / build-macos" };
-  assert.equal(check(dispatchScript, { macosJob: physicalJob }), "");
   assert.equal(check(retryScript, { macosJob: physicalJob, initialRun: completedRun }), "");
-  assert.equal(check(dispatchScript, { macosJob: { ...armJob, runner_id: 777, conclusion: "failure" } }), "");
-  assert.equal(check(dispatchScript, { annotations: [] }), "");
-  assert.equal(check(dispatchScript, { initialRun: { ...completedRun, conclusion: "cancelled" } }), "");
+  assert.equal(check(retryScript, { macosJob: { ...armJob, runner_id: 777, conclusion: "failure" }, initialRun: completedRun }), "");
+  assert.equal(check(retryScript, { annotations: [], initialRun: completedRun }), "");
+  assert.equal(check(retryScript, { macosJob: { ...armJob, labels: ["macos-15-intel"] }, initialRun: completedRun }), "");
+  assert.equal(check(retryScript, { initialRun: { ...completedRun, conclusion: "cancelled" } }), "");
   assert.equal(check(retryScript), `wait for 123\n${retryUrl}`);
   assert.equal(check(retryScript, { currentRun: { ...completedRun, conclusion: "cancelled" } }), "wait for 123");
   assert.equal(check(retryScript, { initialRun: completedRun, currentRun: { ...completedRun, run_attempt: 2 } }), "");
