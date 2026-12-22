@@ -1618,21 +1618,19 @@ html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-containe
   }
 }
 
+/* Codex now renders spacing as classes. Keep the native steps gap above
+   the card so only the card padding surrounds the command list. */
 html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids] {
+  [data-local-conversation-item-target-ids]:has(> :is([data-spacing="activity"], [class*="indented-"][class*="steps-"])) {
   margin-block-start: calc(var(--spacing) * 3);
-}
 
-html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
-  > [data-spacing="activity"] {
-  padding-block-start: 0;
-}
+  & > :is([data-spacing="activity"], [class*="indented-"][class*="steps-"]) {
+    padding-block-start: 0;
 
-html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
-  > [data-spacing="activity"]::before {
-  inset-block-start: 0;
+    &::before {
+      inset-block-start: 0;
+    }
+  }
 }
 
 /* Search routes ship an opaque sticky band and input surface. Keep the
