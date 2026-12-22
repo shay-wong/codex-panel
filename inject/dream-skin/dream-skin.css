@@ -1016,12 +1016,39 @@ html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) > di
 
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions { overflow: visible !important; }
 
-/* Preserve the native row height and interaction styles while tinting its surface. */
+/* The native list offsets its icon column with unequal outer margins.
+   Align the painted rows with the utility bar and keep the gutter clickable. */
+html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"])
+  [class*="--composer-suggestion-inline-inset"]:has(.group\/home-suggestions .ps-6 > .group\/home-suggestion-list-item) {
+  margin-inline: var(--home-composer-inline-inset);
+}
+
+html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"])
+  .group\/home-suggestions .ps-6:has(> .group\/home-suggestion-list-item) {
+  padding-inline-start: 0;
+  --ds-suggestion-inset: var(--spacing);
+
+  & .group\/home-suggestion-list-item .w-full.text-size-chat[class~="gap-1.5"] {
+    padding-inline-start: var(--padding-toolbar);
+  }
+}
+
+/* Inset only the paint, leaving the native row height and hit area intact. */
 :where(html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions)
   .group\/home-suggestion-list-item {
+  isolation: isolate;
   border-radius: 16px;
-  background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .56));
-  box-shadow: inset 0 0 0 1px rgb(var(--ds-muted-rgb) / .18);
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: var(--ds-suggestion-inset, 0) 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .56));
+    box-shadow: inset 0 0 0 1px rgb(var(--ds-muted-rgb) / .18);
+  }
 }
 
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions button[aria-labelledby] {

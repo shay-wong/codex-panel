@@ -139,7 +139,7 @@ Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and
 
 The accent, background, panel, text, border, and other color controls appear together. The swatches for the active skin show the colors reported by the connected Codex window. The built-in skin also shows its preset colors before you apply it. A thin neutral outline makes colors close to the background easier to distinguish. **强调色** (Accent) sets the color for the selected conversation highlight and the send and stop buttons. Use **恢复默认** (Reset) beside a color to restore its default. A picture skin’s accent defaults to Codex’s primary color. The alternate accent colors sidebar hover, the secondary color styles message links, and the highlight color styles selected text. Changes are saved per skin and apply immediately to the active skin. A theme package’s Safe CSS can take precedence where it specifies a fixed color. **恢复默认配色** (Restore default palette) clears all custom colors on the selected skin.
 
-Use **首页标题** (Home title) to edit the small label above the Codex home heading. The title is saved per skin. **恢复默认** (Restore default) returns to the theme name. The title, greeting, and subtitle share the alignment of the skin’s safe area, on the left, in the center, or on the right. The default subtitle follows the interface language. A theme package can supply its own subtitle. The project name keeps its dotted underline. The composer on the New Chat page follows the native Codex width as you resize the window. A single recommendation card fits its content, and recommendation rows use the skin’s translucent background.
+Use **首页标题** (Home title) to edit the small label above the Codex home heading. The title is saved per skin. **恢复默认** (Restore default) returns to the theme name. The title, greeting, and subtitle share the alignment of the skin’s safe area, on the left, in the center, or on the right. The default subtitle follows the interface language. A theme package can supply its own subtitle. The project name keeps its dotted underline. The composer on the New Chat page follows the native Codex width as you resize the window. A single recommendation card fits its content. In a list, each suggestion keeps its native row height and icon position. The translucent backgrounds line up with both edges of the device bar and leave a gap between rows.
 
 **Gallery** and **Studio** open the original Dream Skin pages and require internet access. Choose a compatible theme in Gallery and confirm its download to add it to the local library and apply it. Studio exports a theme ZIP that you can import into the local library.
 
@@ -157,7 +157,7 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 
 强调色、背景、面板、文字、边框等颜色直接列在一起。正在应用的皮肤会显示已连接 Codex 回报的实际配色。选中内置皮肤时即可查看默认配色。色块有一圈中性色细描边，方便辨认和背景相近的颜色。强调色用于侧栏选中会话和发送、停止按钮。次强调色用于侧栏悬停，辅助色用于消息链接，高亮色用于选中文字。点色块旁的 **恢复默认** 可恢复单项颜色。图片皮肤的默认强调色跟随 Codex。正在使用的皮肤会立即更新。主题包的 Safe CSS 直接指定某个部件的颜色时，该部件优先使用 CSS 指定的颜色。点 **恢复默认配色** 可一次清除当前所选皮肤的所有自定义颜色。
 
-在 **首页标题** 中可修改 Codex 首页欢迎语上方的小标题。标题按皮肤保存，点 **恢复默认** 后显示主题名称。标题、问候语和副文案跟随皮肤安全区一起靠左、居中或靠右。默认副文案随界面语言显示，主题包可以提供自己的副文案。项目名保留点状下划线，单张推荐卡按内容紧凑展示，推荐列表使用皮肤的半透明底色。调整窗口大小时，新聊天页的输入框宽度跟随 Codex 原生布局。
+在 **首页标题** 中可修改 Codex 首页欢迎语上方的小标题。标题按皮肤保存，点 **恢复默认** 后显示主题名称。标题、问候语和副文案跟随皮肤安全区一起靠左、居中或靠右。默认副文案随界面语言显示，主题包可以提供自己的副文案。项目名保留点状下划线，单张推荐卡按内容紧凑展示，推荐列表保留原生行高和图标位置。每条推荐的半透明背景与下方设备栏左右对齐，相邻背景之间留有空隙。调整窗口大小时，新聊天页的输入框宽度跟随 Codex 原生布局。
 
 **Gallery** 和 **Studio** 打开 Dream Skin 官方页面，需要联网。在图库选择兼容主题并确认下载后，Panel 会把它加入本地主题库并应用。Studio 导出的主题 ZIP 可导回本地主题库。
 
