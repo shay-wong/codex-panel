@@ -174,7 +174,7 @@ export function App() {
   const showUltrafastRestartNotice = ultrafastNeedsRestart && !ultrafastRestartDismissed;
   const restartNotice = [
     showSavedRestartReminder && `${restartReminder} 设置已保存。`,
-    showUltrafastRestartNotice && "当前 Codex 进程尚未加载 Panel 的 Fast / Ultrafast 支持。",
+    showUltrafastRestartNotice && "当前 Codex 进程与 Panel 的 Fast / Ultrafast 启动配置不一致，可能影响内置浏览器。",
   ].filter(Boolean).join(" ");
   const sidebarLayoutFailure = snapshot.nativeAdaptersFeatures?.find(feature =>
     feature.feature === "sidebarLayout" && feature.phase === "failed"

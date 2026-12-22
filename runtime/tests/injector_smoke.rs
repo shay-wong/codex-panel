@@ -189,7 +189,8 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                         let (params, _) = call.split_once(';').unwrap();
                         let params: Value = serde_json::from_str(params).unwrap();
                         assert_eq!(params, json!({"threadId":page.planning_thread["id"],"includeTurns":false}));
-                        assert!(expression.contains(r#"hostId: "local""#));
+                        let (_, args) = expression.split_once("requestNativeAppServer?.(").unwrap();
+                        assert!(args.trim_start().starts_with(r#""local","#));
                         page.planning_thread_reads += 1;
                         json!({"ok":true,"result":{"thread":page.planning_thread}})
                     }
@@ -284,6 +285,15 @@ fn write_archive(app: &Path, with_tabs: bool) {
     // 复用 adapters 的 factory archive 和 settings_presentation 的已知成功输入。
     let mut chunk = "export const __rspack_esm_ids=[42],__webpack_modules__={12:function(m,e,r){let appServices=null;function setAppServices(value){appServices=value}r.d(e,{appServices:()=>appServices,setAppServices:()=>setAppServices})},settings:function(a,b,c){function Settings(){React.useState(0);return gate('3561799561')}}".to_owned();
     if with_tabs {
+        // Build 40556 提供自定义菜单，但没有新版原生快捷方式容器。
+        chunk.push_str(r#",nav:function(m,e,r){
+            const menu=r("destinations");
+            return jsx(menu.Menu,{availableDestinations:items,customizationActive:active,
+                showCustomizeSidebarAction:show,"data-sidebar-navigation-root":true,
+                label:"sidebarElectron.customizationNavigation"})
+        },destinations:function(m,e,r){
+            e.Menu=({availableDestinations})=>jsx("div",{label:"sidebarCustomization.customizeSidebar"})
+        }"#);
         let modules: BTreeMap<String, String> =
             serde_json::from_str(include_str!("fixtures/rspack/tabs.json")).unwrap();
         for (id, source) in modules {
@@ -761,7 +771,12 @@ async fn verify_adapters_after_update(
     descriptor: &Path,
     log: &EventLog,
 ) {
-    wait_adapter_events(child, log, 1, adapters_finished).await;
+    let events = wait_adapter_events(child, log, 1, adapters_finished).await;
+    let finished = events.iter().find(|event| adapters_finished(event)).unwrap();
+    assert!(finished["features"].as_array().unwrap().iter().any(|feature| {
+        feature["feature"] == "sidebarEntry" && feature["phase"] == "ready"
+    }), "已挂载的 Panel 按钮应通过入口检查");
+    assert_eq!(state.page.lock().unwrap().native_prepared["sidebarEntry"], false);
     assert_eq!(
         exchange(descriptor, "status").await.unwrap()["status"]["threadTabsReady"],
         true

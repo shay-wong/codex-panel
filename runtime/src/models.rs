@@ -1,5 +1,6 @@
 use crate::{server::codex, ApiError};
 use serde_json::{json, Map, Value};
+use sha2::Digest;
 use std::{
     cmp::Ordering,
     collections::BTreeMap,
@@ -80,6 +81,18 @@ pub(super) fn panel_speed_model(slug: &str) -> bool {
             .unwrap()
     });
     SUPPORTED.is_match(slug)
+}
+
+pub(super) fn panel_speed_scope(
+    thread_id: Option<&str>,
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+) -> String {
+    hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&(thread_id, provider, endpoint, model))
+            .expect("speed scope values are serializable"),
+    ))
 }
 
 pub fn ultrafast_catalog(catalog: &Value) -> Result<Value, ApiError> {
@@ -1243,6 +1256,25 @@ pub async fn run(args: &[String]) -> Result<Value, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speed_scope_isolated_per_thread() {
+        let first = panel_speed_scope(
+            Some("thread-a"),
+            "fixture",
+            "http://127.0.0.1/v1",
+            "gpt-6.3-astra",
+        );
+        let second = panel_speed_scope(
+            Some("thread-b"),
+            "fixture",
+            "http://127.0.0.1/v1",
+            "gpt-6.3-astra",
+        );
+        let draft = panel_speed_scope(None, "fixture", "http://127.0.0.1/v1", "gpt-6.3-astra");
+        assert_ne!(first, second);
+        assert_ne!(first, draft);
+        assert_eq!(first.len(), 64);
+    }
     #[test]
     fn preserves_model_ids_tiers_and_percent_compaction() {
         let catalog = json!({"models":[{"slug":"gpt-6-astra","context_window":1000,"service_tiers":[{"id":"priority","name":"custom"}],"supported_reasoning_levels":[{"effort":"high"}]}]});

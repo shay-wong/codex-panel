@@ -1,10 +1,9 @@
 use crate::{models, models_adapter, ApiError};
 use futures_util::FutureExt;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitStatus,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -253,19 +252,32 @@ impl Proxy {
         }
         result
     }
+}
 
-    async fn speed_enabled(&self) -> Result<bool, ApiError> {
-        let prefs = models::read_json(&self.settings.preferences, Value::Null).await?;
-        Ok(prefs["customProviderUltrafast"] == true)
-    }
+async fn speed_enabled(preferences: &Path) -> Result<bool, ApiError> {
+    let prefs = models::read_json(preferences, Value::Null).await?;
+    Ok(prefs["customProviderUltrafast"] == true)
+}
 
+// 两条传输路径只替换查询方式，模型范围、档位保存和超时规则保持一致。
+pub(crate) struct RequestSpeeds<'a, Q> {
+    pub data: &'a Path,
+    pub preferences: &'a Path,
+    pub query: Q,
+}
+
+impl<Q, F> RequestSpeeds<'_, Q>
+where
+    Q: Fn(&'static str, Value, Duration) -> F,
+    F: std::future::Future<Output = Result<Value, ApiError>>,
+{
     async fn request_speed_scope(&self, params: &Value) -> Result<Option<String>, ApiError> {
-        if !self.speed_enabled().await? {
+        if !speed_enabled(self.preferences).await? {
             return Ok(None);
         }
         // 预热会话也能通过 thread/read 取得实际模型和服务商。协作模式显式指定的模型优先。
         let thread = if let Some(id) = params["threadId"].as_str() {
-            self.query(
+            (self.query)(
                 "thread/read",
                 json!({"threadId":id,"includeTurns":false}),
                 Duration::from_secs(3),
@@ -289,13 +301,12 @@ impl Proxy {
             .as_str()
             .filter(|path| !path.is_empty())
             .or_else(|| thread["cwd"].as_str().filter(|path| !path.is_empty()));
-        let response = self
-            .query(
-                "config/read",
-                json!({"cwd":cwd,"includeLayers":false}),
-                Duration::from_secs(3),
-            )
-            .await?;
+        let response = (self.query)(
+            "config/read",
+            json!({"cwd":cwd,"includeLayers":false}),
+            Duration::from_secs(3),
+        )
+        .await?;
         let config = &response["config"];
         let provider = thread["modelProvider"]
             .as_str()
@@ -320,12 +331,21 @@ impl Proxy {
         {
             return Ok(None);
         }
-        // 同名服务商换端点后重新选档。目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
-        let key = hex::encode(Sha256::digest(serde_json::to_vec(&(
-            provider,
-            url.as_str(),
-            model,
-        ))?));
+        // 档位按会话、服务商端点和模型隔离。同一模型在不同会话中的选择不能互相覆盖。
+        // 目录只保存摘要和档位，不落盘配置中的 URL 或凭据。
+        let thread_id = params["threadId"].as_str().filter(|id| !id.is_empty());
+        let key = models::panel_speed_scope(thread_id, provider, url.as_str(), model);
+        if params.get("tier").is_some() {
+            // 草稿不写共享文件。新会话只能接收同一服务商、端点及模型下确认过的选择。
+            let expected = if params["fromDraft"] == true {
+                models::panel_speed_scope(None, provider, url.as_str(), model)
+            } else {
+                key.clone()
+            };
+            if thread_id.is_none() || params["scope"].as_str() != Some(expected.as_str()) {
+                return Ok(None);
+            }
+        }
         Ok(Some(key))
     }
 
@@ -333,19 +353,14 @@ impl Proxy {
         let Some(key) = self.request_speed_scope(params).await? else {
             return Ok(None);
         };
-        let path = self
-            .settings
-            .data
-            .join("request-speed")
-            .join(format!("{key}.json"));
+        let path = self.data.join("request-speed").join(format!("{key}.json"));
         let tier = if let Some(tier) = params.get("tier") {
-            if params["scope"].as_str() != Some(key.as_str()) {
-                return Ok(None);
-            }
             if !(tier.is_null() || tier == "priority" || tier == "ultrafast") {
                 return Err(ApiError::new(400, "REQUEST_SPEED", "Unknown request speed"));
             }
             tier.clone()
+        } else if params["threadId"].as_str().is_none_or(str::is_empty) {
+            Value::Null
         } else {
             models::read_json(&path, Value::Null).await?
         };
@@ -356,7 +371,14 @@ impl Proxy {
         }))
     }
 
-    async fn request_speed(&self, params: &Value, deadline: Instant) -> Result<Value, ApiError> {
+    pub(crate) async fn request_speed(
+        &self,
+        params: &Value,
+        deadline: Instant,
+    ) -> Result<Value, ApiError> {
+        if params["forTurn"] == true && !self.has_request_speeds().await {
+            return Ok(Value::Null);
+        }
         check_speed_deadline(deadline)?;
         let selection = tokio::time::timeout_at(deadline, self.resolve_request_speed(params))
             .await
@@ -389,7 +411,7 @@ impl Proxy {
         let staged = if choice.tier.is_null() {
             None
         } else {
-            tokio::fs::create_dir_all(self.settings.data.join("request-speed")).await?;
+            tokio::fs::create_dir_all(self.data.join("request-speed")).await?;
             let staged = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
             models::atomic_json(&staged, &choice.tier).await?;
             Some(staged)
@@ -417,10 +439,22 @@ impl Proxy {
 
     async fn has_request_speeds(&self) -> bool {
         // 选回默认后目录可能为空，此时发送不需要向核心查询会话和配置。
-        match tokio::fs::read_dir(self.settings.data.join("request-speed")).await {
+        match tokio::fs::read_dir(self.data.join("request-speed")).await {
             Ok(mut entries) => matches!(entries.next_entry().await, Ok(Some(_))),
             Err(_) => false,
         }
+    }
+}
+
+impl Proxy {
+    async fn request_speed(&self, params: &Value, deadline: Instant) -> Result<Value, ApiError> {
+        RequestSpeeds {
+            data: &self.settings.data,
+            preferences: &self.settings.preferences,
+            query: |method, params, timeout| self.query(method, params, timeout),
+        }
+        .request_speed(params, deadline)
+        .await
     }
 
     async fn forward_turn(&self, raw: Vec<u8>, mut message: Value) -> Result<(), ApiError> {
@@ -429,15 +463,15 @@ impl Proxy {
         if params["serviceTierForTurn"].is_null()
             && params["serviceTier"].is_null()
             && params["threadId"].is_string()
-            && self.has_request_speeds().await
         {
             let selection = json!({"threadId":params["threadId"],"model":params["model"],
-                "collaborationMode":params["collaborationMode"],"cwd":params["cwd"]});
-            match self.resolve_request_speed(&selection).await {
-                Ok(Some(choice))
-                    if matches!(choice.tier.as_str(), Some("priority" | "ultrafast")) =>
-                {
-                    message["params"]["serviceTierForTurn"] = choice.tier;
+                "collaborationMode":params["collaborationMode"],"cwd":params["cwd"],"forTurn":true});
+            match self
+                .request_speed(&selection, request_speed_deadline(&selection))
+                .await
+            {
+                Ok(choice) if matches!(choice["tier"].as_str(), Some("priority" | "ultrafast")) => {
+                    message["params"]["serviceTierForTurn"] = choice["tier"].clone();
                     self.send(&line(&message)?).await?;
                     self.record(&message, false).await;
                     return Ok(());
@@ -452,7 +486,7 @@ impl Proxy {
     }
 
     async fn prepare(&self, message: &mut Value) -> Result<bool, ApiError> {
-        if !self.speed_enabled().await? {
+        if !speed_enabled(&self.settings.preferences).await? {
             return Ok(false);
         }
         let params = &message["params"];
@@ -586,7 +620,7 @@ fn line(value: &Value) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
-fn request_speed_deadline(params: &Value) -> Instant {
+pub(crate) fn request_speed_deadline(params: &Value) -> Instant {
     let remaining = params["deadlineMs"]
         .as_u64()
         .map_or(SPEED_REQUEST_LIMIT, |ms| {
@@ -902,12 +936,35 @@ for raw in sys.stdin.buffer:
             assert_eq!(reply["id"], "speed-check");
             reply
         };
-        let draft = json!({"model":"gpt-6.1-sol"});
         let method = "codexPanel/requestSpeed";
+        let unsent = json!({"model":"gpt-6.3-astra","cwd":root,"threadId":null});
+        let draft_scope = exchange(method, unsent.clone()).await["result"]["scope"].clone();
+        assert!(draft_scope.is_string());
+        let mut bind = json!({"model":"gpt-6.3-astra","cwd":root,"scope":draft_scope,
+            "tier":"priority","fromDraft":true});
+        assert!(exchange(method, bind.clone()).await.get("error").is_some());
+        bind["threadId"] = json!("thread-from-draft");
+        bind["model"] = json!("gpt-6.2-sol");
+        assert!(exchange(method, bind.clone()).await.get("error").is_some());
+        bind["model"] = json!("gpt-6.3-astra");
+        let bound = exchange(method, bind).await;
+        assert_eq!(bound["result"]["tier"], "priority");
+        assert_ne!(bound["result"]["scope"], draft_scope);
+        assert!(exchange(method, unsent).await["result"]["tier"].is_null());
+        let first = exchange("turn/start", json!({"threadId":"thread-from-draft","model":"gpt-6.3-astra"})).await;
+        assert_eq!(first["params"]["serviceTierForTurn"], "priority");
+        let draft = json!({"model":"gpt-6.1-sol","threadId":"prewarmed-thread"});
         let initial = exchange(method, draft.clone()).await;
         assert!(initial["result"]["tier"].is_null());
         let scope = &initial["result"]["scope"];
         assert!(scope.is_string());
+        let other = exchange(
+            method,
+            json!({"model":"gpt-6.1-sol","threadId":"other-thread"}),
+        )
+        .await;
+        assert!(other["result"]["tier"].is_null());
+        assert_ne!(other["result"]["scope"].as_str(), scope.as_str());
         for tier in [json!("priority"), json!("ultrafast"), Value::Null] {
             let mut select = draft.clone();
             select["scope"] = scope.clone();
@@ -921,14 +978,18 @@ for raw in sys.stdin.buffer:
             assert_eq!(turn["params"]["serviceTierForTurn"], tier);
         }
         let model = "gpt-6.3-astra";
-        let draft = json!({"model":model,"cwd":root});
+        let draft = json!({"model":model,"cwd":root,"threadId":"fixture-63"});
         let speed = exchange(method, draft.clone()).await;
         let scope = &speed["result"]["scope"];
         assert!(scope.is_string());
         for tier in ["priority", "ultrafast"] {
-            let select = json!({"model":model,"cwd":root,"scope":scope,"tier":tier});
+            let select =
+                json!({"model":model,"cwd":root,"threadId":"fixture-63","scope":scope,"tier":tier});
             assert_eq!(exchange(method, select).await["result"]["tier"], tier);
-            assert_eq!(exchange(method, draft.clone()).await["result"]["tier"], tier);
+            assert_eq!(
+                exchange(method, draft.clone()).await["result"]["tier"],
+                tier
+            );
             let turn = exchange("turn/start", json!({"threadId":"fixture-63","model":model})).await;
             assert_eq!(turn["params"]["serviceTierForTurn"], tier);
         }
@@ -953,7 +1014,7 @@ for raw in sys.stdin.buffer:
         tokio::fs::write(&config_gate, "").await.unwrap();
         let expires = chrono::Utc::now().timestamp_millis() + 1_500;
         let save = json!({"id":"slow-save","method":method,"params":{
-            "cwd":root,"model":model,"scope":scope,"tier":null,"deadlineMs":expires
+            "cwd":root,"model":model,"threadId":"fixture-63","scope":scope,"tier":null,"deadlineMs":expires
         }});
         output.write_all(&line(&save).unwrap()).await.unwrap();
         wait_for_config().await;
@@ -985,7 +1046,7 @@ for raw in sys.stdin.buffer:
         tokio::fs::remove_file(&config_started).await.unwrap();
         tokio::fs::write(&config_gate, "").await.unwrap();
         let clear = json!({"id":"clear-speed","method":method,"params":{
-            "cwd":root,"model":model,"scope":scope,"tier":null
+            "cwd":root,"model":model,"threadId":"fixture-63","scope":scope,"tier":null
         }});
         output.write_all(&line(&clear).unwrap()).await.unwrap();
         wait_for_config().await;

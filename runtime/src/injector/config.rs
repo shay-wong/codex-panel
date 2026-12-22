@@ -30,6 +30,40 @@ pub struct Options {
 }
 
 impl Options {
+    pub(super) fn has_bundled_cua(&self) -> bool {
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
+        let contents = self
+            .app_executable
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .unwrap_or_else(|| self.app_path.join("Contents"));
+        let resources = contents.join("Resources/cua_node/bin");
+        let node = resources.join("node");
+        let node_repl = resources.join("node_repl");
+        fn executable(path: &Path) -> bool {
+            let Ok(metadata) = std::fs::metadata(path) else {
+                return false;
+            };
+            if !metadata.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        }
+        executable(&node) && executable(&node_repl)
+    }
+
     pub fn parse(args: &[String]) -> Result<Self, ApiError> {
         let mut options = Self {
             port: 9229,
@@ -134,6 +168,7 @@ pub struct Environment {
     pub capability: String,
     pub codex_executable: Option<PathBuf>,
     pub ultrafast_supported: bool,
+    pub bundled_cua: bool,
 }
 
 impl Environment {
@@ -187,6 +222,7 @@ impl Environment {
             capability: uuid::Uuid::new_v4().to_string(),
             codex_executable: None,
             ultrafast_supported: true,
+            bundled_cua: false,
         })
     }
 
@@ -202,7 +238,11 @@ impl Environment {
         // Store keeps the packaged CLI. The menu can still use the service tiers
         // returned by model/list without activating the proxy or rewriting a catalog.
         if let Some(values) = preferences.as_object_mut() {
-            values.insert("storeCatalogOnly".into(), Value::Bool(!self.ultrafast_supported));
+            values.insert(
+                "storeCatalogOnly".into(),
+                Value::Bool(!self.ultrafast_supported),
+            );
+            values.insert("bundledCua".into(), Value::Bool(self.bundled_cua));
         }
         preferences
     }

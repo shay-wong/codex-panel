@@ -1,5 +1,13 @@
 # Fork 维护说明
 
+### macOS 内置浏览器与 Fast 共用宿主（等待上游吸收）
+
+本地自定义服务的草稿选档（等待上游吸收）。[模型菜单和创建入口](runtime/src/injector/features.rs)共用宿主的 `ComposerScope.node`。[速度选择器](runtime/src/injector/assets/ultrafast_runtime.js)按草稿暂存档位，提交时核对服务商、端点和模型，将首轮档位传入 `baseParams.serviceTier`，在 `afterConversationCreated` 中交给[会话偏好](runtime/src/native_cli.rs)保存。预热不会消费草稿，未发送的档位不会写入共享文件。合并时用 `git log -S'withDraftSpeed' -- runtime/src/injector` 定位，检查同项目两个草稿逆序发送、首轮档位及选回标准。宿主为该路径原生提供独立选档后可移除。见[回归测试](test/injector.test.mjs)及[功能说明](docs/fork-capabilities.md#custom-provider-ultrafast)。
+
+Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连接进程的父进程链。仅替换子命令的执行路径仍会触发 `untrusted-process-ancestry`。[宿主识别](runtime/src/injector/config.rs) 和[启动环境](runtime/src/injector/processes.rs) 在检测到包内 `cua_node/bin/node` 和 `node_repl` 均可执行时保留宿主直接启动的会话核心。[界面适配](runtime/src/injector/assets/ultrafast_runtime.js) 继续为本地会话准备目录，速度选择通过宿主桥接按会话保存，不向浏览器进程注入 Panel 代理。普通输入框和 Panel 请求均经 `prepareCatalog` 在 `turn/start` 入队前补充档位，显式原生档位优先。[宿主桥接](inject/codex-panel.user.js) 按会话等待先前的速度保存，确保立即发送和重开菜单时能读到新档位。其他会话不受影响。重新附着时，若确认当前窗口的会话核心仍由旧代理启动，沿用启动器的重启提示。此前关于 macOS 重启加载代理的说明仅适用于未内置 CUA 的版本。
+
+[启动器](launcher/src/App.tsx)的重启提示由 `ultrafast_restart_matches_only_the_connected_core_launch` 和 [App 组件测试](launcher/src/App.spec.tsx) 覆盖。速度选择和发送见 [RPC 测试](test/injector.test.mjs)及 [原生请求测试](runtime/src/injector/features.rs)。用 `git log -S'has_bundled_cua' -- runtime/src/injector/config.rs` 定位。合并时保留原生进程链和签名校验，待上游提供等价接入后移除差异。离线测试 `bundled_cua_starts_without_proxy_and_reads_an_offline_tab` 使用模拟浏览器，真实宿主重启后另跑[浏览器验收](runtime/tests/iab-smoke.mjs)。[使用限制](docs/fork-capabilities.md#custom-provider-ultrafast) · [更新日志](CHANGELOG.md#未发布)
+
 ### Codex 26.1215.61830 适配（Build 46709，等待上游吸收）
 
 macOS arm64 资源副本通过 [Rust 整包和缓存检查](runtime/README.md#检查新版-codex-适配)。28,687 个模块均可读取，17 项准备成功。运行中的 Panel 也报告 17 项已准备。终端会话复用与聚焦、深浅色皮肤下的「已查看图像」缩略图另经隔离回放验证。
@@ -223,7 +231,7 @@ Free 侧边栏兼容（等待上游吸收）：没有插件、宠物及 destinat
 - 合并模型菜单回读每个模型的已选速度时同样使用增强后的目录；按目标模型判断支持范围，避免重新渲染后误显示为普通。
 - 新版 App 的真实发送位于原生会话服务。受管启动通过仅作用于子进程的 `CODEX_CLI_PATH` 别名转发实际 CLI，在最终 `thread/start` / `thread/resume` 入站处加入会话目录；保留请求 ID、反向审批、通知及其他命令。别名不替换原 CLI，不写用户配置；独立状态文件只记录阶段、次数和速度枚举。
 - 受管启动会忽略继承的旧 Panel CLI 代理路径。开启 Fast / Ultrafast 时，新代理直接调用已解析的 CLI。使用 Build 41015 内置 CLI 隔离验证，开关开启和关闭时均能收到 `configRequirements/read` 响应。[启动环境](runtime/src/injector/processes.rs) · [更新日志](CHANGELOG.md#未发布)
-- Build 36969 的本地自定义服务在新对话中可能返回空的原生速度选项。已有开关开启时，桌面适配将档位与保存回调传入 Codex 原生模型选择器。闪电按钮、子菜单、勾号及键盘导航均由原生组件渲染。菜单通过共用的 App Server 通道调用 CLI 代理的 `codexPanel/requestSpeed`。CLI 的请求期限为 9 秒，界面等待 10 秒。选择按服务商、端点和模型保存于 Panel 数据目录。CLI 代理在 `turn/start` 使用当前会话的模型与服务商，为该轮填写 `serviceTierForTurn`。调用方显式给定的档位优先。默认选项清除该范围的选择。合并后用同版 CLI 和回环 Responses 服务核对两档请求，并在桌面重开菜单核对选中状态。原生菜单和发送路径都支持该自定义服务后，可移除此入口。 [菜单适配](runtime/src/injector/assets/ultrafast_runtime.js) · [CLI 代理](runtime/src/native_cli.rs)
+- Build 36969 的本地自定义服务在新对话中可能返回空的原生速度选项。已有开关开启时，桌面适配将档位与保存回调传入 Codex 原生模型选择器。闪电按钮、子菜单、勾号及键盘导航均由原生组件渲染。菜单通过共用的 App Server 通道调用 CLI 代理的 `codexPanel/requestSpeed`。CLI 的请求期限为 9 秒，界面等待 10 秒。选择按会话、服务商、端点和模型保存于 Panel 数据目录。CLI 代理在 `turn/start` 使用当前会话的模型与服务商，为该轮填写 `serviceTierForTurn`。调用方显式给定的档位优先。默认选项清除该范围的选择。合并后用同版 CLI 和回环 Responses 服务核对两档请求，并在桌面重开菜单核对选中状态。原生菜单和发送路径都支持该自定义服务后，可移除此入口。 [菜单适配](runtime/src/injector/assets/ultrafast_runtime.js) · [CLI 代理](runtime/src/native_cli.rs)
 - 开启「显示 Fast / Ultrafast 选项」时，`gpt-6.3-astra` 与其他受支持的本地模型遵循同一规则。开关优先于目录的档位声明，保留已有档位元数据，按需补充 `priority` 和 `ultrafast`。合并时同步核对 `runtime/src/models.rs`、原生菜单和脚本中的模型范围。CLI 代理沿用同一范围，显式指定的当轮档位优先。Build 41890 的原生读取函数返回信号，必须通过外层订阅函数获取当前会话的目标、配置和服务商。Rust 适配保留这层调用。隔离回放验证了目录仅声明 Fast 时仍能选择超快，同版 CLI 与本地模拟服务验证了请求中的 `service_tier` 为 `ultrafast`。来源可用 `git log -S'FAST_ONLY_MODEL' -- runtime/src/native_cli.rs` 定位。 [用户说明](docs/fork-capabilities.md#custom-provider-ultrafast)
 - 合并时保持菜单、核心模型目录和配置恢复一致；上游等价支持后重新评估。来源分支 `codex/rust-runtime-migration`。
 
@@ -632,6 +640,7 @@ npm run package -- "$release_tag" --upload-only /path/to/package-directory --pub
 
 ### 在 Panel 与 Codex 原生页面之间切换
 
+- Build 40556 的自定义菜单引用了旧版快捷方式组件，缺少 `data-sidebar-primary-navigation`。[适配器](runtime/src/injector/adapters.rs) 仅在资源完整且没有可用的原生列表时沿用 [ensureEntry](inject/codex-panel.user.js)。[启动器状态](runtime/src/injector.rs) 通过 `entryMounted` 确认按钮已挂载。原生列表适配成功时仍检查 `sidebarEntryRegistered`，模块缺失或改写失败仍报错。合并时用 `git log -S'uses_panel_entry' -- runtime/src/injector.rs` 定位，核对[隔离注入测试](runtime/tests/injector_smoke.rs)和[入口点击测试](test/codex-sidebar-mount.test.mjs)。上游统一入口检测后可移除。见[功能说明](docs/fork-capabilities.md#switch-between-panel-and-native-codex-destinations)。
 - 生命周期：`等待上游吸收`
 - 原始目的：修复 Codex 会话页的主内容 frame 覆盖原生标题栏时，Panel 入口变为选中但页面没有挂载，以及 Panel 激活后通过全局命令菜单、活动视图或通知无法返回原生目的地的问题。
 - 行为不变量：主内容 frame 只要覆盖大部分 viewport 就可以作为挂载锚点，不得因其顶部位于原生标题栏上方而拒绝；会话页、Plugins 和 Sites 均能直接切换到 Panel。再次点击 Panel 入口时，URL 中的 `project` 参数优先；没有该参数时恢复上次选择的任意项目，包括“所有项目”。Panel 与原生目的地共享 MemoryRouter 历史；Back 返回原页面，Forward 恢复面板，从面板导航到原生目的地后可以返回面板。不再依赖语言或点击入口；非导航操作与相同 location 的刷新保持显示状态。历史随当前 renderer 存活，不跨重载持久化。

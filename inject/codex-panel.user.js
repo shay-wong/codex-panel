@@ -3488,9 +3488,24 @@
     return reply.result;
   }
 
-  function requestSpeed(params) {
-    // CLI 先到保存期限，窗口随后结束等待。
-    return requestComposerRpc("local", "codexPanel/requestSpeed", { ...params, deadlineMs: Date.now() + 9_000 });
+  const pendingSpeedSaves = new Map();
+  async function requestSpeed(params) {
+    const request = { ...params, deadlineMs: Date.now() + 9_000 };
+    if (window.__codexPanelProviderUltrafastV1__?.bundledCua === true) {
+      // 宿主并发处理请求。发送和菜单回读只等同一会话之前的保存。
+      const { threadId } = request;
+      const previous = pendingSpeedSaves.get(threadId);
+      const send = () => requestHost("request-speed", request, Math.max(1, request.deadlineMs + 1_000 - Date.now()));
+      const result = previous ? previous.then(send, send) : send();
+      if (Object.hasOwn(request, "tier")) pendingSpeedSaves.set(threadId, result);
+      try {
+        const response = await result;
+        return response.scope ? { scope: response.scope, tier: response.tier } : null;
+      } finally {
+        if (pendingSpeedSaves.get(threadId) === result) pendingSpeedSaves.delete(threadId);
+      }
+    }
+    return requestComposerRpc("local", "codexPanel/requestSpeed", request);
   }
 
   async function quickPhraseSkills(composer, projectId, workspaceLookup) {

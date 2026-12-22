@@ -831,7 +831,10 @@ const IMPLEMENTED_FEATURES: [&str; 15] = [
 fn candidate(feature: &str, source: &str) -> bool {
     match feature {
         "quota" => source.contains("data-codex-composer-root"),
-        "ultrafast" => source.contains("serviceTierSettings") || source.contains("serviceTier.ultrafast.description") || source.contains("mcp_request_enqueued"),
+        "ultrafast" => source.contains("serviceTierSettings")
+            || source.contains("serviceTier.ultrafast.description")
+            || source.contains("mcp_request_enqueued")
+            || source.contains("startConversationWithPrimaryRuntimeForFirstTurn"),
         "dot" => source.contains("isCapable"),
         "tabs" => super::tabs::candidate(source),
         "queue" => source.contains("queuedMessages") || source.contains("QueuedMessageList"),
@@ -966,6 +969,15 @@ fn build_feature(
                     return Ok(plan);
                 }
                 let message = match feature {
+                    // 旧版菜单可以解析，但引用的组件没有原生快捷方式列表。
+                    // 缺少引用、改写失败和资源不完整仍按错误处理。
+                    "sidebarEntry" if catalog.unreadable.is_empty()
+                        && !catalog.modules.values().any(|module| module.variants.iter().any(
+                            |variant| super::features::sidebar_entry_destinations_candidate(&variant.source)
+                        )) => {
+                        plan["prepared"][feature] = json!(false);
+                        return Ok(plan);
+                    }
                     "sidebarLayout" if !matched_candidate && catalog.unreadable.is_empty() => {
                         SIDEBAR_LAYOUT_UNAVAILABLE
                     }
@@ -1204,8 +1216,9 @@ pub fn browser_source(
         ));
     }
     source.push_str(&format!(
-        "globalThis.__codexPanelProviderUltrafastV1__.storeCatalogOnly={};",
-        preferences["storeCatalogOnly"] == true
+        "globalThis.__codexPanelProviderUltrafastV1__.storeCatalogOnly={};globalThis.__codexPanelProviderUltrafastV1__.bundledCua={};",
+        preferences["storeCatalogOnly"] == true,
+        preferences["bundledCua"] == true
     ));
     source.push_str(&format!(
         "({})(globalThis.__codexPanelProviderUltrafastV1__);",
