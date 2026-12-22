@@ -189,7 +189,8 @@ async fn websocket(State(state): State<Fake>, upgrade: WebSocketUpgrade) -> impl
                         let (params, _) = call.split_once(';').unwrap();
                         let params: Value = serde_json::from_str(params).unwrap();
                         assert_eq!(params, json!({"threadId":page.planning_thread["id"],"includeTurns":false}));
-                        assert!(expression.contains(r#"hostId: "local""#));
+                        let (_, args) = expression.split_once("requestNativeAppServer?.(").unwrap();
+                        assert!(args.trim_start().starts_with(r#""local","#));
                         page.planning_thread_reads += 1;
                         json!({"ok":true,"result":{"thread":page.planning_thread}})
                     }
