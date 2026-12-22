@@ -4152,9 +4152,8 @@
     renderQuickPhrases();
   }
 
-  async function syncQuickPhrasesProject({ refreshWorkspace = false } = {}) {
+  async function syncQuickPhrasesProject({ composer = quickPhraseComposer(), refreshWorkspace = false } = {}) {
     const revision = ++quickPhrasesProjectRevision;
-    const composer = quickPhraseComposer();
     if (!composer) return false;
     const threadId = quickPhraseComposerThreadId(composer);
     if (quickPhrasesWorkspaceLookup?.threadId !== threadId) {
@@ -4260,10 +4259,13 @@
         }
       });
       quickPhrasesPanel.querySelector(".codex-panel-phrases-hint").replaceWith(createQuickPhraseActionControl(quickPhrasesPanel.querySelector('[role="status"]')));
-      renderQuickPhrases();
-    } else if (quickPhraseController(composer) !== quickPhraseLabelsController) renderQuickPhrases();
-    if (!quickPhrasesPanel.querySelector(".codex-panel-phrases-config").disabled
-      || quickPhrasesWorkspaceLookup?.threadId !== quickPhraseComposerThreadId(composer)) void syncQuickPhrasesProject();
+    }
+    // 首次挂载和切换会话时，仓库同步会先绘制基础短语。
+    const threadChanged = quickPhrasesWorkspaceLookup?.threadId !== quickPhraseComposerThreadId(composer);
+    if (!threadChanged && quickPhraseController(composer) !== quickPhraseLabelsController) renderQuickPhrases();
+    if (threadChanged || !quickPhrasesPanel.querySelector(".codex-panel-phrases-config").disabled) {
+      void syncQuickPhrasesProject({ composer });
+    }
     // Share the summary animation when available; keep independent placement otherwise.
     if (container) {
       if (quickPhrasesPanel.parentElement !== container) container.append(quickPhrasesPanel);
@@ -4957,6 +4959,15 @@
     restoreFileHeaderFinderIcon(event.target);
   }
 
+  function onHostMutations(records) {
+    // 终端输出只改变行内容。同一批有其他界面变动时仍要同步。
+    const needsRefresh = records.some(({ target }) => {
+      const element = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+      return !element?.closest("[data-codex-xterm] .xterm-rows");
+    });
+    if (needsRefresh) scheduleRefresh();
+  }
+
   function mount() {
     document.removeEventListener("DOMContentLoaded", mount);
     if (destroyed || observer || !document.documentElement) return;
@@ -4965,7 +4976,7 @@
     connectNativeNavigation();
     syncNativeNavigation();
     syncQuickPhrases();
-    observer = new MutationObserver(scheduleRefresh);
+    observer = new MutationObserver(onHostMutations);
     observer.observe(document.documentElement, {
       childList: true,
       characterData: true,

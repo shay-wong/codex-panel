@@ -1625,7 +1625,7 @@ test("cleanup removes observers, listeners, timers and owned DOM", () => {
 });
 
 test("host integration stays thin", () => {
-  assert.match(source, /new MutationObserver\(scheduleRefresh\)/);
+  assert.match(source, /new MutationObserver\(onHostMutations\)/);
   assert.match(source, /type: "panel:host-context"/);
   assert.match(source, /type: "panel:theme"/);
   assert.match(source, /type: "navigate-to-route"/);
