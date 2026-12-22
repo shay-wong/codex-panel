@@ -1,8 +1,6 @@
 function createBottomTerminalRuntime(layout = 'bottom') {
-  let controllerConfig, legacy, view, launch, canLaunch, terminalType;
-  const hosts = new Set();
+  let controllerConfig, legacy, view, launch, terminalType;
   const scopes = new Set();
-  const lastActive = new WeakMap();
   const api = {
     layout, layout$: null, bottomController: null, bottomOpen$: null, height$: null,
     get enabled() { return api.layout === 'bottom'; },
@@ -43,8 +41,7 @@ function createBottomTerminalRuntime(layout = 'bottom') {
       }
     },
     configureView(config) { view ??= config; },
-    registerLaunch(callback, available, type) { launch = callback; canLaunch = available; terminalType = type; },
-    isOpen(scope) { return api.open$ != null && scope.get(api.open$) && isTerminal(scope.get(api.controller.activeTab$)); },
+    registerLaunch(callback, type) { launch = callback; terminalType = type; },
     setBottomOpen(scope, open) {
       scope.set(api.bottomOpen$, open);
       if (!open && controllerConfig.getFocus(scope) === 'bottom-panel') controllerConfig.focus(scope, 'main');
@@ -52,36 +49,6 @@ function createBottomTerminalRuntime(layout = 'bottom') {
     setOpen(scope, open) {
       if (api.enabled) api.setBottomOpen(scope, open);
       else controllerConfig.rightSetOpen(scope, open);
-    },
-    focus(scope) {
-      controllerConfig.focus(scope, `${api.panelId}-panel`);
-      const host = [...hosts].find(host => host.scope === scope && host.element?.isConnected && !host.element.closest('[data-app-shell-active-page="false"], [inert]'));
-      const panel = api.enabled ? host?.element.querySelector('[data-codex-panel-bottom-terminal]')
-        : document.querySelector(`[role="tabpanel"][data-app-shell-tab-panel-controller="right"][data-tab-id="${scope.get(api.controller.activeTab$)?.tabId}"]`);
-      panel?.querySelector('[data-codex-terminal] textarea, [data-codex-xterm] textarea, textarea')?.focus({ preventScroll: true });
-    },
-    show(scope) {
-      api.trackScope(scope);
-      api.setOpen(scope, true);
-      api.focus(scope);
-      requestAnimationFrame(() => { if (api.isOpen(scope)) api.focus(scope); });
-    },
-    toggle(scope) {
-      if (!api.controller || !launch || canLaunch?.(scope) === false) return false;
-      api.trackScope(scope);
-      if (api.isOpen(scope)) api.setOpen(scope, false);
-      else {
-        const active = scope.get(api.controller.activeTab$);
-        const tabs = scope.get(api.controller.tabs$).filter(isTerminal);
-        const tab = isTerminal(active) ? active : tabs.find(tab => tab.tabId === lastActive.get(scope)) ?? tabs[0];
-        if (tab) { api.controller.activateTab(scope, tab.tabId); api.show(scope); }
-        else void launch(scope);
-      }
-      return true;
-    },
-    toggleActive() {
-      const host = [...hosts].find(host => host.element?.isConnected && !host.element.closest('[data-app-shell-active-page="false"], [inert]') && canLaunch?.(host.scope));
-      return host ? api.toggle(host.scope) : false;
     },
     wrap(scope, children) {
       api.trackScope(scope);
@@ -94,7 +61,6 @@ function createBottomTerminalRuntime(layout = 'bottom') {
     const target = legacy ? legacy[`${to}Controller`] : to === 'bottom' ? api.bottomController : controllerConfig.rightController;
     const open = legacy ? legacy[`${from}Open$`] : from === 'bottom' ? api.bottomOpen$ : controllerConfig.rightOpen$;
     const active = scope.get(source.activeTab$), visible = scope.get(open) && isTerminal(active);
-    if (isTerminal(active)) lastActive.set(scope, active.tabId);
     for (const tab of scope.get(source.tabs$).filter(isTerminal)) {
       if (legacy) source.moveTabTo(scope, tab.tabId, target, null, { revealAndFocus: false });
       else {
@@ -114,7 +80,7 @@ function createBottomTerminalRuntime(layout = 'bottom') {
     if (visible) {
       target.activateTab(scope, active.tabId, { preserveFocus: true });
       if (legacy) legacy.showPanel(scope, to);
-      else api.show(scope);
+      else api.setOpen(scope, true);
     }
   }
   function Workspace({ scope, children }) {
@@ -123,9 +89,8 @@ function createBottomTerminalRuntime(layout = 'bottom') {
     const open = useSignal(api.bottomOpen$), height = useSignal(api.height$);
     const ref = React.useRef(null);
     React.useLayoutEffect(() => {
-      const host = { scope, element: ref.current };
-      hosts.add(host);
-      return () => { hosts.delete(host); scopes.delete(scope); };
+      scopes.add(scope);
+      return () => { scopes.delete(scope); };
     }, [scope]);
     const button = (label, path, onClick) => React.createElement('button', {
       type: 'button', title: label, 'aria-label': label, onClick,

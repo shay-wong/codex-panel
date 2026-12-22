@@ -619,26 +619,13 @@ fn controller(ast: &Ast) -> Result<Option<String>, ApiError> {
 
 fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
     let exports = ast.exports();
-    let (Some(toggle), Some(tab_type)) = (
+    let (Some(_), Some(tab_type)) = (
         exports.get("toggleTerminalPanel"),
         exports.get("terminalTabType"),
     ) else {
         return Ok(None);
     };
     let mut changes = Vec::new();
-    let toggle = ast.value(*toggle);
-    if !ast.is_function(toggle) {
-        return Err(failure("Native terminal action is unavailable"));
-    }
-    let toggle_scope = need(
-        ast.array(toggle, "params").first().copied(),
-        "Native terminal action scope is unavailable",
-    )?;
-    changes.push(replace(
-        ast,
-        ast.child(toggle, "body").unwrap(),
-        format!("{{return {RUNTIME}.toggle({});}}", ast.text(toggle_scope)),
-    ));
     let controller_members = ast.all(ast.root, |node| {
         ast.kind(node) == "MemberExpression"
             && matches!(
@@ -689,11 +676,7 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
         "Native terminal session action is unavailable",
     )?;
     let open_function = ast.value(opener);
-    let available = need(
-        exports.get("canOpenTerminalPanelTab").copied(),
-        "Native terminal availability action is unavailable",
-    )?;
-    if !ast.is_function(open_function) || !ast.is_function(ast.value(available)) {
+    if !ast.is_function(open_function) {
         return Err(failure("Native terminal session action is unavailable"));
     }
     let controller_namespace = ast.child(controller, "object").unwrap();
@@ -851,38 +834,30 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
             .collect(),
         "Native terminal panel action is unavailable",
     )?;
+    let show_action = callee(ast, show).unwrap();
     let show_object = need(
-        ast.child(callee(ast, show).unwrap(), "object"),
+        ast.child(show_action, "object"),
         "Native terminal panel action is unavailable",
     )?;
-    changes.push(replace(
-        ast,
-        ast.child(show, "callee").unwrap(),
-        format!("{RUNTIME}.show"),
-    ));
-    if let Some(target) = argument(ast, show, 1) {
-        changes.push(replace(ast, target, "true".into()));
-    }
-    for call in show_calls.into_iter().filter(|call| *call != show) {
-        if callee(ast, call)
-            .and_then(|callee| ast.child(callee, "object"))
+    for call in show_calls {
+        let Some(action) = callee(ast, call) else {
+            continue;
+        };
+        if ast
+            .child(action, "object")
             .is_some_and(|node| ast.same_binding(node, show_object))
         {
+            let open = same_reference(ast, action, show_action);
+            let scope = argument(ast, call, 0).unwrap();
             changes.push(replace(
                 ast,
-                ast.child(call, "callee").unwrap(),
-                format!("{RUNTIME}.setOpen"),
+                call,
+                format!(
+                    "({RUNTIME}.enabled?{RUNTIME}.setBottomOpen({},{open}):{})",
+                    ast.text(scope),
+                    ast.text(call)
+                ),
             ));
-            if let Some(target) = argument(ast, call, 1) {
-                changes.push(replace(ast, target, "false".into()));
-            } else {
-                let end = ast.end(argument(ast, call, 0).unwrap());
-                changes.push(Edit {
-                    start: end,
-                    end,
-                    text: ",false".into(),
-                });
-            }
         }
     }
     for node in ast.all(ast.root, |node| literal(ast, node, &json!("right-panel"))) {
@@ -911,66 +886,6 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
             ),
         ));
     }
-    let visibility = calls
-        .iter()
-        .copied()
-        .filter(|call| {
-            call_name(ast, *call).as_deref() == Some("get")
-                && argument(ast, *call, 0).is_some_and(|node| {
-                    ast.kind(ast.unwrap(node)) == "MemberExpression"
-                        && ast.name(node) == ast.name(right_signal)
-                        && ast
-                            .child(node, "object")
-                            .is_some_and(|node| ast.same_binding(node, signal_object))
-                })
-        })
-        .collect::<Vec<_>>();
-    let focus_actions = calls
-        .iter()
-        .copied()
-        .filter(|call| {
-            callee(ast, *call).is_some_and(|node| ast.kind(node) == "MemberExpression")
-                && ast.array(*call, "arguments").len() == 1
-                && ast
-                    .parent(*call)
-                    .filter(|node| ast.kind(*node) == "SequenceExpression")
-                    .and_then(|node| ast.array(node, "expressions").last().copied())
-                    .is_some_and(|node| literal(ast, node, &json!(true)))
-                && ast
-                    .enclosing(*call, |node| {
-                        ast.kind(node) == "LogicalExpression"
-                            && !ast
-                                .all(node, |node| {
-                                    ast.kind(node) == "CallExpression"
-                                        && call_name(ast, node).as_deref() == Some("querySelector")
-                                        && argument(ast, node, 0).is_some_and(|node| {
-                                            literal(ast, node, &json!("textarea"))
-                                        })
-                                })
-                                .is_empty()
-                    })
-                    .is_some()
-        })
-        .collect::<Vec<_>>();
-    for action in focus_actions {
-        let scope_read = unique(
-            visibility
-                .iter()
-                .copied()
-                .filter(|call| function(ast, *call) == function(ast, action))
-                .collect(),
-            "Native terminal focus scope is unavailable",
-        )?;
-        let scope = need(
-            ast.child(callee(ast, scope_read).unwrap(), "object"),
-            "Native terminal focus scope is unavailable",
-        )?;
-        changes.push(replace(
-            ast,
-            action,
-            format!("{RUNTIME}.focus({})", ast.text(scope)),
-        ));
-    }
     let open_start = body_start(ast, open_function)?;
     let open_scope = need(
         ast.array(open_function, "params").first().copied(),
@@ -986,13 +901,55 @@ fn terminal_api(ast: &Ast) -> Result<Option<String>, ApiError> {
         start: end,
         end,
         text: format!(
-            ";{RUNTIME}.registerLaunch({},{},{});",
+            ";{RUNTIME}.registerLaunch({},{});",
             ast.text(ast.child(open_function, "id").unwrap_or(opener)),
-            ast.text(available),
             ast.text(*tab_type)
         ),
     });
     Ok(Some(edits(&ast.source, changes)?))
+}
+
+// TerminalPanel consumes Codex's own focus request. Only redirect its panel state reads.
+fn terminal_focus(ast: &Ast) -> Result<Option<String>, ApiError> {
+    if !ast.source.contains("data-codex-terminal")
+        || !ast.source.contains("right-panel")
+        || !ast.exports().contains_key("TerminalPanel")
+    {
+        return Ok(None);
+    }
+    let area = unique(
+        ast.all(ast.root, |node| literal(ast, node, &json!("right-panel"))),
+        "Native terminal focus area is unavailable",
+    )?;
+    let check = need(
+        ast.enclosing(area, |node| {
+            ast.kind(node) == "LogicalExpression" && ast.field(node, "operator") == "&&"
+        }),
+        "Native terminal focus condition is unavailable",
+    )?;
+    let visibility = need(
+        ast.child(check, "left")
+            .filter(|node| call_name(ast, *node).as_deref() == Some("get"))
+            .and_then(|read| argument(ast, read, 0)),
+        "Native terminal focus visibility is unavailable",
+    )?;
+    let callback = need(
+        function(ast, check),
+        "Native terminal focus callback is unavailable",
+    )?;
+    let active = unique(
+        ast.all(callback, |node| member(ast, node, "activeTab$")),
+        "Native terminal focus controller is unavailable",
+    )?;
+    let controller = ast.child(active, "object").unwrap();
+    Ok(Some(edits(
+        &ast.source,
+        vec![
+            replace(ast, visibility, format!("{RUNTIME}.open$")),
+            replace(ast, area, format!("({RUNTIME}.panelId+\"-panel\")")),
+            replace(ast, controller, format!("{RUNTIME}.controller")),
+        ],
+    )?))
 }
 
 fn renderer(ast: &Ast) -> Result<Option<String>, ApiError> {
@@ -1319,6 +1276,7 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
 pub fn candidate(source: &str) -> bool {
     [
         "toggleTerminal",
+        "data-codex-terminal",
         "panelId",
         WORKSPACE_LAYOUT,
         "data-app-shell-tab-panel-controller",
@@ -1343,6 +1301,8 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
     }
     let ast = context.ast(module)?;
     let changed = if let Some(changed) = terminal_api(&ast)? {
+        Some(changed)
+    } else if let Some(changed) = terminal_focus(&ast)? {
         Some(changed)
     } else if let Some(changed) = controller(&ast)? {
         Some(changed)
