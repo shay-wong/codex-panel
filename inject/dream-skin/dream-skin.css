@@ -1016,12 +1016,39 @@ html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) > di
 
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions { overflow: visible !important; }
 
-/* Preserve the native row height and interaction styles while tinting its surface. */
+/* The native list offsets its icon column with unequal outer margins.
+   Align the painted rows with the utility bar and keep the gutter clickable. */
+html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"])
+  [class*="--composer-suggestion-inline-inset"]:has(.group\/home-suggestions .ps-6 > .group\/home-suggestion-list-item) {
+  margin-inline: var(--home-composer-inline-inset);
+}
+
+html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"])
+  .group\/home-suggestions .ps-6:has(> .group\/home-suggestion-list-item) {
+  padding-inline-start: 0;
+  --ds-suggestion-inset: var(--spacing);
+
+  & .group\/home-suggestion-list-item .w-full.text-size-chat[class~="gap-1.5"] {
+    padding-inline-start: var(--padding-toolbar);
+  }
+}
+
+/* Inset only the paint, leaving the native row height and hit area intact. */
 :where(html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions)
   .group\/home-suggestion-list-item {
+  isolation: isolate;
   border-radius: 16px;
-  background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .56));
-  box-shadow: inset 0 0 0 1px rgb(var(--ds-muted-rgb) / .18);
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: var(--ds-suggestion-inset, 0) 0;
+    z-index: -1;
+    pointer-events: none;
+    border-radius: inherit;
+    background-color: rgb(var(--ds-panel-rgb) / var(--ds-upload-panel-alpha, .56));
+    box-shadow: inset 0 0 0 1px rgb(var(--ds-muted-rgb) / .18);
+  }
 }
 
 html[data-dream-skin="active"] [role="main"]:has([data-testid="home-icon"]) .group\/home-suggestions button[aria-labelledby] {
@@ -1561,14 +1588,12 @@ html[data-dream-skin="active"] [data-local-conversation-final-assistant="true"]:
 
 html[data-dream-skin="active"] .thread-scroll-container
   [data-response-annotation-conversation][data-response-annotation-target] {
-  margin-block: 4px 10px !important;
   color: var(--ds-text) !important;
 }
 
 html[data-dream-skin="active"] .thread-scroll-container
   [data-local-conversation-final-assistant]
   [data-response-annotation-conversation][data-response-annotation-target] {
-  margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
   background: transparent !important;
@@ -1603,6 +1628,12 @@ html[data-dream-skin="active"] .thread-scroll-container
   backdrop-filter: var(--ds-message-blur) !important;
 }
 
+/* Keep Codex's opaque backing behind transparent pixels in viewed images. */
+html[data-dream-skin="active"] .thread-scroll-container
+  [data-horizontal-scroll] [class^="thumbnail-"] button[class*="frame-"] {
+  --color-surface-secondary: var(--app-color-background-surface-under);
+}
+
 /* Collapsed activity summaries sit outside the expanded result's message surface. */
 html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-container
   :is([class~="group/activity-header"], [data-turn-disclosure-button]) {
@@ -1610,7 +1641,6 @@ html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-containe
   --color-text-tertiary: var(--ds-activity-text);
 
   &:not([data-local-conversation-item-target-ids] *, [data-turn-disclosure-button] *) {
-    padding: 2px 8px;
     border-radius: 8px;
     background-color: rgb(var(--ds-panel-rgb) / var(--ds-message-alpha));
     background-image: var(--ds-message-paper, none);
@@ -1618,21 +1648,30 @@ html[data-dream-skin="active"][data-dream-shell="light"] .thread-scroll-containe
   }
 }
 
+/* Codex now renders spacing as classes. Keep the native steps gap above
+   the card so only the card padding surrounds the command list. */
 html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids] {
+  [data-local-conversation-item-target-ids]:has(> :is([data-spacing="activity"], [class*="indented-"][class*="steps-"])) {
   margin-block-start: calc(var(--spacing) * 3);
+
+  & > :is([data-spacing="activity"], [class*="indented-"][class*="steps-"]) {
+    padding-block-start: 0;
+
+    &::before {
+      inset-block-start: 0;
+    }
+  }
 }
 
+/* A single command has a flush wrapper. Its Shell body supplies the gap
+   instead of a steps list. Keep it inside when the card owns the header. */
 html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
-  > [data-spacing="activity"] {
-  padding-block-start: 0;
-}
+  [data-local-conversation-item-target-ids]:has([data-testid="exec-shell-body"].pt-3):not(:has([class~="group/activity-header"])) {
+  margin-block-start: calc(var(--spacing) * 3);
 
-html[data-dream-skin="active"] .thread-scroll-container
-  [class~="group/activity-header"] + div > [data-spacing="item"] > [data-local-conversation-item-target-ids]
-  > [data-spacing="activity"]::before {
-  inset-block-start: 0;
+  & [data-testid="exec-shell-body"].pt-3 {
+    padding-block-start: 0;
+  }
 }
 
 /* Search routes ship an opaque sticky band and input surface. Keep the
