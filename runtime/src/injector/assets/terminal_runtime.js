@@ -40,7 +40,7 @@ function createBottomTerminalRuntime(layout = 'bottom') {
         if (from !== to) moveTerminals(scope, from, to);
       }
     },
-    configureView(config) { view ??= config; },
+    configureView(config) { view ??= { ...config, BottomSlot: config.React.createContext(null) }; },
     registerLaunch(callback, type) { launch = callback; terminalType = type; },
     setBottomOpen(scope, open) {
       scope.set(api.bottomOpen$, open);
@@ -50,9 +50,14 @@ function createBottomTerminalRuntime(layout = 'bottom') {
       if (api.enabled) api.setBottomOpen(scope, open);
       else controllerConfig.rightSetOpen(scope, open);
     },
-    wrap(scope, children) {
-      api.trackScope(scope);
-      return view && api.bottomController ? view.React.createElement(Workspace, { scope }, children) : children;
+    wrap(retained, children) {
+      return view && api.bottomController ? view.React.createElement(Workspace, { retained }, children) : children;
+    },
+    withRetainedPane(pane, PaneContext) {
+      const { React, BottomSlot } = view;
+      return React.createElement(React.Fragment, null, pane,
+        React.createElement(BottomSlot.Consumer, null, slot =>
+          slot && React.createElement(PaneContext.Provider, { value: slot }, pane)));
     },
   };
   function isTerminal(tab) { return tab != null && (legacy ? legacy.isTerminalTab(tab) : tab.tabType.kind === terminalType?.kind); }
@@ -83,15 +88,32 @@ function createBottomTerminalRuntime(layout = 'bottom') {
       else api.setOpen(scope, true);
     }
   }
-  function Workspace({ scope, children }) {
-    const { React, Renderer, Resizer, useSignal } = view;
+  function Workspace({ retained, children }) {
+    const { React, BottomSlot } = view;
+    const [container, setContainer] = React.useState(null);
+    const attach = React.useCallback(node => { if (node) setContainer(node); }, []);
+    const slot = React.useMemo(() => ({
+      container, pane: React.createElement(BottomTerminal, { container }),
+    }), [container]);
+    return React.createElement('div', {
+      ref: attach, 'data-codex-panel-terminal-workspace': '',
+      style: { display: 'flex', flexDirection: 'column', flex: '1 1 0', minHeight: 0, minWidth: 0 },
+    }, React.createElement('div', { style: { display: 'flex', flex: '1 1 0', minHeight: 0, minWidth: 0 } },
+      retained ? React.createElement(BottomSlot.Provider, { value: slot }, children) : children),
+    !retained && slot.pane);
+  }
+  function BottomTerminal({ container }) {
+    const { React, Renderer, Resizer, useSignal, useScope } = view;
+    const scope = useScope();
     useSignal(api.layout$);
     const open = useSignal(api.bottomOpen$), height = useSignal(api.height$);
-    const ref = React.useRef(null);
-    React.useLayoutEffect(() => {
+    // Like Codex's Activity boundary, keep the scope registered until eviction,
+    // including while hidden so layout changes still move its existing tabs.
+    React.useInsertionEffect(() => {
       scopes.add(scope);
       return () => { scopes.delete(scope); };
     }, [scope]);
+    if (!api.enabled || !open) return null;
     const button = (label, path, onClick) => React.createElement('button', {
       type: 'button', title: label, 'aria-label': label, onClick,
       className: 'flex size-7 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-surface-hover hover:text-default no-drag',
@@ -99,19 +121,15 @@ function createBottomTerminalRuntime(layout = 'bottom') {
     const actions = React.createElement('div', { className: 'flex h-full items-center gap-1 px-1' },
       button('新建终端', 'M12 5v14M5 12h14', () => { void launch(scope, undefined, { forceNew: true }); }),
       button('收起终端', 'M5 9l7 7 7-7', () => api.setOpen(scope, false)));
-    return React.createElement('div', {
-      ref, 'data-codex-panel-terminal-workspace': '',
-      style: { display: 'flex', flexDirection: 'column', flex: '1 1 0', minHeight: 0, minWidth: 0 },
-    }, React.createElement('div', { style: { display: 'flex', flex: '1 1 0', minHeight: 0, minWidth: 0 } }, children),
-    api.enabled && open && React.createElement('section', {
+    return React.createElement('section', {
       'data-codex-panel-bottom-terminal': '', 'data-app-shell-focus-area': 'bottom-panel', 'aria-label': '终端',
       onFocusCapture: () => controllerConfig.focus(scope, 'bottom-panel'),
       style: { position: 'relative', display: 'flex', flexDirection: 'column', height, maxHeight: '70%', minHeight: 120, minWidth: 0, flexShrink: 0, borderTop: '1px solid var(--color-border-default,rgba(128,128,128,.2))', background: 'var(--app-shell-panel-background,var(--color-surface))' },
     }, React.createElement(Resizer, {
       edge: 'top', ariaLabel: '调整终端高度', currentSize: height, getCurrentSize: () => scope.get(api.height$),
-      defaultSize: 260, minimumSize: 120, maximumSize: Math.max(120, (ref.current?.clientHeight ?? 700) * .7),
+      defaultSize: 260, minimumSize: 120, maximumSize: Math.max(120, (container?.clientHeight ?? 700) * .7),
       setSize: value => scope.set(api.height$, value), extendIntoToolbar: false, indicatorVisibility: 'hover',
-    }), React.createElement(Renderer, { controller: api.bottomController, isVisible: true, showTabStrip: true, headerHeight: 'toolbar', afterList: actions })));
+    }), React.createElement(Renderer, { controller: api.bottomController, isVisible: true, showTabStrip: true, headerHeight: 'toolbar', afterList: actions }));
   }
   return api;
 }

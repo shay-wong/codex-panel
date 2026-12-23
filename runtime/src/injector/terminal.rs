@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const RUNTIME: &str = "globalThis.__codexPanelBottomTerminalV1__";
 const MARKER: &str = "/* codex-panel-bottom-terminal */";
 const WORKSPACE_LAYOUT: &str = "data-app-shell-workspace-layout";
+const SHARED_FRAME: &str = "data-app-shell-shared-local-frame";
 
 fn failure(message: &str) -> ApiError {
     ApiError::new(422, "NATIVE_TERMINAL", message)
@@ -1039,6 +1040,52 @@ fn vertical_resizer(ast: &Ast, function: Id) -> bool {
         }).is_empty()
 }
 
+// Reuse the same per-route portal element (including its active flag) in a second
+// provider. Codex owns the retained views, their keys and their eviction policy.
+fn retained_pane(ast: &Ast) -> Result<Option<String>, ApiError> {
+    if !ast.source.contains(SHARED_FRAME) || !ast.source.contains("retainWorkspacePane") {
+        return Ok(None);
+    }
+    let message = "Native retained workspace pane is unavailable";
+    let pane = unique(
+        calls(ast, ast.root)
+            .into_iter()
+            .filter(|call| {
+                argument(ast, *call, 1).is_some_and(|props| ast.property(props, "active").is_some())
+                    && ast.parent(*call).is_some_and(|guard| {
+                        ast.kind(guard) == "LogicalExpression"
+                            && ast.field(guard, "operator") == "&&"
+                            && ast
+                                .child(guard, "left")
+                                .is_some_and(|node| member(ast, node, "sharesLocalFrame"))
+                    })
+            })
+            .collect(),
+        message,
+    )?;
+    let component = ast.value(need(argument(ast, pane, 0), message)?);
+    let context = unique(
+        calls(ast, component)
+            .into_iter()
+            .filter(|call| call_name(ast, *call).as_deref() == Some("useContext"))
+            .filter_map(|call| argument(ast, call, 0))
+            .collect(),
+        message,
+    )?;
+    Ok(Some(edits(
+        &ast.source,
+        vec![replace(
+            ast,
+            pane,
+            format!(
+                "{RUNTIME}.withRetainedPane({},{})",
+                ast.text(pane),
+                ast.text(context)
+            ),
+        )],
+    )?))
+}
+
 fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, ApiError> {
     if !ast.source.contains(WORKSPACE_LAYOUT) {
         return Ok(None);
@@ -1157,6 +1204,19 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
         "Native workspace scope is unavailable",
     )?;
     let scope = workspace_scope(ast, root, container, observed_scope)?;
+    let retained = if ast.source.contains("retainWorkspacePane") {
+        let flag = unique(
+            calls(ast, root)
+                .into_iter()
+                .filter_map(|call| argument(ast, call, 1))
+                .filter_map(|props| ast.property_value(props, "retainOnCollapse"))
+                .collect(),
+            "Native workspace retention flag is unavailable",
+        )?;
+        ast.text(flag)
+    } else {
+        "false"
+    };
     let signal_read = unique(
         calls(ast, ast.root)
             .into_iter()
@@ -1235,11 +1295,12 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
     let (_, (resizer_module, resizer_node)) = resizers.into_iter().next().unwrap();
     let require_name = "panelTerminalRequire";
     let configure = format!(
-        "{RUNTIME}.configureView({{React:{},Renderer:{},Resizer:{},useSignal:{}}});",
+        "{RUNTIME}.configureView({{React:{},Renderer:{},Resizer:{},useSignal:{},useScope:()=>{}}});",
         react(ast, root)?,
         imported(context, module, native_renderer, require_name)?,
         imported(context, &resizer_module, resizer_node, require_name)?,
-        ast.text(callee(ast, signal_read).unwrap())
+        ast.text(callee(ast, signal_read).unwrap()),
+        ast.text(ast.value(scope))
     );
     let start = body_start(ast, ast.root)?;
     let root_start = body_start(ast, root)?;
@@ -1263,11 +1324,7 @@ fn shell(ast: &Ast, module: &str, context: &Context) -> Result<Option<String>, A
             replace(
                 ast,
                 container,
-                format!(
-                    "{RUNTIME}.wrap({},{})",
-                    ast.text(scope),
-                    ast.text(container)
-                ),
+                format!("{RUNTIME}.wrap({retained},{})", ast.text(container)),
             ),
         ],
     )?))
@@ -1279,6 +1336,7 @@ pub fn candidate(source: &str) -> bool {
         "data-codex-terminal",
         "panelId",
         WORKSPACE_LAYOUT,
+        SHARED_FRAME,
         "data-app-shell-tab-panel-controller",
     ]
     .iter()
@@ -1307,6 +1365,8 @@ pub fn rewrite(source: &str, module: &str, context: &Context) -> Result<Option<S
     } else if let Some(changed) = controller(&ast)? {
         Some(changed)
     } else if let Some(changed) = shell(&ast, module, context)? {
+        Some(changed)
+    } else if let Some(changed) = retained_pane(&ast)? {
         Some(changed)
     } else {
         renderer(&ast)?
