@@ -464,9 +464,10 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("codexStatus")?.textContent).toBe("连接已就绪");
   expect(document.getElementById("embeddedStatus")?.textContent).toBe("可以打开");
 
-  const runtimeRestartNotice = () => screen.queryByText(/当前 Codex 进程与 Panel 的 Fast \/ Ultrafast 启动配置不一致/);
-  await publish({ ultrafastRestartRequired: true });
-  expect(runtimeRestartNotice()).toBeTruthy();
+  const runtimeRestartNotice = () => screen.queryByText(/Codex 仍在使用旧版 Panel 的启动方式，可能影响内置浏览器/);
+  await publish({ ultrafastRestartRequired: true, bundledCua: true });
+  expect(runtimeRestartNotice()?.textContent).not.toContain("Fast");
+  expect(runtimeRestartNotice()?.textContent).toContain("重启会中断正在运行的任务");
   expect(screen.getByText(/Codex 自动检查更新 设置已保存/)).toBeTruthy();
   current.codexRestartReminder = null;
   await publish({ phase: "waiting", ultrafastRestartRequired: false });
@@ -487,9 +488,10 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(invoke).toHaveBeenCalledWith("restart_codex");
   await publish({ ultrafastRestartRequired: false });
   expect(runtimeRestartNotice()).toBeNull();
-  await publish({ ultrafastRestartRequired: true });
+  await publish({ ultrafastRestartRequired: true, bundledCua: false });
+  expect(screen.getByText(/Fast \/ Ultrafast 的启动配置尚未生效/).textContent).not.toContain("内置浏览器");
   await publish({ phase: "waiting", ultrafastRestartRequired: false });
-  expect(runtimeRestartNotice()).toBeNull();
+  expect(screen.queryByText(/Fast \/ Ultrafast 的启动配置尚未生效/)).toBeNull();
   await publish({ phase: "running" });
 
   await click(button("openCodex"));

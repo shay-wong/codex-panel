@@ -81,7 +81,7 @@ macOS 上 Codex 更新后，连接端口可用时 Panel 自动重连；启动参
 
 使用 Panel 补充的速度菜单时，各草稿独立选档。首条消息沿用该草稿的选择，创建会话后再保存。刷新窗口会清除未发送草稿的临时档位。
 
-macOS 宿主内置电脑操作组件时，升级后需完全退出并重新启动宿主。Panel 沿用原生会话核心和按会话准备的模型目录。若原生菜单没有速度选项，Panel 通过宿主桥接提供按会话隔离的 Fast / Ultrafast 菜单。较旧的宿主仍可能提示「重启 Codex」以加载 CLI 适配。[Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
+在内置电脑操作组件的 macOS 版 Codex 中，如果当前进程仍使用旧版 Panel 的启动方式，Panel 会提示内置浏览器可能受影响。请等任务完成后再重启 Codex。Panel 沿用原生会话核心和按会话准备的模型目录。若原生菜单没有速度选项，Panel 通过宿主桥接提供按会话隔离的 Fast / Ultrafast 菜单。旧版 Codex 需要重启才能加载速度配置时，提示会写明 Fast / Ultrafast。[Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
 
 自定义 API 发送限制开关在重新连接已安装模块映射的窗口时，会重新识别输入框脚本并保留适配。
 

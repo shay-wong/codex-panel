@@ -154,6 +154,7 @@ struct LauncherSnapshot {
     open_request_pending: bool,
     embedded_visible: bool,
     dream_skin_palette: Option<serde_json::Value>,
+    bundled_cua: bool,
     ultrafast_restart_required: bool,
     ultrafast_unavailable_reason: Option<&'static str>,
     thread_tabs_phase: String,
@@ -202,6 +203,8 @@ struct RendererStatus {
     page_visible: bool,
     #[serde(default)]
     dream_skin_palette: Option<serde_json::Value>,
+    #[serde(default)]
+    bundled_cua: bool,
     #[serde(default)]
     ultrafast_restart_required: Option<bool>,
     #[serde(default)]
@@ -680,6 +683,7 @@ impl LauncherState {
                 open_request_pending: false,
                 embedded_visible: false,
                 dream_skin_palette: None,
+                bundled_cua: false,
                 ultrafast_restart_required: false,
                 ultrafast_unavailable_reason: ultrafast_unavailable_reason(cfg!(target_os = "windows"), None),
                 thread_tabs_phase: "waiting".into(),
@@ -2094,6 +2098,7 @@ fn signal_pending_panel_open(app: &AppHandle, state: &Arc<LauncherState>) -> Res
 }
 
 fn reset_native_adapters_status(snapshot: &mut LauncherSnapshot) {
+    snapshot.bundled_cua = false;
     snapshot.ultrafast_restart_required = false;
     snapshot.native_adapters_phase = "waiting".into();
     snapshot.native_adapters_message.clear();
@@ -2122,8 +2127,10 @@ fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: Rend
         return;
     }
     if !status.ready {
+        snapshot.bundled_cua = false;
         snapshot.ultrafast_restart_required = false;
     } else if let Some(restart_required) = status.ultrafast_restart_required {
+        snapshot.bundled_cua = status.bundled_cua;
         snapshot.ultrafast_restart_required = restart_required;
     }
     // 连接事件不携带更新字段；只有完整查询或真实断连才能替换更新状态。
@@ -2233,7 +2240,9 @@ fn monitor_renderer_readiness(
             } else if status.ready {
                 snapshot.phase != "running"
                     || snapshot.open_signal_pid != Some(pid)
-                    || status.ultrafast_restart_required.is_some_and(|required| required != snapshot.ultrafast_restart_required)
+                    || status.ultrafast_restart_required.is_some_and(|required| {
+                        required != snapshot.ultrafast_restart_required || status.bundled_cua != snapshot.bundled_cua
+                    })
                     || (status.thread_tabs_ready && snapshot.thread_tabs_phase != "ready")
                     || snapshot.embedded_visible != status.page_visible
                     || snapshot.dream_skin_palette != status.dream_skin_palette
@@ -2352,6 +2361,7 @@ fn send_injector_control_request(
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             applying_native_adapters: result.and_then(|value| value.get("applyingNativeAdapters")).and_then(serde_json::Value::as_bool).unwrap_or(false),
+            bundled_cua: result.and_then(|value| value.get("bundledCua")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             ultrafast_restart_required: result.and_then(|value| value.get("ultrafastRestartRequired")).and_then(serde_json::Value::as_bool),
             codex_update_native_ready: result.and_then(|value| value.get("codexUpdateNativeReady")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             codex_update_native_downloading: result.and_then(|value| value.get("codexUpdateNativeDownloading")).and_then(serde_json::Value::as_bool).unwrap_or(false),
@@ -5264,6 +5274,7 @@ mod tests {
             open_request_pending: true,
             embedded_visible: false,
             dream_skin_palette: None,
+            bundled_cua: false,
             ultrafast_restart_required: false,
             ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),
@@ -5303,7 +5314,7 @@ mod tests {
         assert_eq!(snapshot.open_signal_pid, Some(42));
         assert!(!snapshot.embedded_visible);
         let heartbeat = serde_json::from_str::<super::LauncherEvent>(
-            r##"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true,"ultrafastRestartRequired":true,"dreamSkinPalette":{"id":"test-skin","colors":{"secondary":"#123456"},"overrides":{}}}}"##,
+            r##"{"launcherEvent":"managedStatus","panelManagedStatus":{"ready":true,"pageVisible":true,"threadTabsReady":true,"bundledCua":true,"ultrafastRestartRequired":true,"dreamSkinPalette":{"id":"test-skin","colors":{"secondary":"#123456"},"overrides":{}}}}"##,
         ).unwrap();
         let super::LauncherEvent::ManagedStatus { status } = heartbeat else {
             panic!("expected connection status");
@@ -5320,6 +5331,7 @@ mod tests {
         }
         assert_eq!(snapshot.phase, "running");
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["ultrafastRestartRequired"], true);
+        assert_eq!(serde_json::to_value(&snapshot).unwrap()["bundledCua"], true);
         let injected = RendererStatus { ready: true, page_visible: true, ..RendererStatus::default() };
         apply_renderer_status(&mut snapshot, 42, injected, false);
         assert!(snapshot.ultrafast_restart_required);
@@ -5381,6 +5393,7 @@ mod tests {
                 applying_native_adapters: false,
                 page_visible: true,
                 dream_skin_palette: None,
+                bundled_cua: false,
                 ultrafast_restart_required: Some(false),
                 codex_update_native_ready: false,
                 codex_update_native_downloading: false,
@@ -5423,6 +5436,7 @@ mod tests {
             open_request_pending: false,
             embedded_visible: true,
             dream_skin_palette: None,
+            bundled_cua: false,
             ultrafast_restart_required: true,
             ultrafast_unavailable_reason: None,
             thread_tabs_phase: "waiting".into(),

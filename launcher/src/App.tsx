@@ -29,6 +29,7 @@ export type LauncherSnapshot = {
   childPid: number | null;
   embeddedVisible: boolean;
   dreamSkinPalette?: DreamSkinPalette | null;
+  bundledCua?: boolean;
   ultrafastRestartRequired?: boolean;
   ultrafastUnavailableReason?: string | null;
   threadTabsPhase: string;
@@ -144,7 +145,7 @@ export function App() {
   const [ultrafastChoice, setUltrafastChoice] = useState<boolean | null>(null);
   const [restartReminder, setRestartReminder] = useState("");
   const [restartReminderDismissed, setRestartReminderDismissed] = useState(false);
-  const [ultrafastRestartDismissed, setUltrafastRestartDismissed] = useState(false);
+  const [dismissedCoreRestart, setDismissedCoreRestart] = useState("");
   const [modelContextOpen, setModelContextOpen] = useState(false);
   const [usageSettingsOpen, setUsageSettingsOpen] = useState(false);
   const [workflowUrl, setWorkflowUrl] = useState("");
@@ -168,13 +169,19 @@ export function App() {
   const hasProcess = snapshot.childPid !== null && snapshot.childPid !== undefined;
   const ready = snapshot.phase === "running";
   const ultrafastUnavailableReason = snapshot.ultrafastUnavailableReason;
-  const ultrafastNeedsRestart = ready && snapshot.ultrafastRestartRequired && !ultrafastUnavailableReason;
+  const needsCoreRestart = ready && snapshot.ultrafastRestartRequired;
+  let coreRestart = "";
+  if (needsCoreRestart && snapshot.bundledCua) {
+    coreRestart = "Codex 仍在使用旧版 Panel 的启动方式，可能影响内置浏览器。";
+  } else if (needsCoreRestart && !ultrafastUnavailableReason) {
+    coreRestart = "Fast / Ultrafast 的启动配置尚未生效。";
+  }
   const showSavedRestartReminder = restartReminder && !restartReminderDismissed
     && (restartReminder !== "Ultrafast" || !ultrafastUnavailableReason);
-  const showUltrafastRestartNotice = ultrafastNeedsRestart && !ultrafastRestartDismissed;
+  const showCoreRestart = coreRestart && coreRestart !== dismissedCoreRestart;
   const restartNotice = [
     showSavedRestartReminder && `${restartReminder} 设置已保存。`,
-    showUltrafastRestartNotice && "当前 Codex 进程与 Panel 的 Fast / Ultrafast 启动配置不一致，可能影响内置浏览器。",
+    showCoreRestart && coreRestart,
   ].filter(Boolean).join(" ");
   const sidebarLayoutFailure = snapshot.nativeAdaptersFeatures?.find(feature =>
     feature.feature === "sidebarLayout" && feature.phase === "failed"
@@ -237,8 +244,8 @@ export function App() {
   }, [needsRestart]);
 
   useEffect(() => {
-    if (!ultrafastNeedsRestart) setUltrafastRestartDismissed(false);
-  }, [ultrafastNeedsRestart]);
+    if (!coreRestart) setDismissedCoreRestart("");
+  }, [coreRestart]);
 
   function acceptState(next: LauncherState) {
     setState(next);
@@ -275,7 +282,7 @@ export function App() {
     window.__TAURI__.event.listen("launcher-window-opened", () => {
       if (cancelled) return;
       setRestartReminderDismissed(false);
-      setUltrafastRestartDismissed(false);
+      setDismissedCoreRestart("");
       window.__TAURI__.core.invoke<LauncherState>("launcher_ui_state").then(next => {
         if (!cancelled) acceptState(next);
       }).catch(cause => { if (!cancelled) setError(String(cause)); });
@@ -516,7 +523,7 @@ export function App() {
             <Button size="2" variant="soft" {...actionProps("restart_codex", savingPreference)}>立即重启 Codex</Button>
             <Button size="2" variant="outline" onClick={() => {
               if (showSavedRestartReminder) setRestartReminderDismissed(true);
-              if (showUltrafastRestartNotice) setUltrafastRestartDismissed(true);
+              if (showCoreRestart) setDismissedCoreRestart(coreRestart);
             }}>稍后</Button>
           </Flex>
         </Box>

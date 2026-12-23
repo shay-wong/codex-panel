@@ -668,9 +668,9 @@ Codex 自带速度选项时，由它管理选择，无需另写 Panel 偏好文�
 
 速度读取和保存的请求期限为 9 秒，界面最多等待 10 秒。
 
-On macOS hosts with bundled computer use, fully quit and reopen the host after upgrading. If Panel reconnects to a window still using the old proxy, use **Restart Codex**. The host launches its own session core for browser automation. Per-thread catalogs and the host-bridge speed picker remain active, with saved choices isolated by thread. If you send immediately after changing the speed, only that thread waits for the selection to be saved. Older hosts may prompt for a restart to load the CLI proxy.
+On macOS hosts with built-in computer use, Panel warns that the built-in browser may be affected if Codex still runs through the old Panel proxy. Wait for running tasks to finish, then choose **Restart Codex**. If you use [shared sessions](shared-sessions.md), copy and run the shared CLI command again after Panel reconnects. The host launches its own session core for browser automation. Per-thread catalogs and the host-bridge speed picker remain active, with saved choices isolated by thread. If you send immediately after changing the speed, only that thread waits for the selection to be saved. On older hosts, the restart prompt mentions Fast / Ultrafast when the speed settings still need to load.
 
-macOS 宿主内置电脑操作组件时，升级后需完全退出并重新启动宿主。若重连的窗口仍使用旧代理，启动器会提示「重启 Codex」。重启后宿主直接启动原生会话核心，供内置浏览器自动化使用。按会话准备模型目录和宿主桥接速度菜单均保留，已保存的档位按会话隔离。切换速度后立即发送时，只有当前会话会等待档位保存。旧版宿主仍可能提示重启以加载 CLI 代理。
+在内置电脑操作组件的 macOS 版 Codex 中，如果当前进程仍使用旧版 Panel 代理，启动器会提示内置浏览器可能受影响。请等任务完成后再点「立即重启 Codex」。如果正在使用[共享会话](shared-sessions.md)，等 Panel 重连后重新复制并执行共享 CLI 命令。重启后宿主直接启动原生会话核心，供内置浏览器自动化使用。按会话准备模型目录和宿主桥接速度菜单均保留，已保存的档位按会话隔离。切换速度后立即发送时，只有当前会话会等待档位保存。旧版宿主需要重启才能加载速度配置时，提示会写明 Fast / Ultrafast。
 
 The adapter replaces recognized native modules in memory without modifying the installed application. An unsupported client structure leaves native behavior intact and reports the unavailable adapter in the log.
 

@@ -1212,6 +1212,17 @@ async fn native_adapters(
     drop(handler);
 }
 
+fn set_core_restart_status(
+    status: &mut Value,
+    environment: &Environment,
+    check: Option<(Instant, bool)>,
+) {
+    // 内置电脑操作组件的宿主只在仍经旧代理启动时需要重启。
+    status["bundledCua"] = json!(environment.bundled_cua);
+    status["ultrafastRestartRequired"] =
+        json!(status["ready"] == true && check.is_some_and(|(_, required)| required));
+}
+
 async fn managed_status(
     targets: &BTreeMap<String, Target>,
     hash: &str,
@@ -2098,8 +2109,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                         }else{control_action(&request.value,&targets,&hash,options.startup_token.as_deref(),&updates,&update_checks,environment.preferences_file.as_deref()).await};
                     if request.value["action"] == "status" {
                         if let Ok(status) = result.as_mut() {
-                            status["ultrafastRestartRequired"] = json!(status["ready"] == true
-                                && ultrafast_check.is_some_and(|(_, required)| required));
+                            set_core_restart_status(status, &environment, ultrafast_check);
                         }
                     }
                     #[cfg(windows)]
@@ -2197,7 +2207,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                         } else {
                             ultrafast_check = None;
                         }
-                        status["ultrafastRestartRequired"] = json!(ultrafast_check.is_some_and(|(_, required)| required));
+                        set_core_restart_status(&mut status, &environment, ultrafast_check);
                         emit("managedStatus",json!({"panelManagedStatus":status}));
                         if !options.watch {if targets.is_empty(){return Err(ApiError::new(409,"PANEL_INJECTION","No compatible Codex main window could be injected"));}break;}
                     },

@@ -83,7 +83,7 @@ Enable **Preferences → Models & advanced → 显示 Fast / Ultrafast 选项** 
 
 In Panel’s speed menu, each draft has its own selection. The first message uses that speed and Panel saves it when the thread is created. Reloading the window clears speed choices for unsent drafts.
 
-On macOS with bundled computer use, restart the host after upgrading. Panel keeps the native session core and per-thread catalog. When the native menu has no speed choices, Panel uses the host bridge for a per-thread Fast / Ultrafast picker. Older hosts may offer **Restart Codex** to load the CLI integration. [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
+On macOS with built-in computer use, Panel warns if Codex still uses the old Panel launcher and browser automation may be affected. Wait for running tasks to finish before restarting Codex. Panel keeps the native session core and per-thread catalog. When the native menu has no speed choices, Panel uses the host bridge for a per-thread Fast / Ultrafast picker. Older hosts may prompt you to restart Codex to apply Fast / Ultrafast settings. [Fast / Ultrafast](docs/fork-capabilities.md#custom-provider-ultrafast)
 
 The custom-provider send-limit switch retains its adapter when reconnecting to a window whose composer already loads through a module mapping.
 
