@@ -143,7 +143,6 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     predicateWrites: 0,
     predicateMs: 0,
     navigationEvents: 0,
-    safetyPasses: 0,
     analysisRuns: 0,
     analysisCacheHits: artAnalysis ? 1 : 0,
     firstEnsureMs: null,
@@ -413,7 +412,12 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
   const opacityAlpha = (opacity) =>
     typeof opacity === "number" && opacity >= 0 && opacity <= 100 ? opacity / 100 : null;
 
-  const applyTheme = (root, shell) => {
+  const resolvePreferredAccent = (root) =>
+    userColors.accent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
+  const followsNativeAccent = () => THEME.followNativeAccent && !userColors.accent;
+  let appliedAccent;
+  const applyTheme = (root, shell, preferredAccent = resolvePreferredAccent(root)) => {
+    appliedAccent = preferredAccent;
     const declaredColors = THEME.colors && typeof THEME.colors === "object" ? THEME.colors : {};
     const legacyPalette = THEME.palette && typeof THEME.palette === "object" ? THEME.palette : {};
     // macOS themes use the full `colors` contract; older Windows themes used
@@ -502,7 +506,6 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
       root.style.removeProperty("--ds-sidebar-text");
       root.style.removeProperty("--ds-sidebar-muted");
     }
-    const preferredAccent = userColors.accent ?? (THEME.followNativeAccent ? nativeComposerAccent(root) : null);
     const accent = preferredAccent ?? pick("accent");
     const accentAlt = userColors.accentAlt ?? preferredAccent
       ?? (explicit.has("accentAlt") ? pick("accentAlt") : (explicit.has("accent") ? accent : adaptive.accentAlt));
@@ -715,24 +718,31 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
   installStyle();
 
   const applyRootState = (root) => {
-    metrics.rootPasses += 1;
     ensureStyle();
     const shell = resolvedShell();
+    const accent = resolvePreferredAccent(root);
+    if (root.getAttribute(SHELL_ATTR) === shell && appliedAccent === accent &&
+      root.getAttribute("data-dream-art-ready") === String(Boolean(artAnalysis))) return;
+    metrics.rootPasses += 1;
     setAttribute(root, "data-dream-skin", "active");
     setAttribute(root, SHELL_ATTR, shell);
     setStyleProperty(root, "--dream-skin-art", `url("${artUrl}")`);
-    applyTheme(root, shell);
+    applyTheme(root, shell, accent);
     applyArtMetadata(root);
     return shell;
   };
 
   // Codex 26.930 retains previous routes in the DOM. Their anchors must not
   // select the active scope or receive public theme-part markers.
+  let queryCache = null;
   const queryAll = (selector) => {
     if (!selector) return [];
+    if (queryCache?.has(selector)) return queryCache.get(selector);
     try {
-      return [...document.querySelectorAll(selector)]
+      const nodes = [...document.querySelectorAll(selector)]
         .filter((node) => !node.closest?.('[data-app-shell-active-page="false"]'));
+      queryCache?.set(selector, nodes);
+      return nodes;
     } catch { return []; }
   };
   const selectorHit = (key) => queryAll(selectorByKey.get(key)?.selector).length > 0;
@@ -840,13 +850,44 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
       composerBorderRestores.set(node, saved);
     }
   };
-  const resolvedMessageNodes = () => selectorNodes("message").map((node) => {
+  const resolvedMessageNode = (node) => {
     if (!node?.hasAttribute?.("data-local-conversation-user-anchor")) return node;
     // Only older bubbles without a native marker need the anchor lookup.
     return node.querySelector?.(
       '[class*="max-w-"][class*="rounded-2xl"][class*="text-start"]',
     ) ?? node;
-  });
+  };
+  const messageSelector = selectorByKey.get("message").selector;
+  const markedMessage = `[${PART_ATTR}="message"]`;
+  const messageChangeSelector = `${messageSelector}, ${markedMessage}`;
+  const messageAnchor = "[data-local-conversation-user-anchor]";
+  const messageAttributes = [
+    "data-message-author-role", "data-local-conversation-user-anchor",
+    "data-user-message-bubble", "data-local-conversation-final-assistant",
+  ];
+  // A virtualized row may be inserted, recycled or detached without changing the shell.
+  const refreshMessages = (root) => {
+    const desired = new Set();
+    if (root.isConnected && !root.closest('[data-app-shell-active-page="false"]')) {
+      if (root.matches(messageSelector)) desired.add(resolvedMessageNode(root));
+      for (const node of root.querySelectorAll(messageSelector)) {
+        if (!node.closest('[data-app-shell-active-page="false"]')) desired.add(resolvedMessageNode(node));
+      }
+    }
+    const previous = root.querySelectorAll(markedMessage);
+    for (const node of root.matches(markedMessage) ? [root, ...previous] : previous) {
+      if (desired.has(node)) continue;
+      node.removeAttribute(PART_ATTR);
+      partNodes.delete(node);
+      metrics.partWrites += 1;
+    }
+    for (const node of desired) {
+      if (node.hasAttribute(PART_ATTR)) continue;
+      node.setAttribute(PART_ATTR, "message");
+      partNodes.add(node);
+      metrics.partWrites += 1;
+    }
+  };
   const refreshParts = () => {
     metrics.partPasses += 1;
     const desired = new Map();
@@ -859,7 +900,7 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     addPart(desired, "main", [...selectorNodes("shell-main"), ...fallbackMainNodes()]);
     addPart(desired, "project-list", selectorNodes("project-selector"));
     addPart(desired, "thread", selectorNodes("thread-surface"));
-    addPart(desired, "message", resolvedMessageNodes());
+    addPart(desired, "message", selectorNodes("message").map(resolvedMessageNode));
     const composerNodes = [...selectorNodes("composer-chrome"), ...fallbackComposerNodes()];
     addPart(desired, "composer", composerNodes);
     addPart(desired, "composer-toolbar", [
@@ -997,11 +1038,20 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     if (!root) return;
     metrics.ensureCalls += 1;
     if (rootPass) applyRootState(root);
-    if (partPass) {
-      refreshParts();
-      refreshPredicates();
+    else if (partPass) ensureStyle();
+    // Parts, fallbacks and route checks share only this synchronous DOM snapshot.
+    if (partPass || scopePass) {
+      queryCache = new Map();
+      try {
+        if (partPass) {
+          refreshParts();
+          refreshPredicates();
+        }
+        if (scopePass) refreshScope();
+      } finally {
+        queryCache = null;
+      }
     }
-    if (scopePass) refreshScope();
   };
 
   const cleanup = () => {
@@ -1026,7 +1076,6 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     if (bodyReadyHandler && typeof document.removeEventListener === "function") {
       document.removeEventListener("DOMContentLoaded", bodyReadyHandler);
     }
-    if (state?.timer) clearInterval(state.timer);
     if (state?.scheduler?.timeout) clearTimeout(state.scheduler.timeout);
     if (analysisTimer) clearTimeout(analysisTimer);
     if (state?.mediaHandler && state?.mediaQuery) {
@@ -1081,18 +1130,66 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     // Navigation API emits no event. Keep verification scope and public parts
     // derived from the same post-mutation tree.
     const predicateClass = /main-surface|_MainContentSurface_|home-banners|_homeUtilityBar_|_ComposerHomeUtilityBar_|horizontal-scroll-fade-mask|group\/project-selector/;
+    const structuralClasses = (value) => String(value || "").split(/\s+/)
+      .filter((token) => predicateClass.test(token)).sort().join(" ");
+    const structureSelector = [
+      "main, aside, nav[aria-label], textarea, [role=main], [role=textbox], [contenteditable=true]",
+      "[data-codex-composer-root], [data-composer-footer-responsive], [class*='_ComposerLayoutFooter_'], [class*='_footer_']",
+      "[data-mention-list-scroll-area], input[type=text], [data-testid=theme-preview], [data-testid=image-preview-dismiss-area]",
+      "[data-anchor-positioning=native][data-placement], [data-app-shell-active-page]",
+      ...["header-tint", "home-icon", "home-banners", "home-utility", "game-source", "project-selector",
+        "thread-surface", "composer-chrome", "settings-panel", "appearance-radio", "overlay-dialog",
+        "overlay-menu", "overlay-popper"].map((key) => selectorByKey.get(key).selector),
+    ].join(", ");
+    const containsMatch = (node, selector) =>
+      node.matches(selector) || (node.firstElementChild && node.querySelector(selector));
     partObserver = new MutationObserver((records) => {
-      const changed = records.some((record) => {
-        // Terminal output only replaces text rows. The terminal mount still refreshes the skin.
-        if (record.type === "childList") return !record.target.closest("[data-codex-xterm] .xterm-rows");
-        const current = record.target.getAttribute(record.attributeName);
-        if (record.oldValue === current) return false;
-        if (record.attributeName !== "class") return true;
-        const structuralClasses = (value) => String(value || "").split(/\s+/)
-          .filter((token) => predicateClass.test(token)).sort().join(" ");
-        return structuralClasses(record.oldValue) !== structuralClasses(current);
+      const messages = new Set();
+      const watchAccent = followsNativeAccent();
+      let accentChanged = false;
+      const changed = records.some(({ type, target, addedNodes, removedNodes, attributeName, oldValue }) => {
+        if (type === "attributes") {
+          const current = target.getAttribute(attributeName);
+          if (oldValue === current) return false;
+          if (attributeName === "class") {
+            if (watchAccent && target.localName === "button" && target.classList.contains("bg-composer-primary") !==
+              (oldValue || "").split(/\s+/).includes("bg-composer-primary")) accentChanged = true;
+            return structuralClasses(oldValue) !== structuralClasses(current);
+          }
+          if (attributeName === "data-composer-appearance") {
+            accentChanged = true;
+            return false;
+          }
+          if (attributeName === "data-placement" || attributeName === "data-anchor-positioning") {
+            if (!target.parentElement?.matches('[role="dialog"][popover]')) return false;
+            return attributeName === "data-placement"
+              ? oldValue === null || current === null
+              : oldValue === "native" || current === "native";
+          }
+          if (!messageAttributes.includes(attributeName)) return true;
+          messages.add(target.closest(messageAnchor) ?? target);
+          return false;
+        }
+        const elements = [...removedNodes, ...addedNodes].filter((node) => node.nodeType === 1);
+        if (!elements.length || target.closest("[data-codex-xterm] .xterm-rows, [contenteditable=true]")) return false;
+        const anchor = target.closest(messageAnchor);
+        const inDialog = target.closest('[role="dialog"]');
+        for (const node of elements) {
+          if (containsMatch(node, structureSelector)) return true;
+          if (inDialog && containsMatch(node, "table")) return true;
+          if (watchAccent && containsMatch(node, "button.bg-composer-primary, [data-composer-appearance]")) {
+            accentChanged = true;
+          }
+          if (anchor) messages.add(anchor);
+          if (containsMatch(node, messageChangeSelector)) {
+            messages.add(node.closest(messageAnchor) ?? node);
+          }
+        }
+        return false;
       });
-      if (changed) scheduleEnsure({ scope: true, parts: true }, 80);
+      const root = watchAccent && (changed || accentChanged);
+      if (changed || root) scheduleEnsure({ root, scope: changed, parts: changed }, 80);
+      if (!changed) for (const node of messages) refreshMessages(node);
     });
   }
 
@@ -1107,7 +1204,7 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     ? window.navigation : null;
   const navigationHandler = navigationApi ? () => {
     metrics.navigationEvents += 1;
-    scheduleEnsure({ root: THEME.followNativeAccent && !userColors.accent, scope: true, parts: true }, 180);
+    scheduleEnsure({ root: followsNativeAccent(), scope: true, parts: true }, 180);
   } : null;
 
   window[STATE_KEY] = {
@@ -1128,7 +1225,6 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     },
     rootObserver,
     partObserver,
-    timer: null,
     scheduler,
     mediaQuery,
     mediaHandler,
@@ -1151,8 +1247,8 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     detectShellAppearance,
   };
   const firstEnsureStartedAt = now();
-  ensure({ root: true, parts: true });
-  const initialScope = refreshScope();
+  ensure({ root: true, parts: true, scope: true });
+  const initialScope = window[STATE_KEY].scope;
   metrics.firstEnsureMs = Number((now() - firstEnsureStartedAt).toFixed(3));
 
   const observeAttributes = (node) => {
@@ -1170,7 +1266,8 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
       attributeFilter: [
         "class", "role", "data-testid", "data-app-shell-main-surface",
         "data-app-shell-active-page", "data-codex-composer-root", "type",
-        "data-mention-list-scroll-area",
+        "data-mention-list-scroll-area", "data-composer-appearance",
+        "data-anchor-positioning", "data-placement", ...messageAttributes,
       ],
     });
   };
@@ -1194,11 +1291,6 @@ __DREAM_SKIN_ART_ANALYSIS_SOURCE__
     };
     document.addEventListener("DOMContentLoaded", bodyReadyHandler, { once: true });
   }
-  const timer = setInterval(() => {
-    metrics.safetyPasses += 1;
-    ensure({ root: true });
-  }, 30000);
-  window[STATE_KEY].timer = timer;
   if (mediaHandler && mediaQuery && typeof mediaQuery.addEventListener === "function") {
     mediaQuery.addEventListener("change", mediaHandler);
   }
