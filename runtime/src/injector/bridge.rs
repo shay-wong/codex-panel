@@ -1383,14 +1383,26 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
         ));
     }
     for (index, skill) in skills.iter().enumerate() {
-        cdp.send("Input.insertText", json!({"text":"$"})).await?;
+        // Build 46709 virtualizes the skill list. Typing only `$` leaves a
+        // long list whose distant entries are not mounted in the DOM. Include
+        // the skill name in the query so the native list renders the target.
+        cdp.send(
+            "Input.insertText",
+            json!({"text":format!("${}", text(skill, "name")?)}),
+        )
+        .await?;
         let source = substitute(
             include_str!("assets/prefill_1.js"),
             &[("skill_displayName", skill["displayName"].clone())],
         );
-        wait_evaluation(cdp, context, &source, Duration::from_secs(8), |value| {
-            value["found"] == true
-        })
+        wait_evaluation(
+            cdp,
+            context,
+            &source,
+            Duration::from_secs(8),
+            "Codex 技能菜单中未找到目标技能",
+            |value| value["found"] == true,
+        )
         .await?;
         let source = substitute(
             include_str!("assets/prefill_2.js"),
@@ -1400,9 +1412,14 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
                 ("skill_resolvedPath", skill["resolvedPath"].clone()),
             ],
         );
-        let result = wait_evaluation(cdp, context, &source, Duration::from_secs(15), |value| {
-            value["ready"] == true
-        })
+        let result = wait_evaluation(
+            cdp,
+            context,
+            &source,
+            Duration::from_secs(15),
+            "Codex 未在输入框中生成技能引用",
+            |value| value["ready"] == true,
+        )
         .await?;
         if result["pathMatches"] != true {
             return Err(ApiError::new(
@@ -1417,6 +1434,7 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
                 context,
                 include_str!("assets/prefill_3.js"),
                 Duration::from_secs(8),
+                "Codex 技能菜单未关闭",
                 |value| value == true,
             )
             .await?;
@@ -1430,6 +1448,7 @@ async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Valu
         context,
         &substitute(include_str!("assets/prefill_4.js"), &values),
         Duration::from_secs(8),
+        "Codex 未显示完整的技能引用和草稿正文",
         |value| value == true,
     )
     .await?;
@@ -1441,6 +1460,7 @@ async fn wait_evaluation(
     context: i64,
     source: &str,
     duration: Duration,
+    timeout_message: &str,
     check: impl Fn(&Value) -> bool,
 ) -> Result<Value, ApiError> {
     let deadline = Instant::now() + duration;
@@ -1451,11 +1471,7 @@ async fn wait_evaluation(
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    Err(ApiError::new(
-        504,
-        "COMPOSER",
-        "Timed out waiting for the Codex composer",
-    ))
+    Err(ApiError::new(504, "COMPOSER", timeout_message))
 }
 
 async fn start_conversation(
@@ -1532,7 +1548,15 @@ async fn start_conversation(
             ("resolvedSkills", json!(skills)),
         ],
     );
-    wait_evaluation(cdp, context, &source, Duration::from_secs(8), |v| v == true).await?;
+    wait_evaluation(
+        cdp,
+        context,
+        &source,
+        Duration::from_secs(8),
+        "Timed out waiting for the Codex composer",
+        |v| v == true,
+    )
+    .await?;
     // 一旦提交可能成功，后续失败必须带 uncertain，调用方不能自动重试创建。
     for event in ["keyDown", "keyUp"] {
         cdp.send("Input.dispatchKeyEvent",json!({"type":event,"key":"Enter","code":"Enter","windowsVirtualKeyCode":13,"nativeVirtualKeyCode":13})).await.map_err(|mut error|{error.details=Some(json!({"uncertain":true}));error})?;

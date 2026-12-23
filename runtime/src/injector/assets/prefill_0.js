@@ -11,7 +11,8 @@
           };
           const editor = Array.from(document.querySelectorAll(
             '[data-codex-composer="true"][contenteditable="true"]'
-          )).find((candidate) => candidate.getClientRects().length > 0);
+          )).find((candidate) => candidate.getClientRects().length > 0
+            && !candidate.closest('[data-app-shell-active-page="false"], [inert], [hidden]'));
           if (!editor) return { ready: false };
           const mentions = Array.from(editor.querySelectorAll("[skill-mention-name]"));
           const skillsMatch = skills.every((skill) => mentions.some((candidate) => (

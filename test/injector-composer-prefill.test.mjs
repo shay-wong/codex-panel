@@ -7,10 +7,10 @@ const injectedSource = await readFile(new URL("../inject/codex-panel.user.js", i
 const steps = await Promise.all([0, 1, 2, 3, 4].map(index =>
   readFile(new URL(`../runtime/src/injector/assets/prefill_${index}.js`, import.meta.url), "utf8")));
 
-test("composer prefill waits for the Skill menu to close between linked Skills", () => {
+test("composer prefill queries virtualized Skills by name and waits for the menu to close", () => {
   let selectedAll = false;
   let pendingSkill = null;
-  let menuSkillIndex = 0;
+  let query = "";
   let overlayClosePolls = 0;
   let delayedMention = null;
   let editorText = "";
@@ -32,6 +32,7 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
       return editorText;
     },
     getClientRects: () => [1],
+    closest: () => null,
     focus() {},
     querySelectorAll(selector) {
       return selector === "[skill-mention-name]" ? mentions : [];
@@ -63,7 +64,7 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
       if (overlayClosePolls > 0 && --overlayClosePolls === 0) pendingSkill = null;
       return pendingSkill ? [1] : [];
     },
-    querySelectorAll: () => [button],
+    querySelectorAll: () => query === "$" + pendingSkill.name ? [button] : [],
   };
   const document = {
     createRange: () => ({
@@ -87,11 +88,15 @@ test("composer prefill waits for the Skill menu to close between linked Skills",
     const expression = steps[index].replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(values[key]));
     return new Function("document", "window", `return (${expression})`)(document, window);
   };
+  assert.match(bridge, /format!\("\$\{\}", text\(skill, "name"\)\?\)/);
   assert.match(bridge, /if index \+ 1 < skills\.len\(\) \{\s*wait_evaluation\([\s\S]*?prefill_3\.js[\s\S]*?\.await\?;\s*cdp\.send\("Input\.insertText", json!\(\{"text":" "\}\)\)/);
   assert.deepEqual(evaluate(0), { ready: true, matches: false });
   assert.equal(selectedAll, true);
   for (const skill of resolvedSkills) {
-    pendingSkill = skills[menuSkillIndex++];
+    pendingSkill = skills.find(entry => entry.name === skill.name);
+    query = "$";
+    assert.deepEqual(evaluate(1, skill), { ready: true, found: false });
+    query += skill.name;
     assert.deepEqual(evaluate(1, skill), { ready: true, found: true });
     if (delayedMention) {
       assert.equal(evaluate(2, skill).ready, false);
