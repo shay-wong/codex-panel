@@ -190,7 +190,7 @@ fn owned_markers(source: &str) -> String {
         .replace("dreamskin-community", "panel-dreamskin-community")
 }
 
-pub(super) async fn clear(cdp: &Connection, context: i64) -> Result<(), ApiError> {
+async fn clear(cdp: &Connection, context: i64) -> Result<(), ApiError> {
     cdp.evaluate(&format!("{STATE}?.cleanup()"), Some(context))
         .await?;
     Ok(())

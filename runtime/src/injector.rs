@@ -2316,11 +2316,9 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
         }
     }
     for target in targets.values() {
-        if stop && !target.connection.is_closed() {
+        if stop {
+            // 退出时只断开桥接，当前 Codex 文档继续使用已加载的皮肤。
             target._events.0.abort();
-            if let Err(error) = bridge::clear_dream_skin(&target.connection).await {
-                eprintln!("Panel Dream Skin cleanup: {}", error.message);
-            }
         }
         if browser.is_some() {
             target.connection.detach().await;

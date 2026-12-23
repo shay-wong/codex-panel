@@ -178,11 +178,6 @@ async fn isolated_world(cdp: &Connection) -> Result<i64, ApiError> {
         .ok_or_else(|| ApiError::new(502, "HOST_CONTEXT", "Codex returned no isolated world"))
 }
 
-pub async fn clear_dream_skin(cdp: &Connection) -> Result<(), ApiError> {
-    let context = isolated_world(cdp).await?;
-    dream_skin::clear(cdp, context).await
-}
-
 pub async fn install(cdp: &Connection, environment: &Environment) -> Result<i64, ApiError> {
     cdp.send("Runtime.enable", json!({})).await?;
     cdp.send("Page.enable", json!({})).await?;
