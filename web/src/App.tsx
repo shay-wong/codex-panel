@@ -30,6 +30,7 @@ import {
   getCodexThreadProgress,
   getHostRuntime,
   getJiraConnection,
+  getJiraTaskContext,
   getTask,
   getPanelRevision,
   getPanelMetadata,
@@ -75,6 +76,7 @@ import { DashboardView } from "./components/DashboardView";
 import { ProjectReadmeView } from "./components/ProjectReadmeView";
 import { ProjectSettingsView } from "./components/ProjectSettingsView";
 import { IssueListView } from "./components/IssueListView";
+import { JiraRepositoryDialog } from "./components/JiraRepositoryDialog";
 import { JiraConnectionDialog } from "./components/JiraConnectionDialog";
 import { ArchivedTasksColumn, OtherTasksPanel } from "./components/OtherTasksPanel";
 import {
@@ -812,6 +814,10 @@ export function App() {
   const [settlingTaskId, setSettlingTaskId] = useState<string | null>(null);
   const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
   const [openingThreadTaskId, setOpeningThreadTaskId] = useState<string | null>(null);
+  const [jiraThreadTarget, setJiraThreadTarget] = useState<{
+    task: Task;
+    projects: Project[];
+  } | null>(null);
   const [pendingExecutionOpen, setPendingExecutionOpen] = useState<{
     taskId: string;
     requestedAt: number;
@@ -3277,15 +3283,34 @@ export function App() {
     }
   }
 
-  async function openTaskInThread(task: Task) {
-    const taskProject = projects.find((project) => project.id === task.projectId);
-    const savedRemoteIdentity = projectCodexIdentities[task.projectId]?.codexProjectKind === "remote"
-      ? projectCodexIdentities[task.projectId]
+  async function openTaskInThread(task: Task, repository?: Project) {
+    if (openingThreadTaskId) return;
+    if (task.source === "jira" && !repository) {
+      setOpeningThreadTaskId(task.id);
+      setActionError(null);
+      try {
+        const { projects: linkedProjects } = await getJiraTaskContext(task.id);
+        if (linkedProjects.length > 1) {
+          setJiraThreadTarget({ task, projects: linkedProjects });
+          return;
+        }
+        repository = linkedProjects[0];
+      } catch (error) {
+        setActionError(errorMessage(error));
+        return;
+      } finally {
+        setOpeningThreadTaskId(null);
+      }
+    }
+    const projectId = repository?.id ?? task.projectId;
+    const taskProject = repository ?? projects.find((project) => project.id === projectId);
+    const savedRemoteIdentity = projectCodexIdentities[projectId]?.codexProjectKind === "remote"
+      ? projectCodexIdentities[projectId]
       : null;
-    let codexProjectContext = savedRemoteIdentity
-      ?? codexProjectContextForTaskProject(task.projectId);
+    const codexProjectContext = savedRemoteIdentity
+      ?? codexProjectContextForTaskProject(projectId);
     if (
-      projectCodexIdentities[task.projectId]?.codexProjectKind === "remote"
+      projectCodexIdentities[projectId]?.codexProjectKind === "remote"
       && !codexProjectContext
     ) {
       setActionError(text(
@@ -3294,12 +3319,12 @@ export function App() {
       ));
       return;
     }
-    const worktreePath = task.developmentContext?.type === "worktree"
+    const worktreePath = !repository && task.developmentContext?.type === "worktree"
       ? task.developmentContext.path
       : undefined;
     const workspacePath = worktreePath
       ?? codexProjectContext?.workspacePath
-      ?? deviceWorkspacePaths[task.projectId]
+      ?? deviceWorkspacePaths[projectId]
       ?? taskProject?.workspacePath
       ?? (
         taskProject?.id === GLOBAL_PROJECT_ID
@@ -3307,6 +3332,13 @@ export function App() {
           ? hostContext?.workspacePath
           : undefined
       );
+    if (repository && !workspacePath) {
+      setActionError(text(
+        "所选仓库没有可用的本地目录。",
+        "The selected repository has no available local workspace.",
+      ));
+      return;
+    }
     if (codexProjectContext?.codexProjectKind === "remote" && codexProjectContext.workspacePath) {
       if (!embedded || window.parent === window) {
         setActionError(text(
@@ -3315,7 +3347,6 @@ export function App() {
         ));
         return;
       }
-      if (openingThreadTaskId) return;
       setOpeningThreadTaskId(task.id);
       setActionError(null);
       void openRemoteTaskInThread(task, {
@@ -3332,7 +3363,6 @@ export function App() {
       ));
       return;
     }
-    if (openingThreadTaskId) return;
     setOpeningThreadTaskId(task.id);
     setActionError(null);
 
@@ -4735,6 +4765,19 @@ export function App() {
           openInThreadDisabled={developmentScanLoading}
           onOpenInThread={openTaskInThread}
           onArchive={(task) => void archiveTask(task)}
+        />
+      )}
+
+      {jiraThreadTarget && (
+        <JiraRepositoryDialog
+          projects={jiraThreadTarget.projects}
+          title={text("选择对话仓库", "Choose conversation repository")}
+          hint={text("只影响这次新对话", "This only affects this new conversation")}
+          onClose={() => setJiraThreadTarget(null)}
+          onSelect={(project) => {
+            setJiraThreadTarget(null);
+            void openTaskInThread(jiraThreadTarget.task, project);
+          }}
         />
       )}
 

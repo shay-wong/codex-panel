@@ -77,6 +77,7 @@ import { ActorAvatar } from "./ActorAvatar";
 import { STATUS_DETAILS } from "./BoardColumn";
 import { LabelPicker } from "./LabelPicker";
 import { LinearIcon } from "./LinearIcon";
+import { JiraRepositoryDialog } from "./JiraRepositoryDialog";
 import { ProjectSelectionMenu } from "./ProjectSelectionMenu";
 import {
   AttachmentIcon,
@@ -580,7 +581,6 @@ export function TaskDetail({
   const [jiraLinkSavingId, setJiraLinkSavingId] = useState<string | null>(null);
   const [jiraManagerOpen, setJiraManagerOpen] = useState(false);
   const [jiraPlanningProjectAction, setJiraPlanningProjectAction] = useState<"planning" | "replan" | null>(null);
-  const [jiraPlanningProjectSearch, setJiraPlanningProjectSearch] = useState("");
   const [jiraPlanningThreadOpen, setJiraPlanningThreadOpen] = useState(false);
   const [jiraPlanningThreadSearch, setJiraPlanningThreadSearch] = useState("");
   const [jiraPlanningThreadError, setJiraPlanningThreadError] = useState<TaskDetailError | null>(null);
@@ -1061,7 +1061,6 @@ export function TaskDetail({
     }
     const linkedProjects = jiraContext?.projects ?? [];
     if (linkedProjects.length > 1) {
-      setJiraPlanningProjectSearch("");
       setJiraPlanningProjectAction("planning");
       return;
     }
@@ -1153,7 +1152,6 @@ export function TaskDetail({
     if (jiraLifecycleSaving || openingThread) return;
     const linkedProjects = jiraContext?.projects ?? [];
     if (linkedProjects.length > 1) {
-      setJiraPlanningProjectSearch("");
       setJiraPlanningProjectAction("replan");
       return;
     }
@@ -3209,57 +3207,16 @@ export function TaskDetail({
       )}
 
       {jiraPlanningProjectAction && currentTask.source === "jira" && (
-        <div className="delete-backdrop jira-manager-backdrop" role="presentation" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !jiraPlanningSaving) {
-            setJiraPlanningProjectAction(null);
-          }
-        }}>
-          <div
-            className="jira-manager-dialog jira-planning-project-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="jira-planning-project-title"
-          >
-            <header>
-              <div>
-                <h2 id="jira-planning-project-title">{text("选择规划仓库", "Choose planning repository")}</h2>
-                <p>{text("新对话会在所选项目下创建", "The new conversation will be created in this project")}</p>
-              </div>
-              <button
-                type="button"
-                aria-label={text("关闭", "Close")}
-                disabled={jiraPlanningSaving}
-                onClick={() => setJiraPlanningProjectAction(null)}
-              ><LinearIcon name="close" /></button>
-            </header>
-            <div className="jira-planning-project-body">
-              <ProjectSelectionMenu
-                ariaLabel={text("选择规划仓库", "Choose planning repository")}
-                items={jiraContext?.projects ?? []}
-                selectedIds={new Set<string>()}
-                searchValue={jiraPlanningProjectSearch}
-                searchLabel={text("按名称筛选仓库", "Filter repositories by name")}
-                searchPlaceholder={text("筛选仓库…", "Filter repositories…")}
-                clearSearchLabel={text("清除仓库筛选", "Clear repository filter")}
-                emptyMessage={text("没有匹配仓库", "No matching repositories")}
-                disabled={jiraPlanningSaving}
-                onSearchChange={setJiraPlanningProjectSearch}
-                onSelect={(project) => void (jiraPlanningProjectAction === "replan"
-                  ? createJiraReplanning(project.id)
-                  : createOrContinueJiraPlanning(project.id))}
-              />
-            </div>
-            <footer>
-              <span>{text("只影响这次规划对话", "This only affects this planning conversation")}</span>
-              <button
-                className="button secondary"
-                type="button"
-                disabled={jiraPlanningSaving}
-                onClick={() => setJiraPlanningProjectAction(null)}
-              >{text("取消", "Cancel")}</button>
-            </footer>
-          </div>
-        </div>
+        <JiraRepositoryDialog
+          projects={jiraContext?.projects ?? []}
+          title={text("选择规划仓库", "Choose planning repository")}
+          hint={text("只影响这次规划对话", "This only affects this planning conversation")}
+          disabled={jiraPlanningSaving}
+          onClose={() => setJiraPlanningProjectAction(null)}
+          onSelect={(project) => void (jiraPlanningProjectAction === "replan"
+            ? createJiraReplanning(project.id)
+            : createOrContinueJiraPlanning(project.id))}
+        />
       )}
 
       {jiraAvailable && jiraManagerOpen && currentTask.source === "jira" && (

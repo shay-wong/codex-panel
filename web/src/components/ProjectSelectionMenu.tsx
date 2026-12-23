@@ -12,9 +12,9 @@ export interface ProjectSelectionItem {
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
-interface ProjectSelectionMenuProps {
+interface ProjectSelectionMenuProps<T extends ProjectSelectionItem> {
   ariaLabel: string;
-  items: ProjectSelectionItem[];
+  items: T[];
   selectedIds: ReadonlySet<string>;
   searchValue: string;
   searchLabel: string;
@@ -22,7 +22,7 @@ interface ProjectSelectionMenuProps {
   clearSearchLabel: string;
   emptyMessage: string;
   onSearchChange: (value: string) => void;
-  onSelect: (item: ProjectSelectionItem) => void;
+  onSelect: (item: T) => void;
   actions?: ReactNode;
   className?: string;
   disabled?: boolean;
@@ -30,7 +30,7 @@ interface ProjectSelectionMenuProps {
   multiple?: boolean;
 }
 
-export function ProjectSelectionMenu({
+export function ProjectSelectionMenu<T extends ProjectSelectionItem>({
   ariaLabel,
   items,
   selectedIds,
@@ -46,7 +46,7 @@ export function ProjectSelectionMenu({
   disabled = false,
   heading,
   multiple = false,
-}: ProjectSelectionMenuProps) {
+}: ProjectSelectionMenuProps<T>) {
   const needle = searchValue.trim().toLocaleLowerCase();
   const visibleItems = needle
     ? items.filter((item) => (
