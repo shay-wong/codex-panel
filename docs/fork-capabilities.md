@@ -135,7 +135,7 @@ Wide wallpapers extend behind the conversation list and icon rail. Use the backg
 
 When switching conversations, the reply card background and border appear with the reply text. As replies stream in or you load earlier messages, the skin updates only the affected messages. Terminal output alone no longer triggers a page-wide skin refresh or a quick phrase update. New messages, including follow-ups and temporary chats, use the selected opacity and blur as soon as they appear. Wide images scale to fit the reply card. Click an image to enlarge it. Mermaid diagrams and their controls also fit inside the card. Use the expand button to view a larger diagram.
 
-Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and **消息模糊** (Message blur) independently from opacity. Each slider ranges from 0% (off) to 100% (strongest). The built-in skin displays 83% for overlay and message blur and 0% for composer blur. **皮肤默认** (Skin default) follows the imported skin until you set a value. The queued message bar uses the composer’s opacity and blur. The comment editor for selected text uses the overlay blur.
+Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and **消息模糊** (Message blur) independently from opacity. Each slider ranges from 0% (off) to 100% (strongest). The built-in skin displays 83% for overlay and message blur and 0% for composer blur. **皮肤默认** (Skin default) follows the imported skin until you set a value. With a wide wallpaper, the composer border stays sharp when you blur the background. The queued message bar uses the composer’s opacity and blur. The comment editor for selected text uses the overlay blur.
 
 The accent, background, panel, text, border, and other color controls appear together. The swatches for the active skin show the colors reported by the connected Codex window. The built-in skin also shows its preset colors before you apply it. A thin neutral outline makes colors close to the background easier to distinguish. **强调色** (Accent) sets the color for the selected conversation highlight and the send and stop buttons. Use **恢复默认** (Reset) beside a color to restore its default. A picture skin’s accent defaults to Codex’s primary color. The alternate accent colors sidebar hover, the secondary color styles message links, and the highlight color styles selected text. Changes are saved per skin and apply immediately to the active skin. A theme package’s Safe CSS can take precedence where it specifies a fixed color. **恢复默认配色** (Restore default palette) clears all custom colors on the selected skin.
 
@@ -153,7 +153,7 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 
 切换会话时，回复卡片的底色和边框随正文一起显示。回复逐步显示或滚动加载历史消息时，皮肤只处理有变化的消息。只有终端输出内容变化时，Panel 不会刷新整页皮肤和快捷短语。普通消息、追加消息和临时聊天消息一显示就采用设定的不透明度和模糊。宽图按比例缩放到回复卡片内，点击图片可放大。Mermaid 图表和操作按钮也显示在卡片内。点右上角的展开按钮可以放大查看。
 
-**浮层模糊**、**输入框模糊**和**消息模糊**可独立于不透明度调整。0% 关闭模糊，100% 为最强。内置皮肤的浮层和消息模糊默认显示 83%，输入框模糊默认 0%。导入的皮肤在选定数值前显示「皮肤默认」，沿用皮肤本身的样式。排队消息栏使用输入框的不透明度和模糊。选中文字后打开的批注输入框使用浮层模糊。
+**浮层模糊**、**输入框模糊**和**消息模糊**可独立于不透明度调整。0% 关闭模糊，100% 为最强。内置皮肤的浮层和消息模糊默认显示 83%，输入框模糊默认 0%。导入的皮肤在选定数值前显示「皮肤默认」，沿用皮肤本身的样式。使用宽幅壁纸时，输入框边框在背景模糊生效后仍保持清晰。排队消息栏使用输入框的不透明度和模糊。选中文字后打开的批注输入框使用浮层模糊。
 
 强调色、背景、面板、文字、边框等颜色直接列在一起。正在应用的皮肤会显示已连接 Codex 回报的实际配色。选中内置皮肤时即可查看默认配色。色块有一圈中性色细描边，方便辨认和背景相近的颜色。强调色用于侧栏选中会话和发送、停止按钮。次强调色用于侧栏悬停，辅助色用于消息链接，高亮色用于选中文字。点色块旁的 **恢复默认** 可恢复单项颜色。图片皮肤的默认强调色跟随 Codex。正在使用的皮肤会立即更新。主题包的 Safe CSS 直接指定某个部件的颜色时，该部件优先使用 CSS 指定的颜色。点 **恢复默认配色** 可一次清除当前所选皮肤的所有自定义颜色。
 

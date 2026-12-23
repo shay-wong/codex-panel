@@ -2211,6 +2211,10 @@ html[data-dream-skin="active"] [data-question-open="true"] [data-codex-character
       pointer-events: none;
       backdrop-filter: var(--ds-composer-blur);
     }
+    /* Wide skins draw the composer outline as a 1px inset shadow. */
+    &:is([data-dream-art-wide="true"] [data-ds-part="composer"])::after {
+      inset: 1px;
+    }
     &[data-codex-character-input-boundary]::after {
       backdrop-filter: var(--ds-overlay-blur);
     }
