@@ -1267,6 +1267,11 @@ fn build(
     let mut updated = std::collections::BTreeMap::new();
     let mut prepared = json!({"quota":false,"ultrafast":false,"dot":false,"tabs":false});
     let mut errors = json!({});
+    let task_panel = super::adapters::check_task_panel(entries.iter().map(|(_, source)| source.as_str()), false);
+    prepared["taskPanel"] = json!(task_panel.is_ok());
+    if let Err(error) = task_panel {
+        errors["taskPanel"] = json!(error.message);
+    }
     let mut quota_candidates = Vec::new();
     for (index, (url, source)) in entries
         .iter()

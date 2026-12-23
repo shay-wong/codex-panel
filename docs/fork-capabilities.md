@@ -501,6 +501,10 @@ Authentication, permission, network, and partial-page failures never clear the l
 
 Workflow planning applies to every task, including ordinary backlog tasks and research that needs a plan. Open **Plan with AI** in an ordinary task detail. Panel fills an unsent draft with the configured planning workflow, uses native Plan by default, and reuses a bound conversation. Sending the planning draft binds the conversation without changing the issue status. After explicit implementation authorization, the existing execution entry can continue in that conversation; leaving Plan mode or saving a Spec alone does not authorize implementation.
 
+The **Task panel features** check reads the project catalog and checks the native controls available on the current page. It leaves your project and draft untouched. During planning, Panel confirms the project in the current window and searches the native skill menu by name, even when the skill is outside the visible list. The compatibility report shows which step failed and clears that warning when the same step succeeds.
+
+「任务面板功能」检查会读取项目目录并核对当前页面可用的原生控件，保留当前项目和草稿。实际规划时，Panel 按当前窗口确认绑定的项目，并按名称搜索原生技能菜单中尚未滚动到的技能。适配总览会显示失败步骤，该步骤重试成功后清除对应提示。
+
 When planning requires Plan mode, Panel confirms the mode in the active composer before filling in the skills and instructions. You send the draft manually. On macOS, Panel uses the installed `~/.agents/skills/manage-panel/SKILL.md` for the native `manage-panel` reference when available, with the bundled Skill as a fallback. Panel checks the name and path of the Skill selected in Codex before filling the draft. The first planning conversation for an active ordinary issue in the global project opens without a Codex project. Issues already linked to a planning conversation reopen that conversation.
 
 需要计划模式时，「AI 规划」会先确认输入框已切换模式，再填入技能和正文，草稿由你手动发送。macOS 的「AI 规划」准备原生草稿时优先引用已安装的 `~/.agents/skills/manage-panel/SKILL.md`，缺少时使用随包提供的 Skill。Panel 在预填前核对 Codex 所选 Skill 的名称和路径。「全局」中未归档的普通议题首次规划时打开无项目草稿，已有规划会话时直接打开该会话。

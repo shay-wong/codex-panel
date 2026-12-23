@@ -93,6 +93,7 @@
   let codexProjectMetadata = new Map();
   let openGeneration = 0;
   let pendingThreadCreation = null;
+  const taskPanelFailures = new Set();
   let pendingThreadAssociation = null;
   let nativeClaimPollInFlight = false;
   let lastNativeThreadId = "";
@@ -1757,25 +1758,52 @@
     }
   }
 
-  async function waitForPreparedComposer(identifier = "") {
+  function taskComposerEditor(home) {
+    return Array.from(document.querySelectorAll(home
+      ? '[data-codex-composer-root][data-composer-placement="home"] [data-codex-composer="true"][contenteditable="true"]'
+      : '[data-codex-composer="true"][contenteditable="true"]',
+    )).find((candidate) => candidate.getClientRects().length > 0
+      && !candidate.closest('[data-app-shell-active-page="false"], [inert], [hidden]'));
+  }
+
+  async function waitForPreparedComposer(identifier = "", home = false) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
-      const editor = Array.from(document.querySelectorAll(
-        '[data-codex-composer="true"][contenteditable="true"]',
-      )).find((candidate) => candidate.getClientRects().length > 0);
+      const editor = taskComposerEditor(home);
       if (editor && (!identifier || normalizedLabel(editor.textContent).includes(normalizedLabel(identifier)))) return editor;
       await new Promise((resolve) => window.setTimeout(resolve, 80));
     }
+    if (home) throw new Error("Codex 未打开新对话输入框");
     throw new Error(identifier ? "Codex 对话输入框未显示预期的任务内容" : "Codex 未显示可用的对话输入框");
   }
 
   async function waitForNativeProject(targetRoot, expectedProjectId) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
-      const [projectId, activeWorkspace] = await Promise.all([
-        selectedNativeProjectId(),
-        activeNativeWorkspaceRoots(),
-      ]);
+      const editor = taskComposerEditor(true);
+      // 路由只切换当前窗口的草稿项目，目录中的全局选择可能仍是上一个项目。
+      let props;
+      for (let fiber = currentComposerFiber(editor); fiber; fiber = fiber.return) {
+        if (fiber.memoizedProps && Object.hasOwn(fiber.memoizedProps, "selectedProject")) {
+          props = fiber.memoizedProps;
+          break;
+        }
+      }
+      let projectId, activeWorkspace;
+      if (props) {
+        const selected = props.selectedProject;
+        if (selected?.type === "local" && selected.projectId === expectedProjectId) {
+          projectId = selected.projectId;
+          const projects = await requestNativeFetch("get-global-state", { key: "local-projects" });
+          const roots = projects?.value?.[projectId]?.rootPaths;
+          activeWorkspace = { available: true, roots: Array.isArray(roots) ? roots : [] };
+        }
+      } else if (editor) {
+        [projectId, activeWorkspace] = await Promise.all([
+          selectedNativeProjectId(),
+          activeNativeWorkspaceRoots(),
+        ]);
+      }
       if (projectId) {
         // Some Codex desktop builds no longer expose active-workspace-roots.
         // A confirmed selected project is still safe when that endpoint is unavailable;
@@ -1906,17 +1934,7 @@
     if (!root) throw new Error("Codex 中找不到当前对话输入框");
     const expected = mode === "plan";
     const deadline = Date.now() + 8_000;
-    // 新版把计划命令放在编辑器旁。快捷键也可能插入 Plan 技能，直接走原生模式切换并回读。
-    const planCommand = () => {
-      for (let fiber = currentComposerFiber(composer); fiber; fiber = fiber.return) {
-        const props = fiber.sibling?.memoizedProps;
-        if (typeof props?.onEnablePlanMode === "function" && typeof props.modeControls?.setSelectedMode === "function") {
-          return props;
-        }
-        if (fiber.stateNode === root) break;
-      }
-    };
-    let command = planCommand();
+    let command = nativePlanCommand(composer, root);
     if (command) {
       let requested = false;
       while (Date.now() < deadline) {
@@ -1931,7 +1949,7 @@
           }
         }
         await new Promise((resolve) => window.setTimeout(resolve, 40));
-        command = planCommand();
+        command = nativePlanCommand(composer, root);
       }
       throw new Error(expected ? "Codex 没有切换到计划模式" : "Codex 没有退出计划模式");
     }
@@ -1947,6 +1965,55 @@
       await new Promise((resolve) => window.setTimeout(resolve, 40));
     }
     throw new Error(expected ? "Codex 没有切换到计划模式" : "Codex 没有退出计划模式");
+  }
+
+  function nativePlanCommand(composer, root) {
+    // 新版把计划命令放在编辑器旁。快捷键也可能插入 Plan 技能，直接走原生模式切换并回读。
+    for (let fiber = currentComposerFiber(composer); fiber; fiber = fiber.return) {
+      const props = fiber.sibling?.memoizedProps;
+      if (typeof props?.onEnablePlanMode === "function" && typeof props.modeControls?.setSelectedMode === "function") {
+        return props;
+      }
+      if (fiber.stateNode === root) break;
+    }
+  }
+
+  async function checkTaskPanel() {
+    await waitForLiveHostBinding();
+    if (typeof window.electronBridge?.sendMessageFromView !== "function") return "原生对话导航不可用";
+    const projects = await requestNativeFetch("get-global-state", { key: "local-projects" });
+    if (!projects?.value || typeof projects.value !== "object" || Array.isArray(projects.value)) {
+      return "无法读取 Codex 项目目录";
+    }
+    // 非聊天页面没有输入框，只检查资源包里的组件契约，不切页、不写草稿。
+    const root = quickPhraseComposer();
+    if (root) {
+      const controller = quickPhraseController(root);
+      if (!controller?.view.state?.schema?.nodes?.skillMention) return "原生草稿编辑器或技能引用不可用";
+      if (!nativePlanCommand(controller.view.dom, root)) return "未找到当前输入框的计划模式控制器";
+    }
+    return true;
+  }
+
+  // 实际使用也要回报适配问题。只记录失败步骤，不传递任务内容、路径或服务端错误。
+  async function taskPanelStep(step, operation) {
+    try {
+      const result = await operation;
+      taskPanelFailures.delete(step);
+      return result;
+    } catch (error) {
+      // 读取已有会话或请求参数出错时，预填还没有开始。
+      if (!["THREAD_CONFIRM", "HOST_RPC", "HOST_REQUEST"].includes(error?.code)) taskPanelFailures.add(step);
+      throw error;
+    }
+  }
+
+  async function prepareTaskComposer(mode, home = false) {
+    const composer = await taskPanelStep("打开输入框", waitForPreparedComposer("", home));
+    if (mode === "plan" || mode === "default") {
+      await taskPanelStep(mode === "plan" ? "切换计划模式" : "退出计划模式", selectNativeCollaborationMode(mode, composer));
+    }
+    return composer;
   }
 
   async function createThreadForTask(payload) {
@@ -2010,8 +2077,7 @@
           await new Promise((resolve) => window.setTimeout(resolve, 40));
         }
         if (normalizeThreadId(threadIdFromLocation()) !== threadId) throw new Error("Codex 未确认已切换到规划对话");
-        const composer = await waitForPreparedComposer();
-        await selectNativeCollaborationMode(payload.collaborationMode === "plan" ? "plan" : "default", composer);
+        await prepareTaskComposer(payload.collaborationMode === "plan" ? "plan" : "default");
         // 已明确绑定已有规划会话，只填草稿；不重命名、不重复绑定、不自动发送。
         await requestHostTaskComposerPrefill({ instruction, skills: skillReferences, threadId });
         postToFrame({ type: "panel:thread-prepared", payload: { taskId } });
@@ -2027,8 +2093,7 @@
         if (normalizeThreadId(threadIdFromLocation()) !== binding.threadId) {
           throw new Error("Codex 未确认已切换到绑定对话");
         }
-        const composer = await waitForPreparedComposer();
-        await selectNativeCollaborationMode(payload.collaborationMode === "plan" ? "plan" : "default", composer);
+        const composer = await prepareTaskComposer(payload.collaborationMode === "plan" ? "plan" : "default");
         setPendingThreadAssociation({
           taskId, identifier, title, composer, existingThreadIds: nativeThreadIds(),
           threadId: binding.threadId,
@@ -2150,56 +2215,38 @@
       }
 
       const previousThreadId = normalizeThreadId(threadIdFromLocation() || lastNativeThreadId);
+      let target = null;
       if (!projectless) {
         const requestedProjectId = typeof payload.codexProjectId === "string"
           ? payload.codexProjectId.trim()
           : "";
-        const target = await resolveNativeProject(requestedProjectId, workspacePath);
+        target = await resolveNativeProject(requestedProjectId, workspacePath);
         if (!target) {
           throw new Error(hostText(
             "Codex 中没有映射目标项目或 worktree",
             "The target project or worktree is not mapped in Codex",
           ));
         }
-        // Use the native project button's route without depending on sidebar rendering.
-        await dispatchHostMessage({
-          type: "navigate-to-route",
-          path: "/",
-          state: { project: { type: "local", projectId: target.projectId } },
-        });
-        lastNativeProjectId = await waitForNativeProject(target.targetRoot, target.projectId);
       }
 
-      closePanel(false);
       await dispatchHostMessage({
         type: "navigate-to-route",
         path: "/",
         state: {
           focusComposerNonce: Date.now(),
-          ...(projectless ? { project: null } : {}),
+          project: target ? { type: "local", projectId: target.projectId } : null,
         },
       });
+      const selectedProjectId = target
+        ? await taskPanelStep("切换项目或工作树", waitForNativeProject(target.targetRoot, target.projectId))
+        : payload.codexProjectId || "";
+      if (target) lastNativeProjectId = selectedProjectId;
+      closePanel(false);
       const existingThreadIds = nativeThreadIds();
-      if (payload.newConversation) {
-        const deadline = Date.now() + 8_000;
-        let ready = false;
-        while (Date.now() < deadline) {
-          ready = Array.from(document.querySelectorAll(
-            '[data-codex-composer-root][data-composer-placement="home"] [data-codex-composer="true"][contenteditable="true"]'
-          )).some((editor) => editor.getClientRects().length > 0);
-          if (ready) break;
-          await new Promise((resolve) => window.setTimeout(resolve, 40));
-        }
-        if (!ready) throw new Error("Codex 未打开新对话输入框");
-      }
       if (!projectless && (autoSubmit || payload.executionPreparation)) {
-        await selectNativeWorktree(payload.useWorktree !== false);
+        await taskPanelStep("选择工作位置", selectNativeWorktree(payload.useWorktree !== false));
       }
-      const composer = await waitForPreparedComposer();
-      await selectNativeCollaborationMode(autoSubmit ? "default" : payload.collaborationMode, composer);
-      const selectedProjectId = projectless
-        ? (payload.codexProjectId || "")
-        : (await selectedNativeProjectId()) || payload.codexProjectId;
+      const composer = await prepareTaskComposer(autoSubmit ? "default" : payload.collaborationMode, true);
       // 预填充由 Launcher 校验；先记录发送，避免成功提交清空草稿后再校验而误报。
       if (!autoSubmit) setPendingThreadAssociation({
         taskId,
@@ -2765,14 +2812,14 @@
   }
 
   function requestHostTaskComposerPrefill({ instruction, skillDisplayName, skillName, skillPath, skills, threadId }) {
-    return requestHost("prefill-task-composer", {
+    return taskPanelStep("填入技能和草稿", requestHost("prefill-task-composer", {
       instruction,
       skillDisplayName,
       skillName,
       skillPath,
       skills,
       ...(threadId ? { threadId } : {}),
-    }, COMPOSER_PREFILL_REQUEST_TIMEOUT_MS);
+    }, COMPOSER_PREFILL_REQUEST_TIMEOUT_MS));
   }
 
   function requestHostTaskConversationStart({
@@ -2841,6 +2888,7 @@
     if (response.ok) pending.resolve(response);
     else {
       const error = new Error(response.error || "任务面板服务启动失败");
+      if (typeof response.code === "string") error.code = response.code;
       if (typeof response.threadId === "string") error.threadId = response.threadId;
       if (response.uncertain === true) error.uncertain = true;
       pending.reject(error);
@@ -5087,6 +5135,10 @@
     },
     get heartbeatAt() {
       return hostHeartbeatAt || null;
+    },
+    checkTaskPanel,
+    get taskPanelFailure() {
+      return taskPanelFailures.size ? [...taskPanelFailures].join("、") + "失败" : null;
     },
     get startupToken() {
       return window[HOST_STARTUP_TOKEN_NAME] ?? null;

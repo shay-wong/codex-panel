@@ -776,6 +776,10 @@ async fn verify_adapters_after_update(
     assert!(finished["features"].as_array().unwrap().iter().any(|feature| {
         feature["feature"] == "sidebarEntry" && feature["phase"] == "ready"
     }), "已挂载的 Panel 按钮应通过入口检查");
+    assert!(finished["features"].as_array().unwrap().iter().any(|feature| {
+        feature["feature"] == "taskPanel" && feature["phase"] == "failed"
+            && feature["message"].as_str().is_some_and(|message| message.contains("草稿编辑器"))
+    }), "入口挂载不能掩盖原生草稿功能缺失");
     assert_eq!(state.page.lock().unwrap().native_prepared["sidebarEntry"], false);
     assert_eq!(
         exchange(descriptor, "status").await.unwrap()["status"]["threadTabsReady"],

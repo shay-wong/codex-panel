@@ -58,7 +58,7 @@ use std::{
 };
 use tokio::{
     process::Child,
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -95,6 +95,7 @@ struct Target {
     connection: cdp::Connection,
     _events: AbortTask,
     skin_refresh: Option<mpsc::Sender<oneshot::Sender<bool>>>,
+    task_panel: Option<watch::Sender<Option<String>>>,
     patches: Option<JoinHandle<()>>,
     retry: Arc<tokio::sync::Notify>,
     applying: Arc<AtomicBool>,
@@ -315,7 +316,7 @@ async fn bridge_events(
                             }else{bridge::handle(&cdp,context,&environment,&client,request,&policies).await};
                             let response=match outcome {
                                 Ok(mut value)=>{if !value.is_object(){value=json!({"result":value});}value["id"]=id;value["ok"]=json!(true);value},
-                                Err(error)=>{let mut response=json!({"id":id,"ok":false,"error":error.message});if let Some(details)=error.details{for key in ["threadId","uncertain"]{if let Some(value)=details.get(key){response[key]=value.clone();}}}response},
+                                Err(error)=>{let mut response=json!({"id":id,"ok":false,"error":error.message,"code":error.code});if let Some(details)=error.details{for key in ["threadId","uncertain"]{if let Some(value)=details.get(key){response[key]=value.clone();}}}response},
                             };
                             if let Err(error)=bridge::response(&cdp,context,&environment,response).await{eprintln!("Panel host response: {error}");}
                         });
@@ -409,6 +410,7 @@ async fn attach(
             let retry = Arc::new(tokio::sync::Notify::new());
             let applying = Arc::new(AtomicBool::new(false));
             let adapting = Arc::new(AtomicBool::new(true));
+            let (task_panel, failures) = watch::channel(None);
             let patches = Some(tokio::spawn(native_adapters(
                 connection.clone(),
                 source.to_owned(),
@@ -417,11 +419,13 @@ async fn attach(
                 retry.clone(),
                 applying.clone(),
                 adapting.clone(),
+                failures,
             )));
             return Ok(Target {
                 connection,
                 _events: events,
                 skin_refresh: Some(skin_refresh),
+                task_panel: Some(task_panel),
                 patches,
                 retry,
                 applying,
@@ -789,6 +793,7 @@ fn adapter_label(feature: &str) -> &str {
         "sidebarLayout" => "侧边栏布局",
         "summaryLayout" => "摘要布局",
         "sidebarEntry" => "任务面板入口",
+        "taskPanel" => "任务面板功能",
         "forceReloadSkills" => "技能重载命令",
         "recommendedModelTiers" => "推荐档位",
         "terminal" => "底部终端",
@@ -1007,6 +1012,31 @@ fn publish_finished_adapters(
     );
 }
 
+async fn check_task_panel(connection: &cdp::Connection) -> Value {
+    let result = connection
+        .evaluate("window.__codexPanelInjection__?.checkTaskPanel?.()", None)
+        .await;
+    let message = match result {
+        Ok(value) if value == true => {
+            return json!({
+                "feature":"taskPanel", "phase":"ready", "message":"已检查项目、计划模式和草稿接口"
+            })
+        }
+        Ok(value) => value
+            .as_str()
+            .unwrap_or("任务面板检测接口不可用")
+            .to_owned(),
+        Err(error) => error
+            .message
+            .lines()
+            .next()
+            .unwrap_or("检查任务面板失败")
+            .trim_start_matches("Error: ")
+            .to_owned(),
+    };
+    json!({"feature":"taskPanel", "phase":"failed", "message":message})
+}
+
 async fn native_adapters(
     connection: cdp::Connection,
     base: String,
@@ -1015,6 +1045,7 @@ async fn native_adapters(
     retry: Arc<tokio::sync::Notify>,
     applying: Arc<AtomicBool>,
     adapting: Arc<AtomicBool>,
+    mut task_failures: watch::Receiver<Option<String>>,
 ) {
     let sidebar_features = [
         ("sidebarLayout", "sidebarLayoutApplied", "正在确认侧边栏布局是否已加载…"),
@@ -1093,7 +1124,7 @@ async fn native_adapters(
                 return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
             }
             for (name, feature) in &mut features {
-                if matches!(name.as_str(), "tabs" | "sidebarLayout" | "sidebarEntry") || feature["phase"] == "failed" {
+                if matches!(name.as_str(), "tabs" | "sidebarLayout" | "sidebarEntry" | "taskPanel") || feature["phase"] == "failed" {
                     continue;
                 }
                 // 与宠物设置页共用只读操作。目录可用并不保证能读取当前选择。
@@ -1171,11 +1202,17 @@ async fn native_adapters(
             for (name, _) in &awaiting_sidebar {
                 set_sidebar_status(features.get_mut(*name).unwrap(), false);
             }
+            if let Some(task) = features.get_mut("taskPanel").filter(|task| task["phase"] == "prepared") {
+                *task = check_task_panel(&connection).await;
+            }
             publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs));
             Ok::<_, ApiError>(())
         }.await;
         let was_applying = applying.swap(false, Ordering::SeqCst);
         adapting.store(false, Ordering::SeqCst);
+        let task_ready = features.get("taskPanel")
+            .filter(|task| result.is_ok() && task["phase"] == "ready")
+            .cloned();
         if let Err(error) = result {
             if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
                 emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
@@ -1191,7 +1228,20 @@ async fn native_adapters(
         }
         tokio::select! { _ = retry.notified() => {}, _ = async {
             while !connection.is_closed() {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::select! {
+                    Ok(()) = task_failures.changed(), if task_ready.is_some() => {
+                        let failure = task_failures.borrow_and_update().clone();
+                        let Some(mut task) = task_ready.clone() else { continue };
+                        if let Some(message) = failure {
+                            task["phase"] = json!("failed");
+                            task["message"] = json!(message);
+                        }
+                        features.insert("taskPanel".into(), task);
+                        publish_finished_adapters(&mut features, None);
+                        continue;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
                 // 原生模块可能延迟挂载，加载后同步更新启动器。
                 if !awaiting_tabs && awaiting_sidebar.is_empty() { continue; }
                 let Ok(status) = bridge::status(&connection).await else { continue; };
@@ -1229,13 +1279,24 @@ async fn managed_status(
     startup: Option<&str>,
 ) -> Result<Value, ApiError> {
     let applying = targets.values().any(|target| !target.connection.is_closed() && target.applying.load(Ordering::SeqCst));
+    let mut first_ready = None;
     for (id, target) in targets {
         if target.connection.is_closed() {
             continue;
         }
         if let Ok(status) = bridge::status(&target.connection).await {
             if bridge::ready(&status, hash, startup) {
-                return Ok(json!({
+                // 沿用现有状态回读，避免为任务面板单独轮询窗口。
+                if let Some(sender) = &target.task_panel {
+                    let failure = status["taskPanelFailure"].as_str();
+                    sender.send_if_modified(|previous| {
+                        if previous.as_deref() == failure { return false; }
+                        *previous = failure.map(str::to_owned);
+                        true
+                    });
+                }
+                // 保留首个就绪窗口的连接状态，其他窗口也需要同步各自的任务失败步骤。
+                first_ready.get_or_insert_with(|| json!({
                     "ready": true,
                     "pageVisible": status["pageVisible"] == true,
                     "threadTabsReady": status["threadTabsReady"] == true,
@@ -1246,6 +1307,9 @@ async fn managed_status(
                 }));
             }
         }
+    }
+    if let Some(status) = first_ready {
+        return Ok(status);
     }
     Ok(json!({"ready":false,"pageVisible":false,"applyingNativeAdapters":applying}))
 }
@@ -1902,6 +1966,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     connection,
                     _events: AbortTask(tokio::spawn(async {})),
                     skin_refresh: None,
+                    task_panel: None,
                     patches: None,
                     retry: Arc::new(tokio::sync::Notify::new()),
                     applying: Arc::new(AtomicBool::new(false)),
@@ -2476,6 +2541,7 @@ mod tests {
             connection: connection.clone(),
             _events: AbortTask(tokio::spawn(async {})),
             skin_refresh: None,
+            task_panel: None,
             patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: Arc::new(AtomicBool::new(false)), adapting: Arc::new(AtomicBool::new(false)),
@@ -2739,6 +2805,7 @@ APPCAST
             connection,
             _events: AbortTask(tokio::spawn(async {})),
             skin_refresh: None,
+            task_panel: None,
             patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: applying.clone(),

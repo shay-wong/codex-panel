@@ -905,6 +905,8 @@ it("shows adapter progress inside the status panel alongside the independent con
       nativeAdaptersFeatures: phase === "failed" ? [] : [
         { feature: "ultrafast", phase: "failed", message: "未找到兼容的速度菜单" },
         { feature: "tabs", phase: "failed", message: "未找到兼容的会话菜单" },
+        { feature: "sidebarEntry", phase: "ready", message: "已启用" },
+        { feature: "taskPanel", phase: "failed", message: "切换项目或工作树失败" },
         { feature: "quota", phase: "ready", message: "已启用" },
       ],
     } }); });
@@ -915,6 +917,8 @@ it("shows adapter progress inside the status panel alongside the independent con
     } else {
       expect(within(alert).getByText("Ultrafast · 未找到兼容的速度菜单")).toBeTruthy();
       expect(within(alert).getByText("会话菜单 · 未找到兼容的会话菜单")).toBeTruthy();
+      expect(within(alert).getByText("任务面板功能 · 切换项目或工作树失败")).toBeTruthy();
+      expect(alert.textContent).not.toContain("任务面板入口");
       expect(alert.textContent).not.toContain("API 发送限制");
     }
     expect(document.getElementById("nativeAdaptersComponent")).toBeNull();

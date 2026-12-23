@@ -13,7 +13,7 @@ pub struct Revisions {
     pub compose: String,
 }
 
-const FEATURE_NAMES: [&str; 17] = [
+const FEATURE_NAMES: [&str; 18] = [
     "quota",
     "ultrafast",
     "dot",
@@ -26,6 +26,7 @@ const FEATURE_NAMES: [&str; 17] = [
     "sidebarLayout",
     "summaryLayout",
     "sidebarEntry",
+    "taskPanel",
     "forceReloadSkills",
     "recommendedModelTiers",
     "terminal",
@@ -427,6 +428,7 @@ impl Graph {
             ];
             match feature {
                 "nativeServices" => roots.push(("adapters", "build_services")),
+                "taskPanel" => roots.push(("adapters", "check_task_panel")),
                 "nativeUpdate" => roots.push(("adapters", "build_update")),
                 _ => {}
             }

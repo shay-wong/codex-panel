@@ -13,6 +13,7 @@
       nativeAdaptersPrepared: window.__codexPanelNativeAdaptersPrepared__ || window.__codexPanelRspack__?.prepared || {},
       sidebarLayoutApplied: globalThis.__codexPanelRspack__?.sidebarLayoutApplied === true,
       sidebarEntryRegistered: globalThis.__codexPanelSidebarEntryV1__?.registered === true,
+      taskPanelFailure: window.__codexPanelInjection__?.taskPanelFailure ?? null,
       threadTabsReady: globalThis.__codexPanelThreadTabsReady__ === true,
       scriptIdentifier: window["__CODEX_PANEL_SCRIPT_IDENTIFIER__"] || null,
       entryMounted: globalThis.__codexPanelSidebarEntryV1__?.registered === true

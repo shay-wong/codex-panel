@@ -160,7 +160,7 @@ fn selected_features(pets_only: bool) -> Vec<&'static str> {
     } else {
         IMPLEMENTED_FEATURES
             .into_iter()
-            .chain(["nativeServices", "nativeUpdate"])
+            .chain(["nativeServices", "nativeUpdate", "taskPanel"])
             .collect()
     }
 }
@@ -909,7 +909,7 @@ fn build_plan_selected(
     let mut selected = selected.to_vec();
     selected.push("nativeServices");
     if !pets_only {
-        selected.push("nativeUpdate");
+        selected.extend(["nativeUpdate", "taskPanel"]);
     }
     let progress: ProgressCallback = Arc::new(|_| {});
     let plans = build_missing_features(catalog, &selected, &progress, |_, _| Ok(()))?;
@@ -923,6 +923,15 @@ fn build_feature(
 ) -> Result<Value, ApiError> {
     let context = super::features::Context::new(catalog);
     let mut plan = match feature {
+        "taskPanel" => {
+            progress(json!({"phase":"adapt","feature":feature,"completed":0,"total":1}));
+            let sources = catalog.modules.values().flat_map(|module| {
+                module.variants.iter().map(|variant| variant.source.as_str())
+            });
+            check_task_panel(sources, true)?;
+            progress(json!({"phase":"adapt","feature":feature,"completed":1,"total":1}));
+            empty_plan()
+        }
         "nativeServices" => {
             progress(json!({"phase":"adapt","feature":feature,"completed":0,"total":1}));
             let plan = build_services(catalog, &context)?;
@@ -993,6 +1002,123 @@ fn build_feature(
     }
     plan["prepared"][feature] = json!(plan["errors"][feature].is_null());
     Ok(plan)
+}
+
+// 只读检查。按原生调用或同一组组件属性识别草稿链路，不改写 Codex 模块。
+pub(super) fn check_task_panel<'a>(
+    sources: impl Iterator<Item = &'a str>,
+    factory: bool,
+) -> Result<(), ApiError> {
+    // 首个属性有约定值时一并核对，避免把其他菜单或只读选择器当成技能菜单。
+    let mut checks: Vec<(&[&str], Option<&str>, &str)> = vec![
+        (
+            &["selectedProject", "modeControls", "onSubmitLocal"],
+            None,
+            "项目选择",
+        ),
+        (
+            &["data-codex-composer-root", "data-composer-placement"],
+            None,
+            "新对话输入框",
+        ),
+        (
+            &["onEnablePlanMode", "modeControls", "providePlanCommand"],
+            None,
+            "计划模式",
+        ),
+        (
+            &["data-composer-navigation-target", "value"],
+            Some("run-location"),
+            "工作位置",
+        ),
+        (
+            &["id", "items", "isLoading"],
+            Some("skills-and-apps"),
+            "技能列表",
+        ),
+        (
+            &["data-list-navigation-item", "onClick"],
+            Some("true"),
+            "技能选项",
+        ),
+    ];
+    let mut editor = false;
+    let mut search = false;
+    let mut mention = false;
+    for source in sources {
+        let needs_editor =
+            !editor && source.contains("data-codex-composer") && source.contains("setAttribute");
+        let needs_search = !search
+            && source.contains("onAddMention")
+            && source.contains("data-composer-overlay-floating-ui");
+        let needs_mention =
+            !mention && source.contains("skill-mention") && source.contains("toDOM");
+        if !needs_editor
+            && !needs_search
+            && !needs_mention
+            && !checks.iter().any(|(keys, value, _)| {
+                value.is_none_or(|v| source.contains(v))
+                    && keys.iter().all(|key| source.contains(*key))
+            })
+        {
+            continue;
+        }
+        let ast = Ast::parse(source, factory)?;
+        let objects = ast.all(ast.root, |id| ast.kind(id) == "ObjectExpression");
+        let has_props = |keys: &[&str], value: Option<&str>| {
+            objects.iter().any(|&id| {
+                keys.iter().all(|key| ast.property(id, key).is_some())
+                    && value.is_none_or(|v| {
+                        ast.property_value(id, keys[0])
+                            .is_some_and(|id| ast.field(id, "value") == v)
+                    })
+            })
+        };
+        checks.retain(|(keys, value, _)| !has_props(keys, *value));
+        if needs_search {
+            search = has_props(&["query", "onAddMention", "onUpdateSelectedMention"], None)
+                && has_props(&["data-composer-overlay-floating-ui", "children"], None);
+        }
+        if needs_mention {
+            mention = has_props(&["skill-mention"], None)
+                && has_props(&["attrs", "toDOM", "parseDOM"], None)
+                && has_props(&["name", "displayName", "path"], None);
+        }
+        if needs_editor {
+            editor = ast
+                .all(ast.root, |id| ast.kind(id) == "CallExpression")
+                .into_iter()
+                .any(|call| {
+                    let args = ast.array(call, "arguments");
+                    args.len() == 2
+                        && ast.field(args[0], "value") == "data-codex-composer"
+                        && ast.field(args[1], "value") == "true"
+                        && ast
+                            .child(call, "callee")
+                            .and_then(|id| ast.name(id))
+                            .as_deref()
+                            == Some("setAttribute")
+                });
+        }
+        if checks.is_empty() && editor && search && mention {
+            return Ok(());
+        }
+    }
+    let mut missing: Vec<_> = checks.into_iter().map(|(_, _, label)| label).collect();
+    if !editor {
+        missing.push("草稿编辑器");
+    }
+    if !search {
+        missing.push("技能搜索浮层");
+    }
+    if !mention {
+        missing.push("技能引用");
+    }
+    Err(ApiError::new(
+        422,
+        "TASK_PANEL",
+        format!("未识别原生接口：{}", missing.join("、")),
+    ))
 }
 
 fn build_services(

@@ -6,6 +6,8 @@
 
 ## 检查新版 Codex 适配
 
+`sidebarEntry` 检查任务面板入口，`taskPanel` 检查项目选择、工作位置、计划模式、技能搜索与草稿编辑器。资源检查通过后，注入器只读核对桥接、项目目录及当前可见输入框。非聊天页面跳过输入框回读。启动检测不会切换项目、写入草稿或发送消息。实际操作的失败步骤随现有窗口状态回传。
+
 桌面版与源码启动命令均使用 [Rust 注入器](src/injector.rs)。新版适配从 [Rust 适配器](src/injector/adapters.rs) 检查，原生模块测试样本保存在 [tests/fixtures](tests/fixtures/)。
 
 从仓库根目录运行以下命令，将 `CODEX_PANEL_ASAR_FIXTURE` 指向隔离临时目录中的 `webview.asar` 副本。旧版合并资源包可使用 `app.asar` 副本。

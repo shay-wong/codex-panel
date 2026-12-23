@@ -10,8 +10,8 @@ const source = (await readFile(sourceUrl, "utf8")).replaceAll("\r\n", "\n");
 const injectorSource = await readFile(new URL("../runtime/src/injector/bridge.rs", import.meta.url), "utf8");
 const webStyles = await readFile(new URL("../web/src/styles.css", import.meta.url), "utf8");
 const webApp = await readFile(new URL("../web/src/App.tsx", import.meta.url), "utf8");
-const createThreadSource = source.slice(
-  source.indexOf("async function createThreadForTask"),
+const createThreadSource = "const taskPanelFailures = new Set();\n" + source.slice(
+  source.indexOf("async function taskPanelStep"),
   source.indexOf("\n  function buildAutomationHostPayload"),
 );
 const openRemoteThreadSource = webApp.slice(
@@ -543,11 +543,11 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
   assert.doesNotMatch(source, /prefillPrompt: prompt/);
   assert.match(source, /requestHostTaskComposerPrefill\(\{/);
   assert.match(source, /requestHost\("prefill-task-composer"/);
-  assert.match(source, /function waitForPreparedComposer\(identifier = ""\)/);
-  assert.match(source, /lastNativeProjectId = await waitForNativeProject\(target\.targetRoot, target\.projectId\)/);
+  assert.match(source, /function waitForPreparedComposer\(identifier = "", home = false\)/);
+  assert.match(createThreadSource, /waitForNativeProject\(target\.targetRoot, target\.projectId\)[\s\S]*?lastNativeProjectId = selectedProjectId/);
   assert.match(
     createThreadSource,
-    /await waitForPreparedComposer\(\)[\s\S]*?await requestHostTaskComposerPrefill\(/,
+    /await prepareTaskComposer\(autoSubmit \? "default" : payload.collaborationMode, true\)[\s\S]*?await requestHostTaskComposerPrefill\(/,
   );
   assert.doesNotMatch(source, /submit\.click\(\)/);
   assert.match(source, /type: "panel:thread-prepared"/);
@@ -587,7 +587,7 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
     /if \(autoSubmit\) \{[\s\S]*?requestHostTaskConversationStart\([\s\S]*?bind-native-claim/,
   );
   assert.match(source, /data-composer-navigation-target="run-location"/);
-  assert.match(createThreadSource, /await selectNativeWorktree\(payload\.useWorktree !== false\)/);
+  assert.match(createThreadSource, /await taskPanelStep\("选择工作位置", selectNativeWorktree\(payload\.useWorktree !== false\)\)/);
   assert.match(injectorSource, /let workspace\s*=\s*thread\["cwd"\][\s\S]*?development_context\(workspace,/);
   assert.match(injectorSource, /git_value\(&root, &\["branch", "--show-current"\]\)/);
   assert.match(createThreadSource, /if \(!autoSubmit\) setPendingThreadAssociation\(\{/);
@@ -750,6 +750,7 @@ test("explicit new conversation waits for its composer and never recovers the ol
     let pending, navigated = false, polls = 0, timestamp = 0;
     const run = vm.runInNewContext(`(() => {
       let pendingThreadCreation = null, lastNativeThreadId = "old-thread";
+      ${source.slice(source.indexOf("function taskComposerEditor"), source.indexOf("async function waitForNativeProject"))}
       ${createThreadSource}
       return createThreadForTask;
     })()`, {
@@ -758,7 +759,7 @@ test("explicit new conversation waits for its composer and never recovers the ol
       document: { querySelectorAll: (selector) => {
         assert.ok(navigated);
         assert.match(selector, /data-composer-placement="home"/);
-        return opens && ++polls >= 2 ? [{ getClientRects: () => [1] }] : [];
+        return opens && ++polls >= 2 ? [{ getClientRects: () => [1], closest: () => null }] : [];
       } },
       normalizeThreadId: (id) => id || "",
       threadIdFromLocation: () => "old-thread",
@@ -775,7 +776,6 @@ test("explicit new conversation waits for its composer and never recovers the ol
         assert.equal(request.threadId, undefined);
         calls.push("prefill-new");
       },
-      waitForPreparedComposer: async () => ({}),
       selectNativeCollaborationMode: async () => {},
       requestHost: async () => { throw new Error("must not read the old conversation"); },
       publishPendingThreadAssociation() {},
@@ -882,7 +882,7 @@ test("automatic dispatch leaves a pending manual draft alone", async () => {
 test("local Jira planning resolves the saved Codex project before applying its workspace", () => {
   assert.match(
     createThreadSource,
-    /if \(!projectless\) \{[\s\S]*?resolveNativeProject\(requestedProjectId, workspacePath\)[\s\S]*?state: \{ project: \{ type: "local", projectId: target\.projectId \} \}[\s\S]*?waitForNativeProject\(target\.targetRoot, target\.projectId\)/,
+    /if \(!projectless\) \{[\s\S]*?resolveNativeProject\(requestedProjectId, workspacePath\)[\s\S]*?project: target \? \{ type: "local", projectId: target\.projectId \} : null[\s\S]*?waitForNativeProject\(target\.targetRoot, target\.projectId\)/,
   );
   assert.doesNotMatch(createThreadSource, /electron-add-new-workspace-root-option/);
 });
@@ -1514,12 +1514,12 @@ test("native project confirmation composes exact IDs, root availability, and can
     normalizeStart,
     source.indexOf("\n\n  function readCodexProjects", normalizeStart),
   );
-  const waitStart = source.indexOf("async function waitForNativeProject");
+  const waitStart = source.indexOf("function taskComposerEditor");
   const waitSource = source.slice(
     waitStart,
     source.indexOf("\n\n  async function createThreadForTask", waitStart),
   );
-  const loadWait = ({ projectId, activeWorkspace, canonicalPathByRoot }) => {
+  const loadWait = ({ projectId, activeWorkspace, canonicalPathByRoot, composerProject, localProjects }) => {
     let now = 0;
     const canonicalCalls = [];
     const api = vm.runInNewContext(`(() => {
@@ -1528,9 +1528,12 @@ test("native project confirmation composes exact IDs, root availability, and can
       return { waitForNativeProject };
     })()`, {
       Date: { now: () => now },
+      document: { querySelectorAll: () => [{ getClientRects: () => [1], closest: () => null }] },
+      currentComposerFiber: () => composerProject === undefined ? null : { memoizedProps: { selectedProject: composerProject } },
       activeNativeWorkspaceRoots: async () => activeWorkspace,
       hostText: (_chinese, english) => english,
       requestNativeFetch: async (path, body) => {
+        if (path === "get-global-state" && body.key === "local-projects") return { value: localProjects };
         canonicalCalls.push({ path, body: JSON.parse(JSON.stringify(body)) });
         return canonicalPathByRoot === undefined ? undefined : { canonicalPathByRoot };
       },
@@ -1554,6 +1557,20 @@ test("native project confirmation composes exact IDs, root availability, and can
 
   const defaultTarget = "/private/tmp/LOCAL344-default/Project";
   const defaultActive = "/private/tmp/local344-default/project";
+  const staleCatalog = loadWait({
+    projectId: "previous",
+    activeWorkspace: { available: true, roots: ["/previous"] },
+    composerProject: { type: "local", projectId: "expected" },
+    localProjects: { expected: { rootPaths: [defaultTarget] } },
+  });
+  assert.equal(await staleCatalog.waitForNativeProject(defaultTarget, "expected"), "expected");
+  const wrongWorkspace = loadWait({
+    projectId: "expected",
+    activeWorkspace: { available: true, roots: [defaultTarget] },
+    composerProject: { type: "local", projectId: "expected" },
+    localProjects: { expected: { rootPaths: ["/other"] } },
+  });
+  await assert.rejects(wrongWorkspace.waitForNativeProject(defaultTarget, "expected"), /did not switch/);
   const canonicalMatch = loadWait({
     projectId: "expected",
     activeWorkspace: { available: true, roots: [defaultActive] },
@@ -2049,13 +2066,20 @@ test("native project reads use Rspack services without legacy asset names", asyn
   const start = source.indexOf("  let nativeDesktopServicesPromise;");
   const code = source.slice(start, source.indexOf("  async function readCodexProjectMetadata(", start));
   const roots = source.slice(source.indexOf("  async function activeNativeWorkspaceRoots("), source.indexOf("  function readCodexProjects("));
-  const wait = source.slice(source.indexOf("  async function waitForNativeProject("), source.indexOf("  async function selectNativeWorktree("));
+  const wait = source.slice(source.indexOf("  function taskComposerEditor("), source.indexOf("  async function selectNativeWorktree("));
+  const fiber = source.slice(source.indexOf("  function currentComposerFiber("), source.indexOf("  function* quickPhraseComposerProps("));
+  const editor = {
+    getClientRects: () => [1], closest: () => null,
+    __reactFiber$fixture: { return: { memoizedProps: { selectedProject: { type: "local", projectId: "fixture" } } } },
+  };
   const api = vm.runInNewContext(`(() => {
+    ${fiber}
     ${code}
     ${roots}
     ${wait}
     return { requestNativeFetch, selectedNativeProjectId, waitForNativeProject };
   })()`, {
+    document: { querySelectorAll: () => [editor] },
     window: {
       __codexPanelRspack__: {
         nativeServices: { desktopServices: { id: "native-services", exportName: "renamedServiceExport" } },
@@ -2068,10 +2092,10 @@ test("native project reads use Rspack services without legacy asset names", asyn
   });
   api.requestNativeFetch.nativeFetchUnavailable = true;
   assert.equal(await api.selectedNativeProjectId(), "before");
+  assert.equal(await api.waitForNativeProject("/disposable/project", "fixture"), "fixture");
   selection = { type: "local", projectId: "fixture" };
   assert.equal(await api.selectedNativeProjectId(), "fixture");
   assert.deepEqual((await api.requestNativeFetch("active-workspace-roots", {})).roots, ["/disposable/project"]);
-  assert.equal(await api.waitForNativeProject("/disposable/project", "fixture"), "fixture");
 });
 
 test("native services discovered after connection can be used without reloading Panel", async () => {

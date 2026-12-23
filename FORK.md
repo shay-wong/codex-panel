@@ -10,9 +10,9 @@ Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连�
 
 ### Codex 26.1215.61830 适配（Build 46709，等待上游吸收）
 
-[宽幅皮肤](inject/dream-skin/dream-skin.css)在图标栏的任务面板和代码审查页去掉标题栏重复渐变。
+[任务面板功能](runtime/src/injector/adapters.rs)单独检查项目、工作位置、计划模式和技能草稿接口。[窗口检查](runtime/src/injector.rs)只读，实际操作的失败步骤单独反馈给[启动器](launcher/src/NativeAdapterGraph.tsx)。合并时保留[新对话对当前窗口所选项目的确认](inject/codex-panel.user.js)和[按名称过滤技能并核对路径](runtime/src/injector/bridge.rs)。[宽幅皮肤](inject/dream-skin/dream-skin.css)在图标栏的任务面板和代码审查页去掉标题栏重复渐变。上游提供等价行为后可移除对应差异。用 `git log -S'check_task_panel' -- runtime/src/injector/adapters.rs` 定位。[规划说明](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues) · [更新日志](CHANGELOG.md#未发布)
 
-macOS arm64 资源副本通过 [Rust 整包和缓存检查](runtime/README.md#检查新版-codex-适配)。28,687 个模块均可读取，17 项准备成功。运行中的 Panel 也报告 17 项已准备。终端会话复用与聚焦、深浅色皮肤下的「已查看图像」缩略图另经隔离回放验证。
+新增任务面板功能检查前，macOS arm64 资源副本通过 [Rust 整包和缓存检查](runtime/README.md#检查新版-codex-适配)。28,687 个模块均可读取，17 项准备成功。当时运行的 Panel 也报告 17 项已准备。终端会话复用与聚焦、深浅色皮肤下的「已查看图像」缩略图另经隔离回放验证。
 
 [版本列表](runtime/src/codex_update.rs) 只为上述架构、版本和构建号增加展示记录。合并时保留[启动器](launcher/src/App.tsx)对本机适配结果的优先显示和原有 `verified` 选包顺序。用 `git log -S'26.1215.61830' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
 
