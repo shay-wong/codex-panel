@@ -62,6 +62,25 @@ pub async fn binding(
     }
     let global = codex_global_state(state).await?;
     let assignment = &global["thread-project-assignments"][thread];
+    if task["source"] == "jira" && assignment["projectKind"] != "remote" {
+        if let Some((Value::String(project), cwd)) = read_local_thread(state, thread).await {
+            if !project.trim().is_empty() {
+                // Codex stores app-server IDs on threads, while linked repositories may still
+                // use the local project's legacy ID. Never infer the project from the cwd.
+                let mut matches = local_project_ids(state, &global)
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, id)| id.as_str() == Some(project.as_str()))
+                    .map(|(id, _)| id);
+                let project = matches.next().unwrap_or(&project);
+                if matches.next().is_some() {
+                    return Ok(None);
+                }
+                return Ok(Some(local_binding(thread, project, &cwd)));
+            }
+        }
+    }
     let Some(project) = assignment["projectId"]
         .as_str()
         .filter(|id| assignment["projectKind"] == "local" && !id.trim().is_empty())
@@ -129,50 +148,57 @@ fn published_planning_origin(
     Ok(Some(origin.clone()))
 }
 
+fn local_project_ids<'a>(state: &AppState, global: &'a Value) -> &'a Value {
+    let host = format!("local:{}", state.config.codex_home.display());
+    &global["app-server-project-id-by-legacy-project-id-by-host"][host]
+}
+
+async fn read_local_thread(state: &AppState, thread: &str) -> Option<(Value, String)> {
+    let descriptor = std::env::var_os("CODEX_PANEL_RUNTIME_FILE")
+        .or_else(|| std::env::var_os("CODEX_TASKBOARD_RUNTIME_FILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.config.data_dir.join("launcher-runtime.json"));
+    let result = crate::injector::control_request(
+        &descriptor,
+        "app-server",
+        json!({"hostId":"local","method":"thread/read","params":{"threadId":thread,"includeTurns":false},"timeoutMs":3000}),
+    )
+    .await.ok()?;
+    let native = &result["thread"];
+    let cwd = native["cwd"].as_str().filter(|cwd| {
+        native["id"] == thread && Path::new(cwd).is_absolute() && !cwd.contains('\0')
+    })?;
+    Some((native["projectId"].clone(), cwd.to_owned()))
+}
+
 async fn published_planning_binding(
     state: &AppState,
     thread: &str,
     origin: &Value,
 ) -> Result<Option<Value>, ApiError> {
     let project = origin["projectId"].as_str().unwrap();
-    let descriptor = std::env::var_os("CODEX_PANEL_RUNTIME_FILE")
-        .or_else(|| std::env::var_os("CODEX_TASKBOARD_RUNTIME_FILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| state.config.data_dir.join("launcher-runtime.json"));
-    let Ok(result) = crate::injector::control_request(
-        &descriptor,
-        "app-server",
-        json!({"hostId":"local","method":"thread/read","params":{"threadId":thread,"includeTurns":false},"timeoutMs":3000}),
-    )
-    .await else {
+    let Some((native_project, cwd)) = read_local_thread(state, thread).await else {
         return Ok(None);
     };
-    let native = &result["thread"];
-    let Some(cwd) = native["cwd"].as_str().filter(|cwd| {
-        native["id"] == thread && Path::new(cwd).is_absolute() && !cwd.contains('\0')
-    }) else {
-        return Ok(None);
-    };
-    if native["projectId"].is_null() {
+    if native_project.is_null() {
         // The registered plan identifies the project when the native chat is still ungrouped.
         let Some(workspace) = origin["workspacePath"].as_str() else {
             return Ok(None);
         };
-        let Ok(actual) = tokio::fs::canonicalize(cwd).await else {
+        let Ok(actual) = tokio::fs::canonicalize(&cwd).await else {
             return Ok(None);
         };
         if tokio::fs::canonicalize(workspace).await.ok().as_ref() != Some(&actual) {
             return Ok(None);
         }
-    } else if native["projectId"] != project {
+    } else if native_project != project {
         let global = codex_global_state(state).await?;
-        let host = format!("local:{}", state.config.codex_home.display());
-        let mapped = &global["app-server-project-id-by-legacy-project-id-by-host"][host][project];
-        if !native["projectId"].is_string() || native["projectId"] != *mapped {
+        let mapped = &local_project_ids(state, &global)[project];
+        if !native_project.is_string() || native_project != *mapped {
             return Ok(None);
         }
     }
-    Ok(Some(local_binding(thread, project, cwd)))
+    Ok(Some(local_binding(thread, project, &cwd)))
 }
 
 fn local_binding(thread: &str, project: &str, cwd: &str) -> Value {

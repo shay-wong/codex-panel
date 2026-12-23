@@ -401,7 +401,7 @@ async fn run_smoke(scenario: Smoke) {
             planning_thread: planning.as_ref().map(|plan| json!({
                 "id":PLANNING_THREAD,
                 "cwd":plan.workspace,
-                "projectId":null
+                "projectId":NATIVE_PROJECT
             })).unwrap_or(Value::Null),
             ..Page::default()
         })),
@@ -422,6 +422,7 @@ async fn run_smoke(scenario: Smoke) {
     command.env_clear();
     if planning.is_some() {
         command
+            .env("CODEX_BIN", root.join("fake-codex"))
             .env("CODEX_PANEL_INSTANCE_TOKEN", "isolated-planning-fixture")
             .env("CODEX_PANEL_INSTANCE_SECRET", "fa17decaf17decaf17decaf17decaf17de");
     }
@@ -540,10 +541,22 @@ const JIRA_ID: &str = "jira:fixture:19";
 
 struct PlanningFixture {
     workspace: std::path::PathBuf,
-    plan_version: Value,
 }
 
 fn seed_planning(root: &Path, data: &Path) -> PlanningFixture {
+    use std::os::unix::fs::PermissionsExt;
+    // First binding creates the planning thread and requests the local model catalog.
+    let fake = root.join("fake-codex");
+    std::fs::write(&fake, r#"#!/usr/bin/python3
+import json,sys
+for line in sys.stdin:
+    call=json.loads(line)
+    if 'id' not in call: continue
+    models=[{'model':'fixture-model','defaultReasoningEffort':'low','supportedReasoningEfforts':[{'reasoningEffort':'low'}]}]
+    result={'data':models if call['method']=='model/list' else []}
+    print(json.dumps({'id':call['id'],'result':result}),flush=True)
+"#).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let workspace = root.join("workspace");
     let codex_home = root.join("codex");
     std::fs::create_dir(&workspace).unwrap();
@@ -594,35 +607,7 @@ fn seed_planning(root: &Path, data: &Path) -> PlanningFixture {
             agent,
         ],
     );
-    let jira = call("getTask", &[json!(JIRA_ID)]);
-    call(
-        "createAiChatThread",
-        &[json!({
-            "id":PLANNING_THREAD,"codexThreadId":PLANNING_THREAD,"title":"Jira planning","purpose":"formal",
-            "origin":{"projectId":PLANNING_PROJECT,"projectName":"Fixture repository","workspacePath":workspace},
-            "model":"fixture-model","reasoningEffort":"low","sandbox":"read-only"
-        })],
-    );
-    let started = call(
-        "beginJiraPlanning",
-        &[
-            jira["id"].clone(),
-            jira["version"].clone(),
-            json!(PLANNING_THREAD),
-        ],
-    );
-    let plan = call(
-        "saveJiraPlanSpec",
-        &[
-            jira["id"].clone(),
-            started["plan"]["version"].clone(),
-            json!("# Fixture Spec"),
-        ],
-    );
-    PlanningFixture {
-        workspace,
-        plan_version: plan["version"].clone(),
-    }
+    PlanningFixture { workspace }
 }
 
 async fn verify_planning_binding(state: &Fake, descriptor: &Path, fixture: &PlanningFixture) {
@@ -633,23 +618,49 @@ async fn verify_planning_binding(state: &Fake, descriptor: &Path, fixture: &Plan
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
+    let binding = json!({
+        "threadId":PLANNING_THREAD,"codexProjectId":PLANNING_PROJECT,"codexProjectKind":"local",
+        "codexHostId":"local","workspacePath":fixture.workspace
+    });
+    let bound = planning_cli(
+        descriptor,
+        &fixture.workspace,
+        &["conversation", "bind", JIRA_ID],
+    )
+    .await;
+    assert_eq!(bound["task"]["threadBinding"], binding);
+    let started = planning_cli(
+        descriptor,
+        &fixture.workspace,
+        &["jira", "planning", "get", JIRA_ID],
+    )
+    .await;
+    let plan = &started["context"]["plan"];
+    assert_eq!(plan["threadId"], PLANNING_THREAD);
+    let saved: Value = client
+        .put(format!("{base}/api/tasks/{JIRA_ID}/jira-planning/spec"))
+        .json(&json!({"version":plan["version"],"spec":"# Fixture Spec"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let items = ["ungrouped", "assigned"].map(|key| json!({
         "key":key,"projectId":PLANNING_PROJECT,"title":key,"description":"Implement fixture Spec",
         "priority":"medium","labels":[],"blockedBy":[]
     }));
     let response = client
         .post(format!("{base}/api/tasks/{JIRA_ID}/jira-planning/publish"))
-        .json(&json!({"version":fixture.plan_version,"items":items}))
+        .json(&json!({"version":saved["plan"]["version"],"items":items}))
         .send()
         .await
         .unwrap();
     let status = response.status();
     let published: Value = response.json().await.unwrap();
     assert_eq!(status, 200, "{published}");
-    let binding = json!({
-        "threadId":PLANNING_THREAD,"codexProjectId":PLANNING_PROJECT,"codexProjectKind":"local",
-        "codexHostId":"local","workspacePath":fixture.workspace
-    });
     let items = published["plan"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     for (item, project_id) in items.iter().zip([Value::Null, json!(NATIVE_PROJECT)]) {
@@ -701,7 +712,7 @@ async fn verify_planning_binding(state: &Fake, descriptor: &Path, fixture: &Plan
         assert_eq!(moved["task"]["threadBinding"], binding);
     }
     let page = state.page.lock().unwrap();
-    assert_eq!(page.planning_thread_reads, 2);
+    assert_eq!(page.planning_thread_reads, 3);
     assert!(
         !page.visible,
         "claiming must work before the Panel iframe is opened"
