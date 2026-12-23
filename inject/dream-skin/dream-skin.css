@@ -1989,13 +1989,15 @@ html[data-dream-skin="active"][data-dream-shell="light"][data-dream-art-wide="tr
       background: transparent !important;
     }
   }
+}
 
-  /* Only the pointer-inert footer wrapper paints the fades. Skip the message list. */
-  & .thread-scroll-container > .pointer-events-none:has(> [data-thread-scroll-footer="true"] [data-thread-composer-backdrop] [data-composer-body]) {
-    &::before,
-    &::after {
-      background: transparent !important;
-    }
+/* The native fade starts halfway down the input and moves with the footer
+   when the terminal resizes the thread. The skin already paints this surface. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-task-mode="off"])
+  .thread-scroll-container > .pointer-events-none:has(> [data-thread-scroll-footer="true"] [data-thread-composer-backdrop] [data-composer-body]) {
+  &::before,
+  &::after {
+    background: transparent !important;
   }
 }
 
@@ -2140,6 +2142,12 @@ html[data-dream-skin="active"] [data-ds-part="dialog"] {
   --ds-dialog-surface-blur: initial;
 }
 
+/* Quick Chat leaves blur(0px) on its host after entry. That filter prevents
+   the card from sampling the thread behind it. Keep the nonzero exit blur. */
+html[data-dream-skin="active"] [data-quick-chat-host][style*="blur(0px)"] {
+  filter: none !important;
+}
+
 /* Paint the floating card itself. Blur on a positioning host can move its anchored child. */
 html[data-dream-skin="active"] :is(
   [data-native-menu-surface][data-anchor-positioning],
@@ -2165,7 +2173,7 @@ html[data-dream-skin="active"] :is(
   [data-browser-comment-editor-surface].bg-token-dropdown-background,
   [role="dialog"] .bg-surface-elevated-secondary:has(> [data-testid="image-preview-dismiss-area"]):not(:has(table)),
   [role="dialog"] [data-testid="image-preview-dismiss-area"] > :has(table),
-  section.fixed[role="dialog"] > div:has(> [data-floating-chat-surface]) > .pointer-events-none.absolute.bg-surface-elevated-secondary,
+  section:is(.fixed[role="dialog"], .absolute[role="region"]) > div:has(> [data-floating-chat-surface]) > .pointer-events-none.absolute.bg-surface-elevated-secondary,
   [data-markdown-table="true"] > [data-block-actions="true"] > .bg-surface,
   #codex-panel-phrases-commands,
   #codex-panel-quick-phrases
@@ -2183,6 +2191,30 @@ html[data-dream-skin="active"] [data-question-open="true"] [data-codex-character
   --ds-user-surface-alpha: var(--ds-overlay-alpha);
   background: var(--ds-overlay-background) !important;
   backdrop-filter: var(--ds-overlay-blur) !important;
+}
+
+/* Keep the blur separate from the repainting header and toolbar. A scrolling
+   question needs the filter on its viewport so it cannot scroll out of view. */
+@layer dreamskin-accessibility {
+  html[data-dream-skin="active"][style*="--ds-composer-blur:"] [data-thread-scroll-footer="true"] [data-ds-part="composer"],
+  html[data-dream-skin="active"] [data-thread-scroll-footer="true"] [data-question-open="true"] [data-codex-character-input-boundary]:not(.overflow-y-auto) {
+    position: relative;
+    isolation: isolate;
+    backdrop-filter: none !important;
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      pointer-events: none;
+      backdrop-filter: var(--ds-composer-blur);
+    }
+    &[data-codex-character-input-boundary]::after {
+      backdrop-filter: var(--ds-overlay-blur);
+    }
+  }
 }
 
 /* A discussion can use a native important utility. Its content inherits the card's fill. */
