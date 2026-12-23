@@ -1896,6 +1896,20 @@ html[data-dream-skin="active"][data-dream-art-wide="true"] {
   --ds-titlebar-far: var(--ds-immersive-far);
   --ds-titlebar-sidebar: var(--ds-immersive-sidebar);
 }
+
+/* Rail pages have independent native titlebar slots. Their extra gradient
+   creates a visible seam beside the navigation controls. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]:is(
+    [data-codex-panel-open="true"],
+    :has([data-app-shell-workspace-row] > [data-app-shell-leading-sidebar])
+  )
+  [data-app-shell-frame]:has(> [data-app-shell-workspace-row] > [data-codex-panel-rail])
+  [data-app-shell-titlebar="true"] {
+  &::after,
+  & [data-app-shell-header-slot="start"] {
+    background: transparent !important;
+  }
+}
 html[data-dream-skin="active"][data-dream-art-wide="true"]:is([data-dream-task-mode="ambient"], [data-dream-task-mode="banner"]):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"])) {
   --ds-titlebar-edge: var(--ds-task-immersive-edge);
   --ds-titlebar-mid: var(--ds-task-immersive-mid);
