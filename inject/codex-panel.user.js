@@ -423,7 +423,7 @@
         width: 36px;
         height: 36px;
       }
-      [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) > [data-app-shell-surface-backing] {
+      [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) [data-app-shell-surface-backing] {
         margin-inline-start: var(--codex-panel-rail-width);
       }
       [data-app-shell-workspace-row]:has(> [data-codex-panel-rail]) [data-testid="app-shell-floating-left-panel"] {
