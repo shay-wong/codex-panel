@@ -82,7 +82,7 @@ button, input { font: inherit; }
 .status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--gray-8); flex: 0 0 auto; }
 .status-dot.running { background: var(--green-9); }
 .status-dot.waiting, .status-dot.starting { background: var(--amber-9); }
-.status-dot.error { background: var(--red-9); }
+.status-dot.error, .status-dot.panel-update-dot { background: var(--red-9); }
 .status-dot.available { border: 1.5px solid var(--green-9); background: transparent; }
 #errorNotice { display: flex; }
 .launcher-error { flex: 1; min-width: 0; overflow-wrap: anywhere; }

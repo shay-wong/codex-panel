@@ -294,7 +294,11 @@ Panel 会在运行概览的会话菜单卡片中显示加载状态，失败时�
 
 Fork 从 `0.0.1-fork`（标签 `v0.0.1-fork`）开始独立版本，不再随上游版本变化。已有本地 `0.1.0` 开发版需手动安装一次以切换到新版本线。
 
-Panel 每次启动时检查 Fork 的 GitHub Releases；有效的成功结果缓存 24 小时，临时失败缓存 5 分钟，API 限流缓存到 GitHub 返回的重置时间，缓存会在下次启动时再次判断。手动检查可绕过成功缓存，所有更新入口仍遵守有效限流缓存。检查优先使用 Panel 登录的 GitHub 账号，未登录时沿用本机已认证的 `gh` CLI，否则使用匿名 GitHub API；Panel 令牌失效时明确要求重新登录，不静默回退匿名，并分别提示额度耗尽、网络失败、暂无 Release、已是最新版本或发现新版本。只有规范化的 `vX.Y.Z-fork` 标签会成为更新候选，**关于 → 版本更新 → 自动下载** 默认开启，关闭后只检查版本，点击 **下载更新** 才下载；设置会保存，并对启动、菜单与关于页检查生效。下载仍验证签名，只有用户确认后才安装并重启 Panel。macOS 使用原生前台确认弹窗，其他平台继续使用 Tauri 对话框。官方 Fork 构建内置更新公钥，自定义构建可用 `CODEX_PANEL_UPDATER_PUBLIC_KEY` 覆盖。详见[更新包配置](docs/fork-capabilities.md#signed-in-app-updates)。
+Panel 检查自身更新无需连接 Codex。启动时先读缓存，没有有效缓存时查询 Fork 的 GitHub Releases。Panel 持续运行时，缓存到期后会在后台复查。成功结果缓存 24 小时，临时失败缓存 5 分钟，API 限流持续到 GitHub 指定的重置时间。手动检查可绕过成功缓存，所有入口都遵守限流。
+
+左侧「关于」旁的红点表示 Panel 有新版本。复查期间或复查暂时失败时，Panel 会保留本次运行中已发现的版本。若更新包已经验签，「安装并重启」入口也会保留。
+
+检查优先使用 Panel 登录的 GitHub 账号，未登录时沿用本机已认证的 `gh` CLI，否则使用匿名 GitHub API。Panel 令牌失效时明确要求重新登录，不静默回退匿名，并分别提示额度耗尽、网络失败、暂无 Release、已是最新版本或发现新版本。只有规范化的 `vX.Y.Z-fork` 标签会成为更新候选，**关于 → 版本更新 → 自动下载** 默认开启，关闭后只检查版本，点击 **下载更新** 才下载。设置会保存，并对启动、后台、菜单与关于页检查生效。下载仍验证签名，只有用户确认后才安装并重启 Panel。macOS 使用原生前台确认弹窗，其他平台继续使用 Tauri 对话框。官方 Fork 构建内置更新公钥，自定义构建可用 `CODEX_PANEL_UPDATER_PUBLIC_KEY` 覆盖。详见[更新包配置](docs/fork-capabilities.md#signed-in-app-updates)。
 
 在 **关于 → 版本更新 → GitHub 账号** 中点击 **登录 GitHub**，复制显示的授权码，在 GitHub 官方授权页确认；成功后显示 `@账号`，可点击 **退出登录**。登录可选，仅用于认证读取公开发布信息，令牌保存在系统凭据库；Linux 需要已安装 `secret-tool` 且 Secret Service 已解锁。登录或退出会清除旧检查缓存，不会自动检查或下载更新。详见[GitHub 更新登录](docs/fork-capabilities.md#github-login-for-update-checks)。
 

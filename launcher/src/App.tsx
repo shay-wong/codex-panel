@@ -497,7 +497,10 @@ export function App() {
           <Tabs.Trigger value="preferences"><LinearIcon name="settings" />偏好设置</Tabs.Trigger>
           <Tabs.Trigger value="pets"><LinearIcon name="paw" />宠物</Tabs.Trigger>
           <Tabs.Trigger value="skins"><LinearIcon name="sun" />皮肤</Tabs.Trigger>
-          <Tabs.Trigger value="about"><LinearIcon name="file" />关于</Tabs.Trigger>
+          <Tabs.Trigger value="about" aria-label={snapshot.updateAvailable ? "关于，有可用的 Panel 更新" : "关于"}>
+            <LinearIcon name="file" />关于
+            {snapshot.updateAvailable && <span className="status-dot panel-update-dot" aria-hidden="true" />}
+          </Tabs.Trigger>
         </Tabs.List>
       </aside>
     <main key={workflowUrl ? "workflow" : view} className={`launcher-main${workflowUrl ? " workflow-page" : view === "skins" ? " skins-page" : ""}`} style={modelContextOpen || usageSettingsOpen ? { overflowY: "hidden" } : undefined}>

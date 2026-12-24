@@ -621,6 +621,7 @@ struct LauncherState {
     open_browser_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     intentional_stop: AtomicBool,
     update_flow_in_progress: AtomicBool,
+    next_update_check_at: AtomicU64,
     update_installing: AtomicBool,
     prepared_update: Mutex<Option<(Update, Vec<u8>)>>,
     github_auth: github_auth::GitHubAuth,
@@ -694,6 +695,7 @@ impl LauncherState {
             open_browser_menu: Mutex::new(None),
             intentional_stop: AtomicBool::new(false),
             update_flow_in_progress: AtomicBool::new(false),
+            next_update_check_at: AtomicU64::new(0),
             update_installing: AtomicBool::new(false),
             prepared_update: Mutex::new(None),
             github_auth: github_auth::GitHubAuth::new(data_directory.clone()),
@@ -1100,23 +1102,27 @@ fn release_check_result(
     })
 }
 
+fn next_release_check_at(
+    checked_at: u64,
+    result: &Result<ReleaseCheckResult, ReleaseCheckFailure>,
+) -> u64 {
+    match result {
+        Ok(_) => checked_at + UPDATE_CHECK_INTERVAL.as_secs(),
+        Err(ReleaseCheckFailure::RateLimited { reset_at: Some(reset) }) => *reset,
+        Err(_) => checked_at + UPDATE_FAILURE_CACHE_INTERVAL.as_secs(),
+    }
+}
+
 fn cached_release_check(
     path: &Path,
     now: u64,
     current_version: &str,
-) -> Option<Result<ReleaseCheckResult, ReleaseCheckFailure>> {
+) -> Option<ReleaseCheckCache> {
     let cache: ReleaseCheckCache = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if cache.current_version != current_version {
-        return None;
-    }
-    let cache_interval = match &cache.result {
-        Ok(_) => UPDATE_CHECK_INTERVAL.as_secs(),
-        Err(ReleaseCheckFailure::RateLimited {
-            reset_at: Some(reset_at),
-        }) => reset_at.checked_sub(cache.checked_at)?,
-        Err(_) => UPDATE_FAILURE_CACHE_INTERVAL.as_secs(),
-    };
-    if now.checked_sub(cache.checked_at)? >= cache_interval {
+    if cache.current_version != current_version
+        || cache.checked_at > now
+        || now >= next_release_check_at(cache.checked_at, &cache.result)
+    {
         return None;
     }
     if let Ok(ReleaseCheckResult::Available { version, url, .. }) = &cache.result {
@@ -1124,7 +1130,7 @@ fn cached_release_check(
             return None;
         }
     }
-    Some(cache.result)
+    Some(cache)
 }
 
 fn release_check_for_request(
@@ -1132,9 +1138,11 @@ fn release_check_for_request(
     now: u64,
     current_version: &str,
     use_cache: bool,
-) -> Option<Result<ReleaseCheckResult, ReleaseCheckFailure>> {
+) -> Option<ReleaseCheckCache> {
     cached_release_check(path, now, current_version)
-        .filter(|result| use_cache || matches!(result, Err(ReleaseCheckFailure::RateLimited { .. })))
+        .filter(|cache| {
+            use_cache || matches!(cache.result, Err(ReleaseCheckFailure::RateLimited { .. }))
+        })
 }
 
 fn write_release_check_cache(
@@ -4227,6 +4235,31 @@ fn install_prepared_update(app: &AppHandle, state: &Arc<LauncherState>) -> Resul
     app.restart()
 }
 
+fn update_check_time() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn start_automatic_update_checks(app: AppHandle, state: Arc<LauncherState>) {
+    thread::spawn(move || {
+        while !state.exit.requested.load(Ordering::SeqCst) {
+            if state.next_update_check_at.load(Ordering::Relaxed) <= update_check_time() {
+                let _ = tauri::async_runtime::block_on(offer_update(&app, &state, false, true));
+            }
+            // 分段等待，兼顾系统休眠和手动检查改变的到期时间。未到期时只读内存。
+            let remaining = state.next_update_check_at.load(Ordering::Relaxed)
+                .saturating_sub(update_check_time());
+            thread::sleep(if remaining == 0 {
+                UPDATE_FAILURE_CACHE_INTERVAL
+            } else {
+                Duration::from_secs(remaining).min(UPDATE_FAILURE_CACHE_INTERVAL)
+            });
+        }
+    });
+}
+
 async fn offer_update(
     app: &AppHandle,
     state: &Arc<LauncherState>,
@@ -4240,10 +4273,7 @@ async fn offer_update(
     {
         return Err("更新检查正在进行中，请稍候。".into());
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = update_check_time();
     let cache_path = state.data_directory.join("update-check.json");
     let version = state.snapshot.lock().unwrap().version.clone();
     let (github_generation, cached) = {
@@ -4253,15 +4283,12 @@ async fn offer_update(
     if cached.is_none() {
         update_snapshot(app, state, |snapshot| {
             snapshot.update_message = "正在检查更新…".into();
-            snapshot.update_available = false;
-            snapshot.update_ready = false;
-            snapshot.update_url = None;
-            snapshot.update_notes = None;
         });
     }
+    let checked_at = cached.as_ref().map_or(now, |cache| cache.checked_at);
     let used_cache = cached.is_some();
     let check_result = match cached {
-        Some(result) => result,
+        Some(cache) => cache.result,
         None => {
             let result = match state.github_auth.access_token().await {
                 Ok(token) => check_fork_release(&version, token.as_deref()).await,
@@ -4278,6 +4305,10 @@ async fn offer_update(
             }
         }
     };
+    state.next_update_check_at.store(
+        next_release_check_at(checked_at, &check_result),
+        Ordering::Relaxed,
+    );
     let result = match check_result {
         Ok(ReleaseCheckResult::None) => {
             update_snapshot(app, state, |snapshot| {
@@ -4350,10 +4381,6 @@ async fn offer_update(
             append_log(state, &format!("Update check failed: {error}"));
             update_snapshot(app, state, |snapshot| {
                 snapshot.update_message = format!("更新检查失败：{error}");
-                snapshot.update_available = false;
-                snapshot.update_ready = false;
-                snapshot.update_url = None;
-                snapshot.update_notes = None;
             });
             if show_result {
                 show_error_dialog(
@@ -4877,6 +4904,7 @@ fn main() {
                 })
                 .build(app)?;
 
+            start_automatic_update_checks(app.handle().clone(), Arc::clone(&state));
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let preferences = state.preferences.lock().unwrap().clone();
@@ -4903,7 +4931,6 @@ fn main() {
                         snapshot.message = "自动连接已关闭。".into();
                     });
                 }
-                let _ = offer_update(&app_handle, &state, false, true).await;
             });
             Ok(())
         })
@@ -5441,7 +5468,7 @@ mod tests {
         let result = super::release_check_result("0.5.8-fork", releases).unwrap();
         let path = env::temp_dir().join(format!("codex-panel-update-notes-{}.json", Uuid::new_v4()));
         write_release_check_cache(&path, "0.5.8-fork", 1000, &Ok(result)).unwrap();
-        let cached = cached_release_check(&path, 1001, "0.5.8-fork").unwrap().unwrap();
+        let cached = cached_release_check(&path, 1001, "0.5.8-fork").unwrap().result.unwrap();
         assert!(matches!(cached, ReleaseCheckResult::Available { version, notes: Some(notes), .. }
             if version == "v0.5.10-fork" && notes == "## 更新内容\n- 在更新界面显示版本说明。"));
         // 旧缓存没有正文；保留检查结果，界面可显示“暂无版本说明”。
@@ -5481,8 +5508,8 @@ mod tests {
         .unwrap();
         assert!(cached_release_check(&path, 1119, "0.4.13-fork").is_some());
         assert!(cached_release_check(&path, 1120, "0.4.13-fork").is_none());
-        assert!(matches!(super::release_check_for_request(&path, 1119, "0.4.13-fork", false),
-            Some(Err(ReleaseCheckFailure::RateLimited { .. }))));
+        assert!(matches!(super::release_check_for_request(&path, 1119, "0.4.13-fork", false).unwrap().result,
+            Err(ReleaseCheckFailure::RateLimited { .. })));
         assert!(super::release_check_for_request(&path, 1120, "0.4.13-fork", false).is_none());
         let _ = fs::remove_file(path);
     }
