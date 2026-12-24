@@ -736,7 +736,21 @@ fn sidebar_split(ast: &Ast) -> Result<Option<String>, ApiError> {
         "ObjectExpression",
         &["collapsible", "reserveTitlebar", "visibleWidth"],
     )?;
-    let panel = assigned(panel_props)?;
+    // 新版把宽度等参数提取为共享对象。固定栏展开该对象，另一分支仅将其作为 panel 传递。
+    let panel = if ast.parent(panel_props).is_some_and(|node| ast.kind(node) == "VariableDeclarator") {
+        let spread = unique(
+            ast.all(shell, |node| {
+                ast.kind(node) == "SpreadElement"
+                    && ast.child(node, "argument").is_some_and(|arg| ast.value(arg) == panel_props)
+            }),
+            "无法识别原生固定侧栏的渲染位置",
+        )?;
+        declaration(ast, spread)
+            .and_then(|decl| ast.child(decl, "id"))
+            .ok_or_else(unsupported)?
+    } else {
+        assigned(panel_props)?
+    };
     let wrapper = unique(
         ast.all(shell, |node| {
             ast.kind(node) == "ObjectExpression"
