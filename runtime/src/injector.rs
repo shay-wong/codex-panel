@@ -2527,7 +2527,7 @@ mod tests {
                     if peer_phase.load(Ordering::SeqCst) == 3 {
                         json!({"ok":true,"result":{"account":{"planType":"plus"}}})
                     } else {
-                        json!({"ok":false,"error":"fixture stops before checking the official feed"})
+                        json!({"ok":false,"error":"fixture account unavailable"})
                     }
                 } else if expression.contains("window.__codexPanelInjection__") {
                     json!({"sourceHash":"fixture","startupToken":null,"entryMounted":true,"pageVisible":true,"threadTabsReady":true,"heartbeatAt":chrono::Utc::now().timestamp_millis()})
@@ -2613,14 +2613,6 @@ mod tests {
         assert_eq!(status["codexUpdateMessage"], "正在等待 Codex 更新接口就绪…");
         wait_for_check(1).await;
         assert_eq!(checks.lock().await.started, Some(expired));
-        channel_phase.store(2, Ordering::SeqCst);
-        let status = request(&poll).await.unwrap();
-        assert_eq!(status["ready"], true);
-        wait_for_check(2).await;
-        let status = request(&poll).await.unwrap();
-        assert_eq!(status["codexUpdateMessage"], "暂时无法检查更新：fixture stops before checking the official feed");
-        assert!(!checks.lock().await.working);
-
         let contents = directory.path().join("Codex.app/Contents");
         tokio::fs::create_dir_all(&contents).await.unwrap();
         tokio::fs::write(
@@ -2644,11 +2636,16 @@ mod tests {
         let tools = directory.path().join("assets/tools");
         tokio::fs::create_dir_all(&tools).await.unwrap();
         let transport = tools.join("CodexTransport");
-        // 测试传输只写入本地清单，完全不读取请求地址。
+        // 账号读取失败后仍按 free 检查。模拟传输只匹配分流参数，不访问网络。
         let signature = STANDARD.encode([0; 64]);
         tokio::fs::write(
             &transport,
             format!(r#"#!/bin/sh
+case "$1" in
+  *"plan_type=free") echo "fixture free feed unavailable" >&2; exit 1 ;;
+  *"plan_type=plus") ;;
+  *) exit 2 ;;
+esac
 /bin/cat > "$2" <<'APPCAST'
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>
   <item><sparkle:version>40556</sparkle:version><sparkle:shortVersionString>26.1209.41427</sparkle:shortVersionString>
@@ -2669,7 +2666,16 @@ APPCAST
             "version":"26.1204.1", "build":"36969", "verified":false, "adaptation":"unverified", "canDownload":false, "installed":true
         });
         let adaptation = if cfg!(target_arch = "aarch64") { "verified" } else { "unverified" };
+        channel_phase.store(2, Ordering::SeqCst);
         let status = request(&poll).await.unwrap();
+        assert_eq!(status["ready"], true);
+        wait_for_check(2).await;
+        let status = request(&poll).await.unwrap();
+        assert_eq!(
+            status["codexUpdateMessage"],
+            "暂时无法检查更新：fixture free feed unavailable"
+        );
+        assert!(!checks.lock().await.working);
         assert_eq!(status["codexUpdateVersions"], json!([installed]));
 
         updates
