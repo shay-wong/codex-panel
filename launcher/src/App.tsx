@@ -86,6 +86,7 @@ const initialSnapshot: LauncherSnapshot = {
 
 const adaptationLabels = {
   verified: { label: "已适配", color: "green" },
+  checking: { label: "待验证", color: "gray" },
   partial: { label: "部分适配", color: "amber" },
   failed: { label: "适配失败", color: "red" },
   unverified: { label: "未验证", color: "gray" },
@@ -96,7 +97,7 @@ function CodexVersionOption({ item, staged, phase }: { item: CodexUpdateVersion;
   const unavailable = !installed && !staged && canDownload === false;
   let adaptation: keyof typeof adaptationLabels = item.adaptation ?? (item.verified ? "verified" : "unverified");
   if (installed && phase === "ready") adaptation = "verified";
-  if (installed && (phase === "partial" || phase === "failed")) adaptation = phase;
+  if (installed && (phase === "checking" || phase === "partial" || phase === "failed")) adaptation = phase;
   const { color, label } = adaptationLabels[adaptation];
   const size = packageSize && (packageSize >= 1e9 ? `${(packageSize / 1e9).toFixed(2)} GB` : `${(packageSize / 1e6).toFixed(1)} MB`);
   const hasPackage = !staged || packageKind || size;
@@ -188,7 +189,7 @@ export function App() {
   );
   const summaryLayout = snapshot.nativeAdaptersFeatures?.find(feature => feature.feature === "summaryLayout");
   const summaryLayoutUnavailable = summaryLayout?.phase === "failed"
-    || (!summaryLayout && ["ready", "partial", "failed"].includes(snapshot.nativeAdaptersPhase));
+    || (!summaryLayout && ["ready", "checking", "partial", "failed"].includes(snapshot.nativeAdaptersPhase));
   const showThreadTabsRetry = snapshot.threadTabsPhase === "failed";
   const isWindowsCodex = snapshot.appPath?.toLowerCase().endsWith(".exe") ?? false;
   const codexUpdateVersions = snapshot.codexUpdateVersions ?? [];

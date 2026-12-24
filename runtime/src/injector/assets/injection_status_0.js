@@ -11,10 +11,12 @@
       nativeAdaptersRevision: window.__codexPanelNativeAdaptersRevision__ || null,
       nativeAdaptersEntryWrapped: window.__codexPanelRspack__ ? window.__codexPanelRspack__.entryWrapped === true : null,
       nativeAdaptersPrepared: window.__codexPanelNativeAdaptersPrepared__ || window.__codexPanelRspack__?.prepared || {},
+      nativeAdaptersFailures: window.__codexPanelRspack__?.nativeAdaptersFailures || {},
       sidebarLayoutApplied: globalThis.__codexPanelRspack__?.sidebarLayoutApplied === true,
       sidebarEntryRegistered: globalThis.__codexPanelSidebarEntryV1__?.registered === true,
       taskPanelFailure: window.__codexPanelInjection__?.taskPanelFailure ?? null,
-      threadTabsReady: globalThis.__codexPanelThreadTabsReady__ === true,
+      taskPanelComposerAvailable: window.__codexPanelInjection__?.taskPanelComposerAvailable === true,
+      threadTabsReady: globalThis.__codexPanelThreadTabsReady__ === true && !window.__codexPanelRspack__?.nativeAdaptersFailures?.tabs,
       scriptIdentifier: window["__CODEX_PANEL_SCRIPT_IDENTIFIER__"] || null,
       entryMounted: globalThis.__codexPanelSidebarEntryV1__?.registered === true
         || Boolean(document.getElementById("codex-panel-entry")),

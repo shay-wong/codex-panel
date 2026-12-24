@@ -3,6 +3,7 @@ function createCodexRspackRuntime(plan) {
   const sidebarLayoutFactories = new Set();
   const runtime = {
     prepared: plan.prepared,
+    nativeAdaptersFailures: Object.create(null),
     nativeUpdate: plan.nativeUpdate,
     nativeServices: plan.nativeServices,
     get require() { return nativeRequire; },
@@ -31,7 +32,13 @@ function createCodexRspackRuntime(plan) {
       const adapt = (id, factory) => {
         if (typeof factory !== 'function' || factory.__codexPanelOriginalFactory__ || !plan.patches[id]) return factory;
         const patch = plan.patches[id].find(candidate => candidate.before === originalSource(factory));
-        if (!patch) { console.error(`Panel Rspack module changed before loading: ${id}`); return factory; }
+        if (!patch) {
+          for (const candidate of plan.patches[id]) {
+            for (const feature of candidate.features) runtime.nativeAdaptersFailures[feature] = id;
+          }
+          console.error(`Panel Rspack module changed before loading: ${id}`);
+          return factory;
+        }
         function patchedFactory(...args) {
           const result = patch.after.apply(this, args);
           for (const feature of patch.features) {

@@ -95,7 +95,7 @@ struct Target {
     connection: cdp::Connection,
     _events: AbortTask,
     skin_refresh: Option<mpsc::Sender<oneshot::Sender<bool>>>,
-    task_panel: Option<watch::Sender<Option<String>>>,
+    adapter_feedback: Option<watch::Sender<Value>>,
     patches: Option<JoinHandle<()>>,
     retry: Arc<tokio::sync::Notify>,
     applying: Arc<AtomicBool>,
@@ -410,7 +410,7 @@ async fn attach(
             let retry = Arc::new(tokio::sync::Notify::new());
             let applying = Arc::new(AtomicBool::new(false));
             let adapting = Arc::new(AtomicBool::new(true));
-            let (task_panel, failures) = watch::channel(None);
+            let (adapter_feedback, feedback) = watch::channel(Value::Null);
             let patches = Some(tokio::spawn(native_adapters(
                 connection.clone(),
                 source.to_owned(),
@@ -419,13 +419,13 @@ async fn attach(
                 retry.clone(),
                 applying.clone(),
                 adapting.clone(),
-                failures,
+                feedback,
             )));
             return Ok(Target {
                 connection,
                 _events: events,
                 skin_refresh: Some(skin_refresh),
-                task_panel: Some(task_panel),
+                adapter_feedback: Some(adapter_feedback),
                 patches,
                 retry,
                 applying,
@@ -974,6 +974,28 @@ fn complete_adapter_application(
     }
 }
 
+fn mark_runtime_adapter_failures(features: &mut BTreeMap<String, Value>, status: &Value) {
+    for (name, module) in status["nativeAdaptersFailures"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(feature), Some(id)) = (features.get_mut(name), module.as_str()) {
+            feature["phase"] = json!("failed");
+            feature["message"] = json!(format!("Codex 原生模块 {id} 与当前版本不匹配"));
+        }
+    }
+    if let Some(message) = status["taskPanelFailure"].as_str() {
+        if let Some(task) = features
+            .get_mut("taskPanel")
+            .filter(|task| task["phase"] != "failed")
+        {
+            task["phase"] = json!("failed");
+            task["message"] = json!(message);
+        }
+    }
+}
+
 fn set_sidebar_status(feature: &mut Value, ready: bool) {
     let (phase, message) = if ready {
         ("ready", "已启用")
@@ -989,10 +1011,11 @@ fn set_sidebar_status(feature: &mut Value, ready: bool) {
 fn publish_finished_adapters(
     features: &mut BTreeMap<String, Value>,
     tabs_ready: Option<bool>,
+    status: &Value,
 ) {
-    let tabs = features.entry("tabs".into()).or_insert_with(|| {
-        json!({"feature":"tabs","phase":"failed","message":"原生会话菜单尚未准备成功"})
-    });
+    let tabs = features.entry("tabs".into()).or_insert_with(
+        || json!({"feature":"tabs","phase":"failed","message":"原生会话菜单尚未准备成功"}),
+    );
     if let Some(ready) = tabs_ready {
         let (phase, message) = if ready {
             ("ready", "标签页和分栏菜单已加载")
@@ -1002,24 +1025,43 @@ fn publish_finished_adapters(
         tabs["phase"] = json!(phase);
         tabs["message"] = json!(message);
     }
-    emit("threadTabsStatus", json!({"phase":tabs["phase"],"message":tabs["message"]}));
-    let partial = features.values().any(|feature| feature["phase"] == "failed");
-    publish_adapter_progress(
-        if partial { "partial" } else { "ready" },
-        if partial { "已启用适配成功的模块，部分模块适配失败。" } else { "原生模块已全部启用，适配缓存已就绪。" },
-        features,
-        None,
+    // 运行时错误只覆盖展示结果，保留检测结果供操作恢复后使用。
+    let mut reported = features.clone();
+    mark_runtime_adapter_failures(&mut reported, status);
+    let tabs = &reported["tabs"];
+    emit(
+        "threadTabsStatus",
+        json!({"phase":tabs["phase"],"message":tabs["message"]}),
     );
+    let failed = reported
+        .values()
+        .filter(|item| item["phase"] == "failed")
+        .count();
+    let (phase, message) = if failed == reported.len() {
+        ("failed", "原生模块适配全部失败。")
+    } else if failed > 0 {
+        ("partial", "部分功能适配失败，其他功能仍可使用。")
+    } else if reported.values().any(|item| item["phase"] != "ready") {
+        ("checking", "部分功能待验证。")
+    } else {
+        ("ready", "原生模块已全部启用，适配缓存已就绪。")
+    };
+    publish_adapter_progress(phase, message, &reported, None);
 }
 
 async fn check_task_panel(connection: &cdp::Connection) -> Value {
     let result = connection
-        .evaluate("window.__codexPanelInjection__?.checkTaskPanel?.()", None)
+        .evaluate("typeof window.__codexPanelInjection__?.checkTaskPanel === 'function' && window.__codexPanelInjection__.checkTaskPanel()", None)
         .await;
     let message = match result {
         Ok(value) if value == true => {
             return json!({
                 "feature":"taskPanel", "phase":"ready", "message":"已检查项目、计划模式和草稿接口"
+            })
+        }
+        Ok(value) if value.is_null() => {
+            return json!({
+                "feature":"taskPanel", "phase":"checking", "message":"等待聊天输入框加载后检查计划模式和草稿接口"
             })
         }
         Ok(value) => value
@@ -1045,7 +1087,7 @@ async fn native_adapters(
     retry: Arc<tokio::sync::Notify>,
     applying: Arc<AtomicBool>,
     adapting: Arc<AtomicBool>,
-    mut task_failures: watch::Receiver<Option<String>>,
+    mut feedback: watch::Receiver<Value>,
 ) {
     let sidebar_features = [
         ("sidebarLayout", "sidebarLayoutApplied", "正在确认侧边栏布局是否已加载…"),
@@ -1119,7 +1161,7 @@ async fn native_adapters(
                 connection.evaluate(&format!("window.__CODEX_PANEL_SCRIPT_IDENTIFIER__={identifier}"), None).await?;
             }
             if reopen_panel { request_panel_open(&connection, Duration::from_secs(15)).await?; }
-            let status = bridge::status(&connection).await?;
+            let mut status = bridge::status(&connection).await?;
             if rspack && (status["nativeAdaptersRevision"] != prepared.revision || status["nativeAdaptersEntryWrapped"] != true) {
                 return Err(ApiError::new(502, "NATIVE_ENTRY", "Codex 加载后原生适配未生效，请重试加载。"));
             }
@@ -1188,7 +1230,7 @@ async fn native_adapters(
                 loop {
                     if Instant::now() >= deadline || connection.is_closed() { break; }
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    let status = bridge::status(&connection).await?;
+                    status = bridge::status(&connection).await?;
                     tabs = tabs_prepared && status["threadTabsReady"] == true;
                     awaiting_sidebar.retain(|(name, field)| {
                         let ready = status[*field] == true;
@@ -1205,14 +1247,12 @@ async fn native_adapters(
             if let Some(task) = features.get_mut("taskPanel").filter(|task| task["phase"] == "prepared") {
                 *task = check_task_panel(&connection).await;
             }
-            publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs));
+            publish_finished_adapters(&mut features, tabs_prepared.then_some(tabs), &status);
             Ok::<_, ApiError>(())
         }.await;
         let was_applying = applying.swap(false, Ordering::SeqCst);
+        feedback.borrow_and_update();
         adapting.store(false, Ordering::SeqCst);
-        let task_ready = features.get("taskPanel")
-            .filter(|task| result.is_ok() && task["phase"] == "ready")
-            .cloned();
         if let Err(error) = result {
             if was_applying || features.get("tabs").is_some_and(|tabs| tabs["phase"] == "applying") {
                 emit("threadTabsStatus", json!({"phase":"failed","message":error.message}));
@@ -1225,19 +1265,21 @@ async fn native_adapters(
                 }
             }
             publish_adapter_progress("failed", &error.message, &features, None);
+            // 本轮没有完成应用，窗口的状态回读无法替代这次错误。
+            retry.notified().await;
+            continue;
         }
         tokio::select! { _ = retry.notified() => {}, _ = async {
             while !connection.is_closed() {
                 tokio::select! {
-                    Ok(()) = task_failures.changed(), if task_ready.is_some() => {
-                        let failure = task_failures.borrow_and_update().clone();
-                        let Some(mut task) = task_ready.clone() else { continue };
-                        if let Some(message) = failure {
-                            task["phase"] = json!("failed");
-                            task["message"] = json!(message);
+                    Ok(()) = feedback.changed() => {
+                        let status = feedback.borrow_and_update().clone();
+                        if status["taskPanelComposerAvailable"] == true {
+                            if let Some(task) = features.get_mut("taskPanel").filter(|task| task["phase"] == "checking") {
+                                *task = check_task_panel(&connection).await;
+                            }
                         }
-                        features.insert("taskPanel".into(), task);
-                        publish_finished_adapters(&mut features, None);
+                        publish_finished_adapters(&mut features, None, &status);
                         continue;
                     }
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -1253,7 +1295,7 @@ async fn native_adapters(
                     !ready
                 });
                 if tabs_loaded || awaiting_sidebar.len() < pending_count {
-                    publish_finished_adapters(&mut features, tabs_loaded.then_some(true));
+                    publish_finished_adapters(&mut features, tabs_loaded.then_some(true), &status);
                     awaiting_tabs &= !tabs_loaded;
                 }
             }
@@ -1286,16 +1328,23 @@ async fn managed_status(
         }
         if let Ok(status) = bridge::status(&target.connection).await {
             if bridge::ready(&status, hash, startup) {
-                // 沿用现有状态回读，避免为任务面板单独轮询窗口。
-                if let Some(sender) = &target.task_panel {
-                    let failure = status["taskPanelFailure"].as_str();
-                    sender.send_if_modified(|previous| {
-                        if previous.as_deref() == failure { return false; }
-                        *previous = failure.map(str::to_owned);
-                        true
-                    });
+                // 复用每个窗口的状态回读，补检输入框并接收延迟加载的模块错误。
+                if let Some(sender) = &target.adapter_feedback {
+                    if !target.adapting.load(Ordering::SeqCst) {
+                        let feedback = json!({
+                            "taskPanelFailure": status["taskPanelFailure"],
+                            "taskPanelComposerAvailable": status["taskPanelComposerAvailable"],
+                            "nativeAdaptersFailures": status["nativeAdaptersFailures"],
+                        });
+                        sender.send_if_modified(|previous| {
+                            if *previous == feedback {
+                                return false;
+                            }
+                            *previous = feedback;
+                            true
+                        });
+                    }
                 }
-                // 保留首个就绪窗口的连接状态，其他窗口也需要同步各自的任务失败步骤。
                 first_ready.get_or_insert_with(|| json!({
                     "ready": true,
                     "pageVisible": status["pageVisible"] == true,
@@ -1966,7 +2015,7 @@ pub async fn run(args: &[String]) -> Result<(), ApiError> {
                     connection,
                     _events: AbortTask(tokio::spawn(async {})),
                     skin_refresh: None,
-                    task_panel: None,
+                    adapter_feedback: None,
                     patches: None,
                     retry: Arc::new(tokio::sync::Notify::new()),
                     applying: Arc::new(AtomicBool::new(false)),
@@ -2381,6 +2430,32 @@ mod tests {
         assert_eq!(normalize_codex_plan_type(Some(&json!("pro"))), json!("pro"));
     }
 
+    #[test]
+    fn runtime_patch_failures_mark_the_affected_feature_failed() {
+        let mut features = BTreeMap::from([
+            (
+                "terminal".into(),
+                json!({"feature":"terminal","phase":"ready"}),
+            ),
+            (
+                "summaryLayout".into(),
+                json!({"feature":"summaryLayout","phase":"ready"}),
+            ),
+        ]);
+        mark_runtime_adapter_failures(
+            &mut features,
+            &json!({
+                "nativeAdaptersFailures": {"terminal": "terminal-module"}
+            }),
+        );
+        assert_eq!(features["terminal"]["phase"], "failed");
+        assert_eq!(
+            features["terminal"]["message"],
+            "Codex 原生模块 terminal-module 与当前版本不匹配"
+        );
+        assert_eq!(features["summaryLayout"]["phase"], "ready");
+    }
+
     #[tokio::test]
     async fn initial_attachment_accepts_interactive_but_reload_waits_for_complete() {
         for allow_interactive in [true, false] {
@@ -2539,7 +2614,7 @@ mod tests {
             connection: connection.clone(),
             _events: AbortTask(tokio::spawn(async {})),
             skin_refresh: None,
-            task_panel: None,
+            adapter_feedback: None,
             patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: Arc::new(AtomicBool::new(false)), adapting: Arc::new(AtomicBool::new(false)),
@@ -2809,7 +2884,7 @@ APPCAST
             connection,
             _events: AbortTask(tokio::spawn(async {})),
             skin_refresh: None,
-            task_panel: None,
+            adapter_feedback: None,
             patches: None,
             retry: Arc::new(tokio::sync::Notify::new()),
             applying: applying.clone(),

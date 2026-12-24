@@ -1758,12 +1758,12 @@
     }
   }
 
-  function taskComposerEditor(home) {
-    return Array.from(document.querySelectorAll(home
+  function taskComposerEditor(home, scope = document) {
+    return Array.from(scope.querySelectorAll(home
       ? '[data-codex-composer-root][data-composer-placement="home"] [data-codex-composer="true"][contenteditable="true"]'
       : '[data-codex-composer="true"][contenteditable="true"]',
     )).find((candidate) => candidate.getClientRects().length > 0
-      && !candidate.closest('[data-app-shell-active-page="false"], [inert], [hidden]'));
+      && !candidate.closest('[data-app-shell-active-page="false"], [data-codex-panel-native-hidden="true"], [inert], [hidden]'));
   }
 
   async function waitForPreparedComposer(identifier = "", home = false) {
@@ -1978,20 +1978,30 @@
     }
   }
 
+  function activeTaskEditor() {
+    const root = quickPhraseComposer();
+    return root && taskComposerEditor(false, root);
+  }
+
+  let waitingForTaskComposer = false;
   async function checkTaskPanel() {
+    waitingForTaskComposer = false;
     await waitForLiveHostBinding();
     if (typeof window.electronBridge?.sendMessageFromView !== "function") return "原生对话导航不可用";
     const projects = await requestNativeFetch("get-global-state", { key: "local-projects" });
     if (!projects?.value || typeof projects.value !== "object" || Array.isArray(projects.value)) {
       return "无法读取 Codex 项目目录";
     }
-    // 非聊天页面没有输入框，只检查资源包里的组件契约，不切页、不写草稿。
-    const root = quickPhraseComposer();
-    if (root) {
-      const controller = quickPhraseController(root);
-      if (!controller?.view.state?.schema?.nodes?.skillMention) return "原生草稿编辑器或技能引用不可用";
-      if (!nativePlanCommand(controller.view.dom, root)) return "未找到当前输入框的计划模式控制器";
+    // 设置或任务页没有可见输入框，等用户返回聊天后再检查，不切页或写草稿。
+    const editor = activeTaskEditor();
+    if (!editor) {
+      waitingForTaskComposer = true;
+      return null;
     }
+    const root = editor.closest("[data-codex-composer-root]");
+    const controller = quickPhraseController(root, editor);
+    if (!controller?.view.state?.schema?.nodes?.skillMention) return "原生草稿编辑器或技能引用不可用";
+    if (!nativePlanCommand(controller.view.dom, root)) return "未找到当前输入框的计划模式控制器";
     return true;
   }
 
@@ -3488,7 +3498,7 @@
     const threadId = threadIdFromLocation();
     return Array.from(document.querySelectorAll('[data-codex-composer-root][data-composer-placement="home"], [data-codex-composer-root][data-composer-placement="thread"]'))
       .find(root => root.getClientRects().length > 0
-        && !root.closest('[inert], [hidden]')
+        && !root.closest('[data-app-shell-active-page="false"], [inert], [hidden]')
         && (root.getAttribute('data-composer-placement') === "home"
           || normalizeThreadId(root.querySelector('[data-above-composer-conversation-id]')
             ?.getAttribute('data-above-composer-conversation-id')) === threadId));
@@ -3513,16 +3523,15 @@
     return fiber?.alternate && tree.alternate && tree.stateNode?.current === tree.alternate ? fiber.alternate : fiber;
   }
 
-  function* quickPhraseComposerProps(root = quickPhraseComposer()) {
-    const editor = root?.querySelector('[data-codex-composer="true"][contenteditable="true"]');
+  function* quickPhraseComposerProps(root, editor = root && taskComposerEditor(false, root)) {
     for (let fiber = currentComposerFiber(editor); fiber; fiber = fiber.return) {
       yield fiber.memoizedProps;
     }
   }
 
-  function quickPhraseController(root = quickPhraseComposer()) {
-    const editor = root?.querySelector('[data-codex-composer="true"][contenteditable="true"]');
-    for (const props of quickPhraseComposerProps(root)) {
+  function quickPhraseController(root, editor = root && taskComposerEditor(false, root)) {
+    if (!editor) return null;
+    for (const props of quickPhraseComposerProps(root, editor)) {
       const candidate = props?.composerController ?? props?.input?.composerController;
       if (candidate?.view?.dom === editor && typeof candidate.setPromptText === "function") return candidate;
     }
@@ -5139,6 +5148,9 @@
     checkTaskPanel,
     get taskPanelFailure() {
       return taskPanelFailures.size ? [...taskPanelFailures].join("、") + "失败" : null;
+    },
+    get taskPanelComposerAvailable() {
+      return waitingForTaskComposer && Boolean(activeTaskEditor());
     },
     get startupToken() {
       return window[HOST_STARTUP_TOKEN_NAME] ?? null;

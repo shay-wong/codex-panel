@@ -265,6 +265,15 @@ export function NativeAdapterGraph({ enabled, phase, message, progress, features
     requestDraw.current?.();
   }
 
+  const checking = modules.filter(module => module.phase === "checking");
+  if (enabled && phase === "checking") {
+    return <Callout.Root className="native-adapter-notice" role="status" color="gray" size="1">
+      <Box>
+        <Callout.Text weight="bold">功能适配待验证</Callout.Text>
+        {checking.length ? checking.map(module => <Callout.Text key={module.feature}>{module.label} · {module.message}</Callout.Text>) : <Callout.Text>{message}</Callout.Text>}
+      </Box>
+    </Callout.Root>;
+  }
   const failed = modules.filter(module => module.phase === "failed");
   if (enabled && (phase === "failed" || phase === "partial")) {
     return <Callout.Root className="native-adapter-notice" role="alert" color={phase === "failed" ? "red" : "amber"} size="1">
@@ -272,6 +281,7 @@ export function NativeAdapterGraph({ enabled, phase, message, progress, features
       <Box>
         <Callout.Text weight="bold">{phase === "failed" ? "功能适配失败" : "部分功能适配失败"}</Callout.Text>
         {message && (phase === "failed" || !failed.length) && <Callout.Text>{message}</Callout.Text>}
+        {checking.map(module => <Callout.Text key={module.feature}>{module.label}待验证 · {module.message}</Callout.Text>)}
         {failed.map(module => <Callout.Text key={module.feature}>{module.label}{module.message && ` · ${module.message}`}</Callout.Text>)}
       </Box>
     </Callout.Root>;

@@ -173,7 +173,7 @@ test("task panel probe checks the active composer and project catalog without na
   delete fiber.memoizedProps.composerController.view.state.schema.nodes.skillMention;
   assert.match(await harness.check(), /技能引用/);
   harness.editor.parentElement.hidden = true;
-  assert.equal(await harness.check(), true, "non-chat pages have no active composer");
+  assert.equal(await harness.check(), null, "non-chat pages wait for an active composer");
   assert.deepEqual(harness.navigation, []);
   assert.deepEqual(harness.requests, []);
   assert.equal(harness.editor.textContent, "");
@@ -209,6 +209,7 @@ test("failed project confirmation prevents filling a draft in the wrong project"
 
 test("local prefill prepares the visible composer when a hidden editor comes first", async (t) => {
   const harness = composerHarness(t, { hiddenFirst: true });
+  assert.equal(await harness.check(), true);
   await harness.run();
   assert.deepEqual(harness.messages.map(({ type }) => type), ["panel:thread-prepared"]);
   assert.equal(harness.pending().composer, harness.editor);

@@ -897,6 +897,14 @@ it("shows adapter progress inside the status panel alongside the independent con
   await act(async () => { vi.advanceTimersByTime(750); });
   expect(document.getElementById("nativeAdaptersComponent")).toBeNull();
   expect(document.getElementById("overviewTitle")?.textContent).toBe("Panel 已就绪");
+  await act(async () => { statusListener({ payload: { ...snapshot,
+    nativeAdaptersPhase: "checking", nativeAdaptersMessage: "部分功能待验证。",
+    nativeAdaptersFeatures: [{ feature: "taskPanel", phase: "checking", message: "等待聊天输入框加载后检查计划模式和草稿接口" }],
+  } }); });
+  expect(screen.getByText("功能适配待验证")).toBeTruthy();
+  expect(screen.getByText(/任务面板功能 · 等待聊天输入框/)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("progressbar")).toBeNull();
   for (const phase of ["partial", "failed"]) {
     await act(async () => { statusListener({ payload: snapshot }); });
     expect(screen.queryByRole("alert")).toBeNull();
