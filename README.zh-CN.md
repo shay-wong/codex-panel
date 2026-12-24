@@ -249,7 +249,7 @@ npm run codex:install
 
 集成命令会构建独立 runtime 并复制到 `~/Library/Application Support/Codex Panel/runtime`，把 `manage-panel` 和 `handoff-panel` 复制到标准用户 Skill 目录 `~/.agents/skills`，把 `panelctl` 安装到 `~/.local/bin`，然后生成 macOS 启动器；启动器还会在自己的 App bundle 中保存一份受签名保护的 runtime 副本。安装结果都是带所有权标记的真实副本，不是指回 Git 仓库的符号链接。单独运行 `npm ci` 只安装项目依赖，不会写入这些用户级集成。安装完成后启动一个新的 Codex 任务即可使用 `$manage-panel` 和 `$handoff-panel`。
 
-首次安装时，如果固定数据目录尚不存在，安装器会在线快照仓库现有的 `.data/panel.sqlite`，并复制附件和本地配置，不删除原数据。它还会清理原来由本仓库管理的 `~/.codex/skills` 和 Node 可执行目录软链接。重复运行时只会原子更新带 Codex Panel 所有权标记的文件；用户自己维护的文件和目录不会被覆盖。移动或删除仓库不会破坏已经安装的 runtime。拉取代码更新后，再运行该命令安装新版本。
+固定数据目录没有 `panel.sqlite` 时，两种安装方式都会先查用户目录的受管旧版，再查系统目录的受管旧版。如果目标目录为空，本地安装器还会检查仓库的 `.data`。找到后通过在线快照复制数据库，一并复制附件和本地配置，保留仓库源数据。本地安装器还会清理原来由本仓库管理的 `~/.codex/skills` 和 Node 可执行目录软链接。重复运行时只会原子更新带 Codex Panel 所有权标记的文件；用户自己维护的文件和目录不会被覆盖。移动或删除仓库不会破坏已经安装的 runtime。拉取代码更新后，再运行该命令安装新版本。
 
 浏览器中的 `taskboard.*` 设置和草稿会迁移为 `panel.*`。旧 `CODEX_TASKBOARD_*` 环境变量仍可作为回退别名，但新配置应统一使用 `CODEX_PANEL_*`。
 
@@ -274,10 +274,12 @@ npm run codex:install
 
 停止拖动约 300 毫秒后，Panel 会读取并保存窗口的实际大小。调整后立即关窗或退出也会保存。下次启动或本地重装后会恢复这个尺寸。最大化和全屏不会覆盖普通窗口的大小。
 
-`npm run codex:install` 会创建或刷新 `~/Applications/Codex Panel.app`，删除之前由本项目管理的 `~/Applications/Codex.app` 引导器，并迁移旧 Swift 启动器。桌面端基于 Tauri/Rust，固定使用 `~/Library/Application Support/Codex Panel/data` 数据目录，因此移动或删除源仓库也不会使它失效。可以从 Finder 或明确路径打开：
+macOS 上，首次安装和重装都用 `npm run codex:install` 安装到 `/Applications/Codex Panel.app`。安装成功后，安装器会移除 `~/Applications/Codex Panel.app` 的受管旧副本。即使两处原来都有受管副本，也只保留系统目录中的新版。如果「登录时启动」指向旧副本，安装器会同步更新路径并保留其他启动参数。安装器仍会清理受管的旧引导器 `~/Applications/Codex.app` 并迁移旧 Swift 启动器，不会覆盖非受管应用或修改官方 Codex。
+
+Tauri/Rust 桌面端仍使用 `~/Library/Application Support/Codex Panel/data` 数据目录和 `~/.local/bin/panelctl` 命令。移动或删除源仓库不影响使用。仓库的 **Run** 操作会安装并打开系统目录中的应用。手动启动可从 Finder 打开，或执行以下命令。
 
 ```bash
-open "$HOME/Applications/Codex Panel.app"
+open "/Applications/Codex Panel.app"
 ```
 
 运行概览的 **Codex 连接 → 重启 Codex** 可在确认后完整退出并重新启动 Codex，重新加载核心配置（包括 Ultrafast 模型目录）；正在运行的任务会中断。**Panel 服务 → 重启服务** 在连接正常时只重启 Panel 并重新连接。
@@ -299,6 +301,8 @@ Panel 每次启动时检查 Fork 的 GitHub Releases；有效的成功结果缓�
 打开“关于”只读取本地账号信息，不读取钥匙串。旧登录尚未保存账号名时显示“已保存 GitHub 登录”，检查更新读取凭据后补齐。安装不同的 ad-hoc 构建后，实际检查更新或登录、退出时仍可能需要系统授权。
 
 发现新版本后，**关于 → 版本更新** 会显示该版本的说明，支持 Markdown 标题、列表、行内格式和长内容滚动。没有说明时显示“该版本暂无版本说明。”；“查看发布说明”仍可打开 GitHub 发行版。下载并通过签名验证后，安装确认框只显示目标版本、确认提示和“稍后 / 安装并重启”按钮，不再重复展示版本日志。
+
+macOS 上，通过 **关于 → 版本更新 → 安装并重启** 更新 Panel 也会迁移到 `/Applications/Codex Panel.app`。Tauri 验签后先在原位置安装。新版从 `~/Applications` 启动时自动迁移。系统副本版本更高时，验签后直接使用它。版本相同时使用刚启动的更新包，不比较本地 Build 号。系统副本启动后，Panel 会更新指向旧副本的登录启动项并清理用户目录中的受管副本。若没有写入系统目录的权限，Panel 会提示迁移未完成并保留用户副本。数据目录不变。
 
 App bundle 内包含原生 Rust Panel runtime、`panelctl`、两个 Panel Skills 和构建后的网页界面，不再打包 Node.js 或主机侧 JavaScript 依赖。网页界面与 Codex 渲染器中的注入逻辑继续使用 JavaScript。macOS 安装器依次使用 `CODEX_PANEL_CODESIGN_IDENTITY`（允许 `-` 表示 ad-hoc）、`APPLE_SIGNING_IDENTITY`、可复用的匹配本机证书；都不可用时使用 ad-hoc 签名。Windows 的 Authenticode 签名可选：配置证书与 `CODEX_PANEL_WINDOWS_CERTIFICATE_THUMBPRINT` 时签名，全部留空时生成未签名的 NSIS 安装包；两种模式都保留 Tauri 更新包签名。macOS 与 Windows 并行打包，两边均成功且六项发布资产通过校验后才发布。
 

@@ -13,7 +13,7 @@ Within that scope, use `panelctl` for every project, issue, relation, and commen
 
 - Use the exact `panelctl` binary and Panel URL supplied by the task or injected runtime. Do not replace them with a global CLI, the default port, or another Panel.
 - On Windows, when no binary is injected and the desktop app is installed, use `& "$env:LOCALAPPDATA\Codex Panel\bin\panelctl.cmd" issue get ID --json` in PowerShell. The packaged wrapper reads the active launcher runtime. If this packaged path is absent, stop and ask for the exact installed `panelctl.cmd` path; do not switch to a global CLI or guess the service URL.
-- On macOS, when no binary is injected and the desktop app is installed, use `"$HOME/Applications/Codex Panel.app/Contents/Resources/bin/panelctl" issue get ID --json`. Keep the quotes because the path contains a space. The packaged wrapper reads the active launcher runtime; do not reconstruct its tokenized URL.
+- On macOS, when no binary is injected and the desktop app is installed, use `"/Applications/Codex Panel.app/Contents/Resources/bin/panelctl" issue get ID --json`. Keep the quotes because the path contains a space. The packaged wrapper reads the active launcher runtime. Do not reconstruct its tokenized URL.
 - On Linux, when no binary is injected and Codex was started by the desktop app, use `panelctl issue get ID --json`. The desktop app adds its packaged wrapper to the managed Codex `PATH`; do not search the filesystem for another CLI or reconstruct the tokenized URL.
 - If that exact command reaches a sandbox restriction on the loopback service, retry the same command with the required permission. Do not switch binaries or endpoints.
 

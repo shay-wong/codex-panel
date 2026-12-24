@@ -8,4 +8,4 @@ script = ""
 [[actions]]
 name = "Run"
 icon = "run"
-command = "npm run codex:install && /usr/bin/open \"$HOME/Applications/Codex Panel.app\""
+command = "npm run codex:install && /usr/bin/open \"/Applications/Codex Panel.app\""

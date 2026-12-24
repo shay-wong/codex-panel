@@ -2,14 +2,16 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  access,
   chmod,
+  constants,
   copyFile,
   cp,
+  lstat,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
-  rename,
+  realpath,
   rm,
 } from "node:fs/promises";
 import os from "node:os";
@@ -97,7 +99,8 @@ async function managedMarker(appPath) {
 }
 
 async function assertManagedLauncher(appPath) {
-  if ((await managedMarker(appPath))?.generator === "codex-panel") return;
+  const marker = (await lstat(appPath)).isDirectory() ? await managedMarker(appPath) : null;
+  if (marker?.generator === "codex-panel") return marker;
   throw new Error(`Refusing to replace an unmanaged application at ${appPath}`);
 }
 
@@ -110,13 +113,17 @@ export function resolveInstallLayout(options = {}) {
     ? path.join(homeDirectory, "Library", "Application Support", "Codex Panel")
     : resolvePanelSupportRoot({ environment, homeDirectory, platform });
   const installRoot = options.installRoot ?? fixedProductRoot;
+  const userApplications = path.join(homeDirectory, "Applications");
   const configuredCodexHome = environment.CODEX_HOME?.trim();
   const codexHome = configuredCodexHome
     ? path.resolve(configuredCodexHome)
     : path.join(homeDirectory, ".codex");
   return {
     applicationsDirectory: options.applicationsDirectory
-      ?? path.join(homeDirectory, "Applications"),
+      ?? (platform === "darwin" ? "/Applications" : userApplications),
+    // 单独指定安装目录时，不去真实用户目录查找或清理旧副本。
+    userApplicationsDirectory: options.applicationsDirectory && !options.homeDirectory
+      ? options.applicationsDirectory : userApplications,
     dataDirectory: options.dataDirectory ?? (platform === "darwin"
       ? path.join(fixedProductRoot, "data")
       : resolvePanelDataDirectory({ environment, homeDirectory, platform })),
@@ -173,58 +180,6 @@ export async function installRuntime(runtimeDirectory, { sourceApp } = {}) {
     );
   } finally {
     await rm(temporaryDirectory, { recursive: true, force: true });
-  }
-}
-
-function isDatabaseSidecar(filename) {
-  return filename === "panel.sqlite"
-    || filename === "panel.sqlite-shm"
-    || filename === "panel.sqlite-wal";
-}
-
-export async function initializeDataDirectory(sourceDirectory, targetDirectory) {
-  if (path.resolve(sourceDirectory) === path.resolve(targetDirectory)) {
-    await mkdir(targetDirectory, { recursive: true });
-    return false;
-  }
-  if (await pathExists(targetDirectory)) return false;
-  await mkdir(path.dirname(targetDirectory), { recursive: true });
-  const stagedDirectory = await mkdtemp(
-    path.join(path.dirname(targetDirectory), ".codex-panel-data-"),
-  );
-  let migrated = false;
-  try {
-    if (await pathExists(sourceDirectory)) {
-      for (const entry of await readdir(sourceDirectory, { withFileTypes: true })) {
-        if (entry.name === ".gitkeep" || isDatabaseSidecar(entry.name)) continue;
-        await cp(
-          path.join(sourceDirectory, entry.name),
-          path.join(stagedDirectory, entry.name),
-          { preserveTimestamps: true, recursive: entry.isDirectory() },
-        );
-        migrated = true;
-      }
-      const sourceDatabasePath = path.join(sourceDirectory, "panel.sqlite");
-      if (await pathExists(sourceDatabasePath)) {
-        const { backup, DatabaseSync } = await import("node:sqlite");
-        const sourceDatabase = new DatabaseSync(sourceDatabasePath, { readOnly: true });
-        try {
-          const targetDatabasePath = path.join(stagedDirectory, "panel.sqlite");
-          await backup(sourceDatabase, targetDatabasePath);
-          await chmod(targetDatabasePath, 0o600);
-        } finally {
-          sourceDatabase.close();
-        }
-        migrated = true;
-      }
-    }
-    await rename(stagedDirectory, targetDirectory);
-    console.log(migrated
-      ? `Panel data copied from ${sourceDirectory} to ${targetDirectory}`
-      : `Panel data directory created at ${targetDirectory}`);
-    return migrated;
-  } finally {
-    await rm(stagedDirectory, { recursive: true, force: true });
   }
 }
 
@@ -351,7 +306,7 @@ async function stopInstalledLauncher(appPath) {
   const executableName = bundleExecutable(appPath);
   if (!executableName) return;
   const executablePath = path.join(appPath, "Contents", "MacOS", executableName);
-  const runningPids = () => run("/bin/ps", ["-axo", "pid=,command="], {
+  const runningPids = () => run("/bin/ps", ["-U", String(process.getuid()), "-ww", "-o", "pid=,command="], {
     allowFailure: true,
   }).stdout.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(.+)$/.exec(line);
@@ -420,7 +375,7 @@ async function stopLegacyInjector(appPath, dataDirectory, marker) {
     "server",
     "index.mjs",
   )}`;
-  const runningPids = () => run("/bin/ps", ["-axo", "pid=,command="], {
+  const runningPids = () => run("/bin/ps", ["-U", String(process.getuid()), "-ww", "-o", "pid=,command="], {
     allowFailure: true,
   }).stdout.split("\n").flatMap((line) => {
     const match = /^\s*(\d+)\s+(.+)$/.exec(line);
@@ -464,12 +419,25 @@ async function removeLegacyLauncher(applicationsDirectory) {
   await rm(legacyPath, { recursive: true });
 }
 
-export async function installLauncher(layout, { sourceApp, signingIdentity: selectedIdentity } = {}) {
+async function installedLaunchers(layout) {
   const launcherPath = path.join(layout.applicationsDirectory, launcherName);
+  const userPath = path.join(layout.userApplicationsDirectory ?? layout.applicationsDirectory, launcherName);
   const launcherExists = await pathExists(launcherPath);
-  const installedMarker = launcherExists ? await managedMarker(launcherPath) : null;
   if (launcherExists) await assertManagedLauncher(launcherPath);
-  const signingIdentity = selectedIdentity ?? resolveSigningIdentity(launcherExists ? launcherPath : null);
+  const migrateUserApp = userPath !== launcherPath && await pathExists(userPath)
+    && (await lstat(userPath)).isDirectory()
+    && (await managedMarker(userPath))?.generator === "codex-panel"
+    && (!launcherExists || await realpath(userPath) !== await realpath(launcherPath));
+  return {
+    launcherPath,
+    existing: launcherExists ? launcherPath : null,
+    legacy: migrateUserApp ? userPath : null,
+  };
+}
+
+export async function installLauncher(layout, { sourceApp, signingIdentity: selectedIdentity } = {}) {
+  const { launcherPath, existing, legacy } = await installedLaunchers(layout);
+  const signingIdentity = selectedIdentity ?? resolveSigningIdentity(existing ?? legacy);
   const builtApp = sourceApp ?? await buildTauriApp({ signingIdentity });
   await assertManagedLauncher(builtApp);
   await mkdir(layout.applicationsDirectory, { recursive: true });
@@ -499,25 +467,24 @@ export async function installLauncher(layout, { sourceApp, signingIdentity: sele
     }
     await verifyRuntimeIntegrity(resources, runtime);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp]);
-    if (launcherExists) {
-      await stopInstalledLauncher(launcherPath);
-      await stopTauriInjector(launcherPath, layout.dataDirectory, installedMarker);
-      await stopLegacyInjector(launcherPath, layout.dataDirectory, installedMarker);
-      run(launchServicesRegister, ["-u", launcherPath], { allowFailure: true });
-      await rename(launcherPath, previousApp);
+    // 两个位置的启动器共用单实例锁，验签完成后再退出受管副本。
+    for (const appPath of [existing, legacy]) {
+      if (!appPath) continue;
+      const marker = await assertManagedLauncher(appPath);
+      await stopInstalledLauncher(appPath);
+      await stopTauriInjector(appPath, layout.dataDirectory, marker);
+      await stopLegacyInjector(appPath, layout.dataDirectory, marker);
     }
-    try {
-      await rename(stagedApp, launcherPath);
-    } catch (error) {
-      if (await pathExists(previousApp)) await rename(previousApp, launcherPath);
-      throw error;
-    }
-    await rm(previousApp, { recursive: true, force: true });
-    run(launchServicesRegister, ["-f", launcherPath]);
-    await removeLegacyLauncher(layout.applicationsDirectory);
+    // 使用刚验签的启动器执行与应用内更新相同的安装流程，不启动 UI 或服务。
+    run(path.join(stagedApp, "Contents", "MacOS", executableName), [
+      "--install-local", layout.dataDirectory, path.join(projectRoot, ".data"),
+      ...(legacy ? [path.dirname(layout.userApplicationsDirectory)] : []),
+    ]);
+    if (legacy) console.log(`Migrated ${legacy} to ${launcherPath}`);
+    await removeLegacyLauncher(layout.userApplicationsDirectory ?? layout.applicationsDirectory);
     console.log(`Codex Panel Tauri app installed at ${launcherPath}`);
   } finally {
-    await rm(temporaryDirectory, { recursive: true, force: true });
+    if (!(await pathExists(previousApp))) await rm(temporaryDirectory, { recursive: true, force: true });
   }
 }
 
@@ -527,20 +494,12 @@ export async function installCodexIntegration(options = {}) {
     return null;
   }
   const layout = options.layout ?? resolveInstallLayout();
-  const launcherPath = path.join(layout.applicationsDirectory, launcherName);
-  const legacyDataSources = [
-    path.join(launcherPath, "Contents", "Resources", "runtime", ".data"),
-    path.join(launcherPath, "Contents", "Resources", "app", ".data"),
-    path.join(projectRoot, ".data"),
-  ];
+  const { existing, legacy } = await installedLaunchers(layout);
+  await mkdir(layout.applicationsDirectory, { recursive: true });
+  await access(layout.applicationsDirectory, constants.W_OK);
   const signingIdentity = options.signingIdentity
-    ?? resolveSigningIdentity(await pathExists(launcherPath) ? launcherPath : null);
+    ?? resolveSigningIdentity(existing ?? legacy);
   const sourceApp = options.sourceApp ?? await buildTauriApp({ signingIdentity });
-  const dataSource = legacyDataSources.find((candidate) => spawnSync(
-    "/usr/bin/test",
-    ["-d", candidate],
-  ).status === 0) ?? path.join(projectRoot, ".data");
-  await initializeDataDirectory(dataSource, layout.dataDirectory);
   await installRuntime(layout.runtimeDirectory, { sourceApp });
   await installPanelTools(layout);
   await installLauncher(layout, { sourceApp, signingIdentity });

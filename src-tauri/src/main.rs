@@ -5,6 +5,8 @@ mod menu_diagnostics;
 mod windows_open;
 #[cfg(target_os = "macos")]
 mod macos_exit;
+#[cfg(target_os = "macos")]
+mod macos_install;
 
 mod update_dialog;
 mod restart_reminder;
@@ -4368,6 +4370,14 @@ async fn offer_update(
 }
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--install-local")) {
+        if let Err(error) = macos_install::install_local() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(code) = shared_cli::run_if_requested() {
         std::process::exit(code);
     }
@@ -4523,6 +4533,30 @@ fn main() {
                 app.handle().exit(0);
                 return Ok(());
             };
+            #[cfg(target_os = "macos")]
+            match macos_install::migrate_on_startup(
+                &home_directory, Path::new("/Applications"), &data_directory,
+            ) {
+                Ok(()) => {}
+                Err(macos_install::MigrationError::Data(error)) => {
+                    // 不允许服务创建新空库，否则下次启动会误以为旧数据已迁移。
+                    let message = format!("未能迁移 Panel 数据，已保留旧应用。请处理以下问题后重新打开 Panel。\n{error}");
+                    menu_diagnostics::log(&log_path, &message);
+                    let handle = app.handle().clone();
+                    let mut dialog = app.dialog().message(message)
+                        .title("Codex Panel 数据迁移未完成").kind(MessageDialogKind::Error);
+                    if let Ok(host) = update_dialog::prepare_dialog_window(&handle) {
+                        dialog = dialog.parent(&host);
+                    }
+                    dialog.show(move |_| handle.exit(1));
+                    return Ok(());
+                }
+                Err(macos_install::MigrationError::Application(error)) => {
+                    let message = format!("未能完成向 /Applications 的迁移，将继续使用当前副本。\n{error}");
+                    menu_diagnostics::log(&log_path, &message);
+                    show_error_dialog(app.handle(), "Codex Panel 迁移未完成", &message);
+                }
+            }
             dream_skin::import::discard_interrupted_import(&data_directory);
             let version = app.package_info().version.to_string();
             let state = Arc::new(LauncherState::new(
