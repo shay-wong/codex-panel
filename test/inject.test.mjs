@@ -537,7 +537,8 @@ test("only the managed Panel iframe can request native automation", () => {
 
 test("issues open an unsent native Codex composer in the exact workspace with a Skill mention", () => {
   assert.match(source, /function createThreadForTask\(payload\)/);
-  assert.match(source, /\[data-app-action-sidebar-select-project\]/);
+  assert.match(source, /prefillRemoteExecutionHostId/);
+  assert.match(source, /project: \{ type: "remote", projectId \}/);
   assert.match(source, /data-codex-composer/);
   assert.doesNotMatch(createThreadSource, /electron-add-new-workspace-root-option/);
   assert.doesNotMatch(source, /prefillPrompt: prompt/);
@@ -578,9 +579,8 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
   assert.match(webApp, /instruction,/);
   assert.match(webApp, /type: "panel:create-thread"/);
   assert.match(webApp, /type: "panel:open-thread",\s*payload: binding/);
-  assert.match(source, /await waitForRemoteProject\(requestedProjectId, codexHostId, targetRoot\)/);
-  assert.match(createThreadSource, /prefillPrompt: instruction/);
-  assert.match(createThreadSource, /await waitForPreparedComposer\(identifier\)/);
+  assert.match(createThreadSource, /confirmRemoteProject\(requestedProjectId, codexHostId, targetRoot\)[\s\S]*?waitForRemoteProject\(requestedProjectId, codexHostId\)[\s\S]*?fillRemoteTaskDraft\(controller, instruction, identifier\)/);
+  assert.match(createThreadSource, /controller\.setPromptText\(instruction\);\s*return waitForPreparedComposer\(identifier, true\)/);
   assert.match(createThreadSource, /const autoSubmit = payload\?\.autoSubmit === true/);
   assert.match(
     createThreadSource,

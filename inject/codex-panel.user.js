@@ -1590,62 +1590,76 @@
       || "";
   }
 
-  function findThreadRowInProject(threadId, projectId) {
+  function findThreadRowInProject(threadId, projectId, hostId) {
     return Array.from(document.querySelectorAll("[data-app-action-sidebar-thread-id]"))
       .find((row) => (
         normalizeThreadId(row.getAttribute("data-app-action-sidebar-thread-id")) === normalizeThreadId(threadId)
         && threadRowProjectId(row) === projectId
+        && row.getAttribute("data-app-action-sidebar-thread-host-id") === hostId
       )) || null;
   }
 
-  async function waitForRemoteProject(projectId, hostId, workspacePath) {
-    if (!projectId || !hostId || hostId === "local") {
-      throw new Error("SSH 远程项目缺少精确的项目或主机标识");
+  async function confirmRemoteProject(projectId, hostId, workspacePath) {
+    if (!projectId || !hostId || hostId === "local" || !workspacePath) {
+      throw new Error("SSH 远程项目缺少项目、主机或工作目录");
     }
-    await ensureProjectRows();
+    const metadata = await readCodexProjectMetadata();
+    const project = metadata.get(projectId);
+    if (project?.projectKind !== "remote" || project.hostId !== hostId || project.workspacePath !== workspacePath) {
+      throw new Error("Codex 没有确认目标 SSH 远程项目和主机");
+    }
+    codexProjectMetadata = metadata;
+  }
+
+  async function waitForRemoteProject(projectId, hostId) {
+    // 新版 Codex 的远程草稿只切换当前窗口的项目，全局选择可能仍指向上一个项目。
+    dispatchHostMessage({
+      type: "navigate-to-route",
+      path: "/",
+      state: {
+        codexAppMode: "codex",
+        focusComposerNonce: Date.now(),
+        prefillComposerMode: "local",
+        prefillRemoteExecutionHostId: hostId,
+        project: { type: "remote", projectId },
+      },
+    });
     const deadline = Date.now() + 8_000;
-    let row = null;
-    while (!row && Date.now() < deadline) {
-      row = projectRowById(projectId);
-      if (!row) await new Promise((resolve) => window.setTimeout(resolve, 80));
-    }
-    if (!row) throw new Error("Codex 中找不到精确的 SSH 远程项目");
-    if (row.getAttribute("data-app-action-sidebar-project-collapsed") === "true") {
-      row.click?.();
-      await new Promise((resolve) => window.setTimeout(resolve, 120));
-    }
-    const selectProject = row.querySelector("[data-app-action-sidebar-select-project]");
-    if (!selectProject) throw new Error("Codex 中找不到对应的 SSH 远程项目");
-    selectProject.click?.();
     while (Date.now() < deadline) {
-      const [selectedProjectId, metadata] = await Promise.all([
-        selectedNativeProjectId(),
-        readCodexProjectMetadata(),
-      ]);
-      const selectedProject = metadata.get(projectId);
-      if (
-        selectedProjectId === projectId
-        && selectedProject?.projectKind === "remote"
-        && selectedProject.hostId === hostId
-        && (!workspacePath || selectedProject.workspacePath === workspacePath)
-      ) {
-        codexProjectMetadata = metadata;
-        lastNativeProjectId = projectId;
-        return row;
+      const editor = taskComposerEditor(true);
+      const root = editor?.closest("[data-codex-composer-root]");
+      if (root) {
+        const props = Array.from(quickPhraseComposerProps(root, editor))
+          .find(item => item && Object.hasOwn(item, "selectedProject"));
+        const selected = props?.selectedProject;
+        if (selected?.type === "remote" && selected.projectId === projectId) {
+          const controller = quickPhraseController(root, editor);
+          if (controller?.view.dom === editor) {
+            lastNativeProjectId = projectId;
+            return controller;
+          }
+        }
       }
       await new Promise((resolve) => window.setTimeout(resolve, 80));
     }
-    throw new Error("Codex 没有确认目标 SSH 远程项目和主机");
+    throw new Error("Codex 未在新对话中选中目标 SSH 远程项目");
   }
 
-  async function waitForRemoteThreadRow(threadId, projectId) {
+  async function waitForRemoteThreadRow(threadId, projectId, hostId) {
+    await ensureProjectRows();
     const deadline = Date.now() + 8_000;
-    let row = findThreadRowInProject(threadId, projectId);
-    while (!row && Date.now() < deadline) {
+    let expanded = false;
+    while (Date.now() < deadline) {
+      const thread = findThreadRowInProject(threadId, projectId, hostId);
+      if (thread) return thread;
+      const row = projectRowById(projectId);
+      if (!expanded && row?.getAttribute("data-app-action-sidebar-project-collapsed") === "true") {
+        expanded = true;
+        row.click?.();
+      }
       await new Promise((resolve) => window.setTimeout(resolve, 80));
-      row = findThreadRowInProject(threadId, projectId);
     }
-    return row;
+    return null;
   }
 
   async function openThread(payload) {
@@ -1657,9 +1671,10 @@
         const projectId = typeof payload?.codexProjectId === "string" ? payload.codexProjectId.trim() : "";
         const hostId = typeof payload?.codexHostId === "string" ? payload.codexHostId.trim() : "";
         const workspacePath = typeof payload?.workspacePath === "string" ? payload.workspacePath.trim() : "";
-        await waitForRemoteProject(projectId, hostId, workspacePath);
-        const row = await waitForRemoteThreadRow(normalizedThreadId, projectId);
+        await confirmRemoteProject(projectId, hostId, workspacePath);
+        const row = await waitForRemoteThreadRow(normalizedThreadId, projectId, hostId);
         if (!row?.isConnected) throw new Error("目标 SSH 远程项目中找不到该对话");
+        lastNativeProjectId = projectId;
         lastNativeThreadId = normalizedThreadId;
         closePanel(false);
         row.click?.();
@@ -2018,8 +2033,17 @@
     }
   }
 
+  async function fillRemoteTaskDraft(controller, instruction, identifier) {
+    controller.setPromptText(instruction);
+    return waitForPreparedComposer(identifier, true);
+  }
+
   async function prepareTaskComposer(mode, home = false) {
     const composer = await taskPanelStep("打开输入框", waitForPreparedComposer("", home));
+    return prepareTaskMode(mode, composer);
+  }
+
+  async function prepareTaskMode(mode, composer) {
     if (mode === "plan" || mode === "default") {
       await taskPanelStep(mode === "plan" ? "切换计划模式" : "退出计划模式", selectNativeCollaborationMode(mode, composer));
     }
@@ -2194,19 +2218,16 @@
         const targetRoot = typeof payload?.codexProjectWorkspacePath === "string"
           ? payload.codexProjectWorkspacePath.trim()
           : "";
-        await waitForRemoteProject(requestedProjectId, codexHostId, targetRoot);
+        await confirmRemoteProject(requestedProjectId, codexHostId, targetRoot);
+        const controller = await taskPanelStep("切换 SSH 远程项目", waitForRemoteProject(requestedProjectId, codexHostId));
         closePanel(false);
         const existingThreadIds = nativeThreadIds();
-        await dispatchHostMessage({
-          type: "navigate-to-route",
-          path: "/",
-          state: {
-            focusComposerNonce: crypto.randomUUID(),
-            prefillPrompt: instruction,
-          },
-        });
-        const composer = await waitForPreparedComposer(identifier);
-        await selectNativeCollaborationMode(payload.collaborationMode, composer);
+        const root = controller.view.dom.closest("[data-codex-composer-root]");
+        if (controller.getText().trim() || root.querySelector("[data-composer-attachment-pill]")) {
+          throw new Error("输入框已有草稿或附件，请先发送或清空");
+        }
+        const composer = await taskPanelStep("填入 SSH 任务草稿", fillRemoteTaskDraft(controller, instruction, identifier));
+        await prepareTaskMode(payload.collaborationMode, composer);
         setPendingThreadAssociation({
           taskId,
           identifier,
