@@ -10,6 +10,12 @@ Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连�
 
 ### Codex 26.1218.51550 启动与侧边栏（Build 48034，等待上游吸收）
 
+[图标栏](inject/codex-panel.user.js)在工作区内匹配嵌套的背景层，保留原生描边和圆角。[皮肤](inject/dream-skin/dream-skin.css)与[标题栏识别](inject/dream-skin/renderer-inject.js)覆盖独立的原生标题栏。合并时保留[皮肤修订号](runtime/src/injector/dream_skin.rs)，核对收起及调整侧栏宽度时两侧边缘对齐，普通和宽幅背景沿用各自透明度。上游支持同一结构后可移除。用 `git log -S'data-app-shell-titlebar' -- inject/dream-skin` 定位。
+
+[任务面板](inject/codex-panel.user.js)通过原生路由选择 SSH 项目，核对主机、目录和当前窗口项目后只填草稿。[检测](runtime/src/injector.rs)等待可见编辑器，复用窗口状态回读补检，并把[延迟模块匹配失败](runtime/src/injector/assets/rspack_runtime.js)同步给[总览](launcher/src/NativeAdapterGraph.tsx)。合并时保留整轮错误与单项失败的区别。用 `git log -S'taskPanelComposerAvailable' -- inject runtime` 定位，核对[输入框回放](test/inject-composer-preparation.test.mjs)、[远程选项](test/inject.test.mjs)和[启动器状态](launcher/src/App.spec.tsx)。上游支持相同路由与状态回读后可移除。[规划与草稿](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)
+
+macOS arm64 的 Build 48034 资源副本中，29,120 个模块均可读取，18 项适配准备与缓存回读通过。仅在[版本列表](runtime/src/codex_update.rs)补充该架构、版本和构建号的展示记录，保留[启动器](launcher/src/App.tsx)对当前版本本机结果的优先显示和原有选包顺序。用 `git log -S'26.1218.51550' -- runtime/src/codex_update.rs` 定位，按[实包检查](runtime/README.md#检查新版-codex-适配)复核。上游提供等价记录后可移除。[更新卡片](docs/fork-capabilities.md#codex-updates-through-panel)
+
 本次修复让[会话行](runtime/src/injector/tabs.rs)在订阅焦点时读取已初始化的选中状态和主机。合并时保留原生临时变量的赋值与缓存回读，归档仍使用原生选中状态。[侧栏布局](runtime/src/injector/features.rs)通过展开共享参数的组件定位固定栏，保留原生悬浮栏和独立的导航入口。用 `git log -S'sidebar_input' -- runtime/src/injector/tabs.rs` 和 `git log -S'原生固定侧栏的渲染位置' -- runtime/src/injector/features.rs` 定位。上游覆盖同一行为后可移除对应差异。
 
 用独立资源副本运行[缓存检查](runtime/src/injector/adapters.rs)中的 `actual_archive_cached_preparation`，回放首次渲染、缓存命中、标签焦点切换与归档，核对固定栏和悬浮栏只挂载一次。图标栏交互见[导航测试](test/inject-navigation-regression.test.mjs)。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [侧边栏布局](docs/fork-capabilities.md#native-sidebar-layout) · [更新日志](CHANGELOG.md#未发布)
