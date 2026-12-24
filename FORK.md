@@ -44,6 +44,8 @@ macOS arm64 资源副本经 [Rust 整包检查](runtime/README.md#检查新版-c
 
 macOS arm64 的独立资源副本包含 28,685 个模块。Rust 的 `actual_archive_cached_preparation` 完成 17 项准备并命中二次缓存。隔离 Chromium 回放两份原生摘要模块，核对标题栏和内容区同步从跟随模式切换到浮层再切回。模拟会话核对两种摘要下短语填入、预览栏开关，以及侧栏展开、折叠和悬停时的入口数量。[侧栏布局](docs/fork-capabilities.md#native-sidebar-layout) · [快捷短语](docs/fork-capabilities.md#quick-phrases)
 
+皮肤的摘要浮层复用原生的横向进入动画，但显示态会保持摘要动画面板不透明，避免首帧先透出未模糊的页面文字。隐藏态仍由原生 `aria-hidden`、`inert` 和动画状态控制，停靠摘要与快捷短语不复用这条规则。样式版本在 `runtime/src/injector/dream_skin.rs` 递增；隔离 DOM 验证覆盖可见首帧和隐藏态。
+
 ### Codex Build 40556 的五项原生适配（等待上游吸收）
 
 本次修复兼容 macOS 版 Codex 26.1209.41427，保留原有偏好和原生菜单样式。 [Rust 注入器](runtime/src/injector) 中的 `adapters.rs` 和 `tabs.rs` 识别同步读取、异步更新的菜单。侧栏在原生窗口分组加入新标签页和并排打开操作，标题菜单保持原样。侧栏导航显式指定其他目标时继续交给 Codex。 `pets.rs` 识别带方向的动画序列并保留减少动态效果设置。 `features.rs` 跟随合并后的布局信号，访问权限仍由宿主判断。 `recommendations.rs` 从外层信号读取主机，识别选择器缓存的会话类型。 `terminal.rs` 接入激活标签后的展开操作和关闭最后一个标签后的收起操作。

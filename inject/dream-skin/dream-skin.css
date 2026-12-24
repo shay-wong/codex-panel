@@ -2272,6 +2272,19 @@ html[data-dream-skin="active"] :is(
   }
 }
 
+/* The floating summary enters through a native Motion opacity animation. Its
+   card owns the blur, so the first frame can otherwise reveal the page behind
+   it before that filter is composited. Keep the visible animation surface
+   opaque while preserving the native horizontal transform and hidden state. */
+html[data-dream-skin="active"]
+  .pointer-events-none.absolute.z-40:not([aria-hidden="true"]):not([inert])
+  > .relative.isolate.flex
+  > .pointer-events-none.max-h-full.min-h-0.min-w-0.max-w-full:has(
+    > .flex.flex-col.gap-3 [data-summary-panel-variant].bg-surface-elevated-secondary
+  ) {
+  opacity: 1 !important;
+}
+
 html[data-dream-skin="active"] :is(
   [data-radix-popper-content-wrapper] > [class*="Tooltip-"],
   [data-anchor-positioning][class*="tooltip-"]
