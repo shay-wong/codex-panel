@@ -1007,7 +1007,7 @@ pub(super) async fn dream_skin_action(
         let state = Arc::clone(state.inner());
         let _ = tauri::async_runtime::spawn_blocking(move || {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let _ = crate::send_injector_control_request(&state, "sync-dream-skin", None);
+            let _ = crate::send_injector_control_request(&state, "sync-dream-skin");
             #[cfg(target_os = "windows")]
             let _ = crate::write_windows_control(&state, "sync-dream-skin");
         })

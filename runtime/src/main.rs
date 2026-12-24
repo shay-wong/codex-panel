@@ -13,12 +13,13 @@ async fn main() {
         }
     }
     let Some((command, tail)) = args.split_first() else {
-        eprintln!("Usage: codex-panel-runtime serve|inject|ctl|turn-owner|models|pet-animations [options]");
+        eprintln!("Usage: codex-panel-runtime serve|inject|ctl|turn-owner|models|pet-animations|codex-update [options]");
         std::process::exit(2);
     };
     let result = match command.as_str() {
         "serve" => codex_panel_runtime::server::run(tail).await,
         "inject" => codex_panel_runtime::injector::run(tail).await,
+        "codex-update" => codex_panel_runtime::injector::run_updates(tail).await,
         "turn-owner" => codex_panel_runtime::server::run_turn_owner(tail).await,
         "pet-animations" => codex_panel_runtime::pets::run(tail)
             .await
@@ -28,7 +29,7 @@ async fn main() {
             .map(|value| println!("{value}")),
         "ctl" => std::process::exit(codex_panel_runtime::cli::run(tail).await),
         "--help" | "-h" => {
-            println!("Usage: codex-panel-runtime serve|inject|ctl|turn-owner|models|pet-animations [options]");
+            println!("Usage: codex-panel-runtime serve|inject|ctl|turn-owner|models|pet-animations|codex-update [options]");
             Ok(())
         }
         _ => Err(codex_panel_runtime::ApiError::new(

@@ -223,29 +223,38 @@ fn reject_symlink(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn bundle_version(app: &Path) -> Result<BundleVersion, String> {
+fn bundle_value(app: &Path, key: &str) -> Result<String, String> {
     let plist = app.join("Contents/Info.plist");
     reject_symlink(&app.join("Contents"))?;
     reject_symlink(&plist)?;
-    let read = |key: &str| -> Result<String, String> {
-        let output = Command::new("/usr/bin/plutil")
-            .args(["-extract", key, "raw", "-o", "-"])
-            .arg(&plist)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !output.status.success() {
-            return Err(format!("无法读取 Codex 更新版本：{key}"));
-        }
-        let value = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
-        let value = value.trim();
-        if value.is_empty() {
-            return Err(format!("Codex 更新缺少版本：{key}"));
-        }
-        Ok(value.into())
-    };
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(&plist)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!("无法读取 Codex 应用信息：{key}"));
+    }
+    let value = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!("Codex 应用缺少信息：{key}"));
+    }
+    Ok(value.into())
+}
+
+pub(super) fn bundle_executable(app: &Path) -> Result<PathBuf, String> {
+    let name = bundle_value(app, "CFBundleExecutable")?;
+    if Path::new(&name).file_name().and_then(|s| s.to_str()) != Some(name.as_str()) {
+        return Err("无法识别 Codex 主程序名称".into());
+    }
+    Ok(app.join("Contents/MacOS").join(name))
+}
+
+fn bundle_version(app: &Path) -> Result<BundleVersion, String> {
     Ok(BundleVersion {
-        version: read("CFBundleShortVersionString")?,
-        build: read("CFBundleVersion")?,
+        version: bundle_value(app, "CFBundleShortVersionString")?,
+        build: bundle_value(app, "CFBundleVersion")?,
     })
 }
 
@@ -537,7 +546,7 @@ mod tests {
         let write_plist = |bundle: &Path, build: u32| {
             fs::create_dir_all(bundle.join("Contents")).unwrap();
             fs::write(bundle.join("Contents/Info.plist"), format!(
-                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>26.1.1</string><key>CFBundleVersion</key><string>{build}</string></dict></plist>"
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Codex</string><key>CFBundleShortVersionString</key><string>26.1.1</string><key>CFBundleVersion</key><string>{build}</string></dict></plist>"
             )).unwrap();
         };
         for (installed, target) in [(1, 2), (41015, 40556)] {
@@ -561,6 +570,7 @@ mod tests {
             assert_eq!(update.is_downgrade(), target < installed);
             install_staged_update(&update, &app, |_| Ok(())).unwrap();
             assert_eq!(bundle_version(&app).unwrap().build, target.to_string());
+            assert_eq!(bundle_executable(&app).unwrap(), app.join("Contents/MacOS/Codex"));
             assert!(!staged.exists());
             drop(update);
             fs::remove_dir_all(root).unwrap();

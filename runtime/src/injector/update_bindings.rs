@@ -354,9 +354,18 @@ pub async fn read(cdp: &Connection, kind: &str) -> Result<Value, ApiError> {
 
 pub async fn native_state(cdp: &Connection) -> Result<Value, ApiError> {
     let state = read(cdp, "subscription").await?;
-    Ok(
-        json!({"ready":state["isUpdateReady"]==true&&state["lifecycleState"]=="ready"&&matches!(state["downloadedUpdateAppBrand"].as_str(),Some("chatgpt"|"codex")),"downloading":state["lifecycleState"]=="downloading","progress":state["downloadProgressPercent"]}),
-    )
+    let ready = state["lifecycleState"] == "ready";
+    if !state["lifecycleState"].is_string()
+        || state["isUpdateReady"].as_bool() != Some(ready)
+        || (ready && !matches!(state["downloadedUpdateAppBrand"].as_str(), Some("chatgpt" | "codex")))
+    {
+        return Err(ApiError::new(409, "UPDATE_BINDING", "无法读取 Codex 原生更新状态"));
+    }
+    Ok(json!({
+        "ready": ready,
+        "downloading": state["lifecycleState"] == "downloading",
+        "progress": state["downloadProgressPercent"],
+    }))
 }
 
 #[cfg(test)]

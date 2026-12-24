@@ -16,6 +16,8 @@ mod dream_skin_community;
 mod dream_skin_site;
 #[cfg(target_os = "macos")]
 mod codex_update;
+#[cfg(target_os = "macos")]
+mod codex_update_service;
 
 use update_dialog::UpdateDialog;
 
@@ -136,15 +138,8 @@ struct LauncherSnapshot {
     update_notes: Option<String>,
     update_available: bool,
     update_ready: bool,
-    codex_update_ready: bool,
-    codex_update_available: bool,
-    codex_update_downloading: bool,
-    #[serde(default)]
-    codex_update_phase: String,
-    codex_update_message: String,
-    codex_update_checking: bool,
-    codex_update_versions: Vec<CodexUpdateVersion>,
-    codex_update_staged_build: Option<String>,
+    #[serde(flatten)]
+    codex_update: CodexUpdateStatus,
     update_url: Option<String>,
     version: String,
     build_number: Option<&'static str>,
@@ -207,26 +202,26 @@ struct RendererStatus {
     bundled_cua: bool,
     #[serde(default)]
     ultrafast_restart_required: Option<bool>,
-    #[serde(default)]
+}
+
+// 更新由启动器独立管理。原生更新状态仅在确认安装来源时使用。
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CodexUpdateStatus {
+    #[serde(skip_serializing)]
+    codex_update_native_known: bool,
+    #[serde(skip_serializing)]
     codex_update_native_ready: bool,
-    #[serde(default)]
+    #[serde(skip_serializing)]
     codex_update_native_downloading: bool,
-    #[serde(default)]
-    codex_update_staged_build: Option<String>,
-    #[serde(default)]
     codex_update_ready: bool,
-    #[serde(default)]
     codex_update_available: bool,
-    #[serde(default)]
     codex_update_downloading: bool,
-    #[serde(default)]
     codex_update_phase: String,
-    #[serde(default)]
     codex_update_message: String,
-    #[serde(default)]
     codex_update_checking: bool,
-    #[serde(default)]
     codex_update_versions: Vec<CodexUpdateVersion>,
+    codex_update_staged_build: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -615,6 +610,8 @@ impl ExitState {
 struct LauncherState {
     exit: Arc<ExitState>,
     child: Mutex<Option<u32>>,
+    #[cfg(target_os = "macos")]
+    codex_updater: Mutex<Option<codex_update_service::Service>>,
     snapshot: Mutex<LauncherSnapshot>,
     status_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     service_control_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
@@ -660,6 +657,8 @@ impl LauncherState {
         Self {
             exit: Arc::new(ExitState::default()),
             child: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            codex_updater: Mutex::new(None),
             snapshot: Mutex::new(LauncherSnapshot {
                 phase: "starting".into(),
                 message: "正在启动任务面板…".into(),
@@ -667,13 +666,7 @@ impl LauncherState {
                 update_notes: None,
                 update_available: false,
                 update_ready: false,
-                codex_update_ready: false,
-                codex_update_available: false,
-                codex_update_downloading: false, codex_update_phase: String::new(),
-                codex_update_message: String::new(),
-                codex_update_checking: false,
-                codex_update_versions: Vec::new(),
-                codex_update_staged_build: None,
+                codex_update: Default::default(),
                 update_url: None,
                 version,
                 build_number: BUILD_NUMBER,
@@ -1712,10 +1705,7 @@ fn find_codex_app(home_directory: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn codex_process(app_path: &Path, _codex_profile: &Path, include_managed: bool) -> Result<Option<u32>, String> {
-    let app_name = app_path
-        .file_stem()
-        .ok_or_else(|| "无法识别 Codex App 名称".to_string())?;
-    let executable = app_path.join("Contents/MacOS").join(app_name);
+    let executable = codex_update::bundle_executable(app_path)?;
     let output = StdCommand::new("/bin/ps")
         .args(["-ww", "-axo", "pid=,command="])
         .output()
@@ -1808,7 +1798,7 @@ impl LauncherSnapshot {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn detect_codex_app_for_preferences(app: &AppHandle, state: &LauncherState) {
     if state.snapshot.lock().unwrap().app_path.is_some() {
         return;
@@ -2066,7 +2056,7 @@ fn signal_pending_panel_open(app: &AppHandle, state: &Arc<LauncherState>) -> Res
         return Ok(());
     }
     drop(snapshot);
-    let result = send_injector_control_request(state, "open", None);
+    let result = send_injector_control_request(state, "open");
     let mut snapshot = state.snapshot.lock().unwrap();
     if let Ok(status) = &result {
         snapshot.open_request_pending = false;
@@ -2119,7 +2109,7 @@ fn apply_native_adapters_status(
     snapshot.native_adapters_progress = progress;
 }
 
-fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: RendererStatus, include_updates: bool) {
+fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: RendererStatus) {
     snapshot.embedded_visible = status.ready && status.page_visible;
     snapshot.dream_skin_palette = if status.ready { status.dream_skin_palette } else { None };
     // 同一受管 CDP 连接应用适配时会短暂重载；连接失效后不再带此标记。
@@ -2132,17 +2122,6 @@ fn apply_renderer_status(snapshot: &mut LauncherSnapshot, pid: u32, status: Rend
     } else if let Some(restart_required) = status.ultrafast_restart_required {
         snapshot.bundled_cua = status.bundled_cua;
         snapshot.ultrafast_restart_required = restart_required;
-    }
-    // 连接事件不携带更新字段；只有完整查询或真实断连才能替换更新状态。
-    if include_updates || !status.ready {
-        snapshot.codex_update_ready = status.ready && status.codex_update_ready;
-        snapshot.codex_update_available = status.ready && status.codex_update_available;
-        snapshot.codex_update_downloading = status.ready && status.codex_update_downloading;
-        snapshot.codex_update_phase = if status.ready { status.codex_update_phase } else { String::new() };
-        snapshot.codex_update_message = status.codex_update_message;
-        snapshot.codex_update_checking = status.ready && status.codex_update_checking;
-        snapshot.codex_update_versions = if status.ready { status.codex_update_versions } else { Vec::new() };
-        snapshot.codex_update_staged_build = status.codex_update_staged_build.filter(|_| status.ready && status.codex_update_ready);
     }
     if status.ready {
         // 周期回读也同步菜单，避免启动时错过一次性通知后一直显示等待。
@@ -2172,12 +2151,6 @@ fn apply_waiting_for_codex(snapshot: &mut LauncherSnapshot) {
     snapshot.message = "Panel 服务已启动，正在等待 Codex 连接。".into();
     snapshot.embedded_visible = false;
     snapshot.dream_skin_palette = None;
-    snapshot.codex_update_ready = false;
-    snapshot.codex_update_available = false;
-    snapshot.codex_update_downloading = false;
-    snapshot.codex_update_phase.clear();
-    snapshot.codex_update_versions.clear();
-    snapshot.codex_update_staged_build = None;
     snapshot.thread_tabs_phase = "waiting".into();
     snapshot.thread_tabs_message.clear();
     reset_native_adapters_status(snapshot);
@@ -2189,12 +2162,6 @@ fn apply_codex_restart_required(snapshot: &mut LauncherSnapshot) {
     snapshot.open_signal_pid = None;
     snapshot.embedded_visible = false;
     snapshot.dream_skin_palette = None;
-    snapshot.codex_update_ready = false;
-    snapshot.codex_update_available = false;
-    snapshot.codex_update_downloading = false;
-    snapshot.codex_update_phase.clear();
-    snapshot.codex_update_versions.clear();
-    snapshot.codex_update_staged_build = None;
     snapshot.thread_tabs_phase = "waiting".into();
     snapshot.thread_tabs_message.clear();
     reset_native_adapters_status(snapshot);
@@ -2246,14 +2213,6 @@ fn monitor_renderer_readiness(
                     || (status.thread_tabs_ready && snapshot.thread_tabs_phase != "ready")
                     || snapshot.embedded_visible != status.page_visible
                     || snapshot.dream_skin_palette != status.dream_skin_palette
-                    || snapshot.codex_update_ready != status.codex_update_ready
-                    || snapshot.codex_update_available != status.codex_update_available
-                    || snapshot.codex_update_downloading != status.codex_update_downloading
-                    || snapshot.codex_update_phase != status.codex_update_phase
-                    || snapshot.codex_update_message != status.codex_update_message
-                    || snapshot.codex_update_checking != status.codex_update_checking
-                    || snapshot.codex_update_staged_build != status.codex_update_staged_build
-                    || snapshot.codex_update_versions != status.codex_update_versions
             } else {
                 snapshot.phase == "running"
                     || snapshot.open_signal_pid == Some(pid)
@@ -2273,7 +2232,7 @@ fn monitor_renderer_readiness(
                             snapshot.phase = "waiting".into();
                             apply_waiting_for_codex(snapshot);
                         }
-                        apply_renderer_status(snapshot, pid, status.clone(), true);
+                        apply_renderer_status(snapshot, pid, status.clone());
                     }
                 }
             });
@@ -2294,7 +2253,6 @@ fn monitor_renderer_readiness(
 fn send_injector_control_request(
     state: &LauncherState,
     action: &str,
-    target_build: Option<&str>,
 ) -> Result<RendererStatus, String> {
     let runtime_path = state.data_directory.join("launcher-runtime.json");
     let descriptor: RuntimeDescriptor =
@@ -2326,20 +2284,16 @@ fn send_injector_control_request(
         })
         .ok_or_else(|| "Panel 启动 token 无效".to_string())?;
     let mut stream = UnixStream::connect(control_socket).map_err(|error| error.to_string())?;
-    let read_timeout = if action == "discard-staged-codex-update" { 15 } else { 3 };
     stream
-        .set_read_timeout(Some(Duration::from_secs(read_timeout)))
+        .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|error| error.to_string())?;
-    let mut request = serde_json::json!({
+    let request = serde_json::json!({
         "action": action,
         "startupToken": startup_token,
     });
-    if let Some(build) = target_build {
-        request["targetBuild"] = serde_json::Value::String(build.to_string());
-    }
     let mut request = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
     request.push(b'\n');
     stream
@@ -2363,24 +2317,6 @@ fn send_injector_control_request(
             applying_native_adapters: result.and_then(|value| value.get("applyingNativeAdapters")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             bundled_cua: result.and_then(|value| value.get("bundledCua")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             ultrafast_restart_required: result.and_then(|value| value.get("ultrafastRestartRequired")).and_then(serde_json::Value::as_bool),
-            codex_update_native_ready: result.and_then(|value| value.get("codexUpdateNativeReady")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-            codex_update_native_downloading: result.and_then(|value| value.get("codexUpdateNativeDownloading")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-            codex_update_staged_build: result
-                .and_then(|value| value.get("codexUpdateStagedBuild"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-            codex_update_versions: result
-                .and_then(|value| value.get("codexUpdateVersions"))
-                .map(|value| serde_json::from_value(value.clone()))
-                .transpose()
-                .map_err(|error| error.to_string())?
-                .unwrap_or_default(),
-            codex_update_checking: result.and_then(|value| value.get("codexUpdateChecking")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-            codex_update_message: result.and_then(|value| value.get("codexUpdateMessage")).and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
-            codex_update_available: result.and_then(|value| value.get("codexUpdateAvailable")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-            codex_update_downloading: result.and_then(|value| value.get("codexUpdateDownloading")).and_then(serde_json::Value::as_bool).unwrap_or(false),
-            codex_update_phase: result.and_then(|value| value.get("codexUpdatePhase")).and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
-            codex_update_ready: result.and_then(|value| value.get("codexUpdateReady")).and_then(serde_json::Value::as_bool).unwrap_or(false),
             dream_skin_palette: result
                 .and_then(|value| value.get("dreamSkinPalette"))
                 .filter(|value| value.is_object())
@@ -2406,7 +2342,7 @@ fn send_injector_control_request(
 
 #[cfg(target_os = "macos")]
 fn query_renderer_status(state: &LauncherState) -> RendererStatus {
-    send_injector_control_request(state, "status", None).unwrap_or_default()
+    send_injector_control_request(state, "status").unwrap_or_default()
 }
 
 #[cfg(target_os = "windows")]
@@ -2602,12 +2538,6 @@ fn stop_managed_child_locked(app: &AppHandle, state: &Arc<LauncherState>) {
         snapshot.open_signal_pid = None;
         snapshot.open_request_pending = false;
         snapshot.embedded_visible = false;
-        snapshot.codex_update_ready = false;
-        snapshot.codex_update_available = false;
-        snapshot.codex_update_downloading = false;
-        snapshot.codex_update_phase.clear();
-        snapshot.codex_update_versions.clear();
-        snapshot.codex_update_staged_build = None;
         snapshot.thread_tabs_phase = "waiting".into();
         snapshot.thread_tabs_message.clear();
         reset_native_adapters_status(snapshot);
@@ -2677,7 +2607,7 @@ fn watch_launcher_output<R: std::io::Read + Send + 'static>(
                         {
                             *state.renderer_status.lock().unwrap() = Some((Instant::now(), status.clone()));
                         }
-                        apply_renderer_status(snapshot, pid, status.clone(), false);
+                        apply_renderer_status(snapshot, pid, status.clone());
                     }
                     LauncherEvent::Injected => {
                         apply_renderer_status(
@@ -2688,7 +2618,6 @@ fn watch_launcher_output<R: std::io::Read + Send + 'static>(
                                 page_visible: snapshot.embedded_visible,
                                 ..RendererStatus::default()
                             },
-                            false,
                         );
                     }
                 }
@@ -2787,12 +2716,6 @@ fn start_launcher_locked(
         snapshot.set_codex_app_path(&codex_app);
         snapshot.open_signal_pid = None;
         snapshot.embedded_visible = false;
-        snapshot.codex_update_ready = false;
-        snapshot.codex_update_available = false;
-        snapshot.codex_update_downloading = false;
-        snapshot.codex_update_phase.clear();
-        snapshot.codex_update_versions.clear();
-        snapshot.codex_update_staged_build = None;
         snapshot.thread_tabs_phase = "waiting".into();
         snapshot.thread_tabs_message.clear();
         reset_native_adapters_status(snapshot);
@@ -3005,12 +2928,6 @@ fn start_launcher_locked(
                 snapshot.child_pid = None;
                 snapshot.open_signal_pid = None;
                 snapshot.embedded_visible = false;
-                snapshot.codex_update_ready = false;
-                snapshot.codex_update_available = false;
-                snapshot.codex_update_downloading = false;
-                snapshot.codex_update_phase.clear();
-                snapshot.codex_update_versions.clear();
-                snapshot.codex_update_staged_build = None;
                 snapshot.thread_tabs_phase = "waiting".into();
                 snapshot.thread_tabs_message.clear();
                 reset_native_adapters_status(snapshot);
@@ -3091,15 +3008,18 @@ enum RestartTarget<'a> {
 }
 
 #[cfg(target_os = "macos")]
-fn check_codex_install_source(status: &RendererStatus, target_build: Option<&str>) -> Result<(), String> {
+fn check_codex_install_source(status: &CodexUpdateStatus, target_build: Option<&str>, running: bool) -> Result<(), String> {
+    if target_build.is_some() && running && !status.codex_update_native_known {
+        return Err("无法确认 Codex 自带更新状态。请先退出 Codex，再点击安装，无需重新连接。".into());
+    }
     // Sparkle 可能在退出时安装不同版本，已有指定版本时需要先保留当前会话。
     if target_build.is_some() && (status.codex_update_native_ready || status.codex_update_native_downloading) {
         return Err("Codex 官方更新与选定版本冲突，尚未退出 Codex。请在 Codex 中处理官方更新后重新检查。".into());
     }
-    if !status.ready
+    if !status.codex_update_ready
         || matches!(status.codex_update_phase.as_str(), "preparing" | "downloading" | "paused" | "verifying")
         || target_build != status.codex_update_staged_build.as_deref()
-        || (target_build.is_none() && !status.codex_update_native_ready)
+        || (target_build.is_none() && (!running || !status.codex_update_native_ready))
     {
         return Err("Codex 更新状态已变化，请重新检查后再试，尚未退出 Codex".into());
     }
@@ -3130,13 +3050,12 @@ fn restart_launcher(
         let home_directory = app.path().home_dir().map_err(|error| error.to_string())?;
         let codex_app = find_codex_app(&home_directory).ok_or_else(missing_codex_app_message)?;
         verify_codex_app(&codex_app)?;
+        let current_pid = || codex_process(&codex_app, &state.data_directory.join("codex-profile"), true);
+        let codex_pid = if target == RestartTarget::Service { None } else { current_pid()? };
         #[cfg(target_os = "macos")]
         let update_info = if let RestartTarget::CodexUpdate(target_build) = target {
-            let status = send_injector_control_request(state, "codex-update-status", None)?;
-            if !status.ready {
-                return Err("Codex 尚无已下载完成的更新".into());
-            }
-            check_codex_install_source(&status, target_build)?;
+            let status = codex_update_service::request(app, state, "codex-update-status", None)?;
+            check_codex_install_source(&status, target_build, codex_pid.is_some())?;
             let staged = if let Some(build) = target_build {
                 let update = codex_update::prepare_staged_installation(
                     &state.data_directory, &codex_app, verify_codex_app,
@@ -3153,11 +3072,7 @@ fn restart_launcher(
             let snapshot = state.snapshot.lock().unwrap();
             snapshot.phase == "restart_required" || snapshot.open_request_pending
         };
-        let codex_pid = if target != RestartTarget::Service {
-            let pid = codex_process(&codex_app, &state.data_directory.join("codex-profile"), true)?;
-            if installing_codex_update && pid.is_none() {
-                return Err("Codex 已退出，请重新连接后检查更新状态".into());
-            }
+        if target != RestartTarget::Service {
             let confirmed = if installing_codex_update {
                 #[cfg(target_os = "macos")]
                 {
@@ -3166,26 +3081,26 @@ fn restart_launcher(
                         app,
                         staged.map(|update| update.version()),
                         staged.is_some_and(|update| update.is_downgrade()),
+                        codex_pid.is_some(),
                     )
                 }
                 #[cfg(not(target_os = "macos"))]
                 { false }
-            } else { pid.is_none() || UpdateDialog::confirm_codex_restart(app) };
+            } else { codex_pid.is_none() || UpdateDialog::confirm_codex_restart(app) };
             if !confirmed {
                 return Ok(state.snapshot.lock().unwrap().clone());
             }
-            pid
-        } else {
-            if !confirm_ordinary_codex_restart(app, state, &codex_app)? {
-                return Ok(state.snapshot.lock().unwrap().clone());
-            }
-            None
-        };
+        } else if !confirm_ordinary_codex_restart(app, state, &codex_app)? {
+            return Ok(state.snapshot.lock().unwrap().clone());
+        }
         #[cfg(target_os = "macos")]
         if let Some((_, staged)) = &update_info {
             // 用户确认期间 Sparkle 可能完成自己的下载，退出前再次核对安装来源。
-            let status = send_injector_control_request(state, "codex-update-status", None)?;
-            check_codex_install_source(&status, staged.as_ref().map(|update| update.build()))?;
+            let status = codex_update_service::request(app, state, "codex-update-status", None)?;
+            if current_pid()? != codex_pid {
+                return Err("Codex 运行状态已变化，请重新确认安装。".into());
+            }
+            check_codex_install_source(&status, staged.as_ref().map(|update| update.build()), codex_pid.is_some())?;
         }
         let restart_reminder = if target != RestartTarget::Service {
             let _guard = state.restart_reminder_guard.lock().unwrap();
@@ -3209,10 +3124,14 @@ fn restart_launcher(
                     snapshot.message = "正在等待 Codex 安装更新，完成后将通过 Panel 启动…".into();
                 });
                 if let Some(staged) = staged {
+                    if current_pid()?.is_some() {
+                        return Err("Codex 仍在运行，请退出后重试安装。".into());
+                    }
                     codex_update::install_staged_update(&staged, &codex_app, verify_codex_app)?;
                 } else {
                     codex_update::wait_for_installation(&codex_app, &original_info, Duration::from_secs(120), verify_codex_app)?;
                 }
+                codex_update_service::stop(app, state);
             }
             let snapshot = start_launcher_locked(
                 app, state, should_open, installing_codex_update,
@@ -3321,7 +3240,7 @@ fn mark_codex_restart_required(app: &AppHandle, state: &LauncherState, label: &s
 }
 
 fn current_ui_state(app: &AppHandle, state: &LauncherState) -> Result<LauncherUiState, String> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     detect_codex_app_for_preferences(app, state);
     let codex_restart_reminder = {
         let _guard = state.restart_reminder_guard.lock().unwrap();
@@ -3399,7 +3318,7 @@ async fn retry_thread_tabs(
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        send_injector_control_request(&state, "retry-thread-tabs", None)?;
+        send_injector_control_request(&state, "retry-thread-tabs")?;
         #[cfg(target_os = "windows")]
         write_windows_control(&state, "retry-thread-tabs")?;
         current_ui_state(&app, &state)
@@ -3431,17 +3350,8 @@ async fn check_codex_updates(
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         {
-            let status = send_injector_control_request(&state, "check-codex-updates", None)?;
-            update_snapshot(&app, &state, |snapshot| {
-                snapshot.codex_update_ready = status.codex_update_ready;
-                snapshot.codex_update_available = status.codex_update_available;
-                snapshot.codex_update_downloading = status.codex_update_downloading;
-                snapshot.codex_update_phase = status.codex_update_phase;
-                snapshot.codex_update_message = status.codex_update_message;
-                snapshot.codex_update_checking = status.codex_update_checking;
-                snapshot.codex_update_versions = status.codex_update_versions;
-                snapshot.codex_update_staged_build = status.codex_update_staged_build;
-            });
+            let _lifecycle = state.lifecycle.lock().unwrap();
+            codex_update_service::request(&app, &state, "check-codex-updates", None)?;
             current_ui_state(&app, &state)
         }
         #[cfg(not(target_os = "macos"))]
@@ -3460,17 +3370,7 @@ async fn download_codex_update(
         #[cfg(target_os = "macos")]
         {
             let _lifecycle = state.lifecycle.lock().unwrap();
-            let status = send_injector_control_request(&state, "download-codex-update", target_build.as_deref())?;
-            update_snapshot(&app, &state, |snapshot| {
-                snapshot.codex_update_ready = status.codex_update_ready;
-                snapshot.codex_update_available = status.codex_update_available;
-                snapshot.codex_update_downloading = status.codex_update_downloading;
-                snapshot.codex_update_phase = status.codex_update_phase;
-                snapshot.codex_update_message = status.codex_update_message;
-                snapshot.codex_update_checking = status.codex_update_checking;
-                snapshot.codex_update_versions = status.codex_update_versions;
-                snapshot.codex_update_staged_build = status.codex_update_staged_build;
-            });
+            codex_update_service::request(&app, &state, "download-codex-update", target_build.as_deref())?;
             current_ui_state(&app, &state)
         }
         #[cfg(not(target_os = "macos"))]
@@ -3497,17 +3397,7 @@ async fn control_codex_update_download(
                 _ => return Err("无效的 Codex 下载操作".into()),
             };
             let _lifecycle = state.lifecycle.lock().unwrap();
-            let status = send_injector_control_request(&state, command, target_build.as_deref())?;
-            update_snapshot(&app, &state, |snapshot| {
-                snapshot.codex_update_ready = status.codex_update_ready;
-                snapshot.codex_update_available = status.codex_update_available;
-                snapshot.codex_update_downloading = status.codex_update_downloading;
-                snapshot.codex_update_phase = status.codex_update_phase;
-                snapshot.codex_update_message = status.codex_update_message;
-                snapshot.codex_update_checking = status.codex_update_checking;
-                snapshot.codex_update_versions = status.codex_update_versions;
-                snapshot.codex_update_staged_build = status.codex_update_staged_build;
-            });
+            codex_update_service::request(&app, &state, command, target_build.as_deref())?;
             current_ui_state(&app, &state)
         }
         #[cfg(not(target_os = "macos"))]
@@ -4307,6 +4197,8 @@ fn install_prepared_update(app: &AppHandle, state: &Arc<LauncherState>) -> Resul
     });
     dialog.show_installing("正在安装更新…");
     stop_managed_child_locked(app, state);
+    #[cfg(target_os = "macos")]
+    codex_update_service::stop(app, state);
     drop(lifecycle);
     if let Err(error) = update.install(&bytes) {
         dialog.close();
@@ -4643,7 +4535,11 @@ fn main() {
             ));
             app.manage(state.clone());
             #[cfg(target_os = "macos")]
-            apply_saved_codex_update_preferences(&state);
+            {
+                apply_saved_codex_update_preferences(&state);
+                detect_codex_app_for_preferences(app.handle(), &state);
+                codex_update_service::monitor(app.handle().clone(), state.clone());
+            }
             if let (Some(window), Some(size)) = (app.get_window("main"), preferences.window_size.filter(|size| size.valid())) {
                 window.set_size(tauri::LogicalSize::new(size.width, size.height))?;
             }
@@ -5013,6 +4909,8 @@ fn main() {
                         append_log(&state, "Exit cleanup started");
                         let started = Instant::now();
                         stop_managed_child(&cleanup_app, &state);
+                        #[cfg(target_os = "macos")]
+                        state.codex_updater.lock().unwrap().take();
                         append_log(&state, &format!("Exit cleanup completed in {} ms", started.elapsed().as_millis()));
                     }, move || exit_app.exit(code.unwrap_or(0)));
                 }
@@ -5258,13 +5156,7 @@ mod tests {
             update_notes: None,
             update_available: false,
             update_ready: false,
-            codex_update_ready: false,
-            codex_update_available: false,
-            codex_update_downloading: false, codex_update_phase: String::new(),
-            codex_update_message: String::new(),
-            codex_update_checking: false,
-            codex_update_versions: Vec::new(),
-            codex_update_staged_build: None,
+            codex_update: Default::default(),
             update_url: None,
             version: "0.1.0".into(),
             build_number: None,
@@ -5284,19 +5176,15 @@ mod tests {
             native_adapters_features: Vec::new(),
             native_adapters_progress: None,
         };
-        apply_renderer_status(
-            &mut snapshot,
-            42,
-            serde_json::from_str(
-                r#"{"ready":true,"pageVisible":false,"codexUpdateReady":true,"codexUpdateStagedBuild":"29513","codexUpdateMessage":"更新已下载","codexUpdateVersions":[
+        apply_renderer_status(&mut snapshot, 42, RendererStatus { ready: true, ..Default::default() });
+        snapshot.codex_update = serde_json::from_str(
+                r#"{"codexUpdateReady":true,"codexUpdateStagedBuild":"29513","codexUpdateMessage":"更新已下载","codexUpdateVersions":[
                     {"version":"26.1117.31558","build":"29513","verified":true,"canDownload":false,"downgrade":true},
                     {"version":"26.1212.21740","build":"41015","verified":false,"adaptation":"verified","canDownload":true,"packageKind":"full","packageSize":420},
                     {"version":"26.1209.41427","build":"40556","verified":false,"canDownload":false,"installed":true}
                 ]}"#,
             )
-            .unwrap(),
-            true,
-        );
+            .unwrap();
         let serialized = serde_json::to_value(&snapshot).unwrap();
         let versions = &serialized["codexUpdateVersions"];
         assert_eq!(serialized["codexUpdateStagedBuild"], "29513");
@@ -5320,10 +5208,10 @@ mod tests {
             panic!("expected connection status");
         };
         for _ in 0..3 {
-            apply_renderer_status(&mut snapshot, 42, status.clone(), false);
-            assert_eq!(snapshot.codex_update_message, "更新已下载");
-            assert_eq!(snapshot.codex_update_staged_build.as_deref(), Some("29513"));
-            assert_eq!(snapshot.codex_update_versions.len(), 3);
+            apply_renderer_status(&mut snapshot, 42, status.clone());
+            assert_eq!(snapshot.codex_update.codex_update_message, "更新已下载");
+            assert_eq!(snapshot.codex_update.codex_update_staged_build.as_deref(), Some("29513"));
+            assert_eq!(snapshot.codex_update.codex_update_versions.len(), 3);
             assert!(snapshot.embedded_visible);
             assert_eq!(snapshot.thread_tabs_phase, "ready");
             assert_eq!(snapshot.thread_tabs_message, "标签页和分栏菜单已加载");
@@ -5333,7 +5221,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["ultrafastRestartRequired"], true);
         assert_eq!(serde_json::to_value(&snapshot).unwrap()["bundledCua"], true);
         let injected = RendererStatus { ready: true, page_visible: true, ..RendererStatus::default() };
-        apply_renderer_status(&mut snapshot, 42, injected, false);
+        apply_renderer_status(&mut snapshot, 42, injected);
         assert!(snapshot.ultrafast_restart_required);
         assert!(snapshot.dream_skin_palette.is_none());
         let connection_message = snapshot.message.clone();
@@ -5356,16 +5244,16 @@ mod tests {
         let applying = serde_json::from_str::<RendererStatus>(
             r#"{"ready":false,"pageVisible":false,"applyingNativeAdapters":true}"#,
         ).unwrap();
-        apply_renderer_status(&mut snapshot, 42, applying, false);
+        apply_renderer_status(&mut snapshot, 42, applying);
         assert_eq!(snapshot.phase, "running");
         assert_eq!(snapshot.open_signal_pid, Some(42));
         assert_eq!(snapshot.native_adapters_phase, "applying");
         assert_eq!(snapshot.native_adapters_features.len(), 2);
-        assert_eq!(snapshot.codex_update_versions.len(), 3);
+        assert_eq!(snapshot.codex_update.codex_update_versions.len(), 3);
         assert!(snapshot.ultrafast_restart_required);
-        apply_renderer_status(&mut snapshot, 42, RendererStatus::default(), false);
-        assert!(snapshot.codex_update_versions.is_empty());
-        assert!(snapshot.codex_update_staged_build.is_none());
+        apply_renderer_status(&mut snapshot, 42, RendererStatus::default());
+        assert_eq!(snapshot.codex_update.codex_update_versions.len(), 3);
+        assert_eq!(snapshot.codex_update.codex_update_staged_build.as_deref(), Some("29513"));
         assert!(!snapshot.ultrafast_restart_required);
         assert_eq!(snapshot.phase, "waiting");
         assert_eq!(snapshot.open_signal_pid, None);
@@ -5379,7 +5267,7 @@ mod tests {
         assert_eq!(snapshot.phase, "restart_required");
         assert_eq!(status_menu_label(&snapshot.phase), "运行状态：需要重启 Codex");
         apply_waiting_for_codex(&mut snapshot);
-        apply_renderer_status(&mut snapshot, 42, RendererStatus::default(), false);
+        apply_renderer_status(&mut snapshot, 42, RendererStatus::default());
         assert_eq!(snapshot.phase, "restart_required");
         assert_eq!(snapshot.message, "Codex 已经更新，请点击下方按钮重新启动");
         assert_eq!(snapshot.open_signal_pid, None);
@@ -5395,17 +5283,7 @@ mod tests {
                 dream_skin_palette: None,
                 bundled_cua: false,
                 ultrafast_restart_required: Some(false),
-                codex_update_native_ready: false,
-                codex_update_native_downloading: false,
-                codex_update_staged_build: None,
-                codex_update_ready: false,
-                codex_update_available: false,
-                codex_update_downloading: false, codex_update_phase: String::new(),
-                codex_update_message: String::new(),
-                codex_update_checking: false,
-                codex_update_versions: Vec::new(),
             },
-            true,
         );
         assert_eq!(snapshot.phase, "running");
         assert!(snapshot.embedded_visible);
@@ -5420,13 +5298,7 @@ mod tests {
             update_notes: None,
             update_available: false,
             update_ready: false,
-            codex_update_ready: false,
-            codex_update_available: false,
-            codex_update_downloading: false, codex_update_phase: String::new(),
-            codex_update_message: String::new(),
-            codex_update_checking: false,
-            codex_update_versions: Vec::new(),
-            codex_update_staged_build: None,
+            codex_update: Default::default(),
             update_url: None,
             version: "0.1.0".into(),
             build_number: None,

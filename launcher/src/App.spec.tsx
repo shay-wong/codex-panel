@@ -192,6 +192,12 @@ it("keeps launcher feedback, live status and global preferences working through 
   const view = render(<Theme><App /></Theme>);
   await act(async () => {});
   expect(document.getElementById("codexUpdateComponent")).toBeTruthy();
+  expect(screen.getByText(/无需连接 Codex/)).toBeTruthy();
+  expect(button("checkCodexUpdates").disabled).toBe(false);
+  await click(button("checkCodexUpdates"));
+  await advance(300);
+  expect(invoke).toHaveBeenCalledWith("check_codex_updates");
+  await publish({ codexUpdateReady: true });
   expect(document.getElementById("installCodexUpdate")).toBeNull();
   await publish({ phase: "running", codexUpdateReady: true });
   expect(button("installCodexUpdate")).toBeTruthy();
@@ -362,12 +368,14 @@ it("keeps launcher feedback, live status and global preferences working through 
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
   const olderFullPackage = { ...other, packageKind: "full" as const, downgrade: true };
   await publish({
+    phase: "stopped", childPid: null, nativeAdaptersPhase: "ready",
     codexUpdateAvailable: true,
     codexUpdateVersions: [olderFullPackage, installed],
   });
   expect(rollbackPicker.textContent).toBe("当前版本 · 26.1209.41012 · Build 40200");
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   fireEvent.keyDown(rollbackPicker, { key: "Enter" });
+  expect(screen.getByRole("option", { name: /Build 40200.*未验证.*当前版本/ })).toBeTruthy();
   fireEvent.click(screen.getByRole("option", { name: /Build 39845.*可回退.*未验证.*完整包/ }));
   expect(rollbackPicker.textContent).toContain("26.1209.32027 · Build 39845");
   expect(document.getElementById("installCodexUpdate")).toBeNull();
@@ -375,13 +383,19 @@ it("keeps launcher feedback, live status and global preferences working through 
   await click(button("downloadCodexUpdate"));
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("download_codex_update", { targetBuild: "39845" });
+  await publish({ codexUpdatePhase: "downloading", codexUpdateDownloading: true, codexUpdateMessage: "正在下载更新 · 42%" });
+  expect(screen.getByText("正在下载更新 · 42%")).toBeTruthy();
+  expect(button("pauseCodexUpdate").disabled).toBe(false);
+  await publish({ codexUpdatePhase: "paused", codexUpdateDownloading: false });
+  expect(button("resumeCodexUpdate").disabled).toBe(false);
   await publish({ codexUpdateReady: true, codexUpdateStagedBuild: "39845", codexUpdatePhase: "ready" });
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
+  expect(button("discardCodexUpdate").disabled).toBe(false);
   expect(button("installCodexUpdate").getAttribute("aria-label")).toBe("回退 Codex 并重启");
   await click(button("installCodexUpdate"));
   await advance(300);
   expect(invoke).toHaveBeenCalledWith("install_codex_update", { targetBuild: "39845" });
-  await publish({ codexUpdateReady: false, codexUpdateStagedBuild: null, codexUpdateAvailable: false, codexUpdateVersions: [] });
+  await publish({ phase: "running", childPid: 123, nativeAdaptersPhase: "waiting", codexUpdateReady: false, codexUpdateStagedBuild: null, codexUpdateAvailable: false, codexUpdateVersions: [] });
   const autoUpdate = within(document.getElementById("codexUpdateComponent")!).getByRole("switch", { name: "禁止 Codex 自动更新" });
   expect(autoUpdate.getAttribute("aria-checked")).toBe("false");
   await click(autoUpdate);
@@ -429,7 +443,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(document.getElementById("codexComponent")?.contains(button("restartCodex"))).toBe(true);
   expect(document.querySelector(".page-heading")?.contains(button("browserPanel"))).toBe(true);
   expect(document.querySelector(".sidebar-footer")).toBeNull();
-  expect(button("checkCodexUpdates")).toBeTruthy();
+  expect(button("checkCodexUpdates").disabled).toBe(false);
   fireEvent.mouseDown(screen.getByRole("tab", { name: /关于/ }), { button: 0, ctrlKey: false });
   expect(document.getElementById("version")?.textContent).toBe("版本 0.1.0 · Build 42");
   await publish({ buildNumber: null });
@@ -513,6 +527,7 @@ it("keeps launcher feedback, live status and global preferences working through 
 
   // 更新丢失启动参数时，即使此前排队打开面板，恢复按钮也必须可点击。
   await publish({ phase: "restart_required", openRequestPending: true, message: "Codex 已经更新，请点击下方按钮重新启动" });
+  expect(button("checkCodexUpdates").disabled).toBe(false);
   expect(screen.getByRole("button", { name: "重启 Codex 并连接" })).toBeTruthy();
   expect(button("panelAction").disabled).toBe(false);
   const recoveryCount = invoke.mock.calls.filter(([command]) => command === "reconnect_codex").length;

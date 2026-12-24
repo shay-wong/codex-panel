@@ -2,7 +2,7 @@
 
 默认桌面安装包使用 `codex-panel-runtime`，不再包含 Node.js、主机侧 `.mjs` 或 `node_modules`。现有 React 界面和 Codex 渲染器注入资源继续使用 JavaScript；Node.js 用于前端构建、开发工具和测试。
 
-运行路径：Tauri → `codex-panel-runtime inject` → 原生 Panel HTTP 服务和 Codex CDP 连接。模型设置、宠物资源、官方更新、共享会话和自动化由同一原生运行时处理。`panelctl` 包装器调用 `codex-panel-runtime ctl`；交接 Skill 调用 `panelctl handoff publish`。
+运行路径：Tauri → `codex-panel-runtime inject` → 原生 Panel HTTP 服务和 Codex CDP 连接。模型设置、宠物资源、共享会话和自动化由原生运行时处理。macOS 启动器单独运行 `codex-panel-runtime codex-update`，未连接 Codex 时也能手动检查、下载更新和回退版本。`panelctl` 包装器调用 `codex-panel-runtime ctl`；交接 Skill 调用 `panelctl handoff publish`。
 
 ## 检查新版 Codex 适配
 

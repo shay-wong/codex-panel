@@ -210,15 +210,15 @@ export function App() {
   const targetCodexBuild = targetCodexVersion?.build;
   const displayedCodexVersion = targetCodexVersion ?? codexUpdateOptions.find(({ installed }) => installed);
   const codexDownloadInProgress = ["preparing", "downloading", "paused", "verifying"].includes(snapshot.codexUpdatePhase);
-  const canChooseCodexUpdate = ready && !snapshot.codexUpdateChecking && !snapshot.codexUpdateDownloading
-    && !codexDownloadInProgress && snapshot.codexUpdatePhase !== "failed";
+  const codexUpdateBusy = codexDownloadInProgress || (ready && snapshot.codexUpdateDownloading);
+  const canChooseCodexUpdate = !snapshot.codexUpdateChecking && !codexUpdateBusy && snapshot.codexUpdatePhase !== "failed";
   const selectedCodexVersionIsStaged = !!targetCodexBuild && targetCodexBuild === stagedCodexBuild;
-  const nativeCodexUpdateReady = snapshot.codexUpdateReady && !stagedCodexBuild
+  const nativeCodexUpdateReady = ready && snapshot.codexUpdateReady && !stagedCodexBuild
     && codexUpdateOptions.every(({ installed }) => installed);
   const showCodexDownloadAction = canChooseCodexUpdate && !!targetCodexBuild && !selectedCodexVersionIsStaged;
   const showCodexInstallAction = canChooseCodexUpdate && (selectedCodexVersionIsStaged || nativeCodexUpdateReady);
-  const showCodexCheckAction = !nativeCodexUpdateReady && !snapshot.codexUpdateDownloading
-    && (!!stagedCodexBuild || !showCodexDownloadAction || !upgradeCodexVersions.length || preferences?.disableCodexAutoUpdateCheck);
+  const showCodexCheckAction = !nativeCodexUpdateReady && !codexUpdateBusy
+    && (!ready || !!stagedCodexBuild || !showCodexDownloadAction || !upgradeCodexVersions.length || preferences?.disableCodexAutoUpdateCheck);
   const codexDownloadLabel = stagedCodexBuild || targetCodexVersion?.downgrade ? "下载所选版本" : "下载更新";
   const codexInstallLabel = targetCodexVersion?.downgrade ? "回退 Codex 并重启" : "安装 Codex 更新并重启";
   const needsRestart = snapshot.phase === "restart_required";
@@ -585,7 +585,7 @@ export function App() {
                   <Flex align="center" justify="between" gap="4">
                     <div className="status-row-copy">
                       <Text size="2" weight="medium">Codex 更新</Text>
-                      {!isWindowsCodex && <Text as="p" size="1" color="gray" mt="1">{!ready ? "连接 Codex 后读取更新状态" : snapshot.codexUpdateMessage || "正在读取更新状态…"}</Text>}
+                      {!isWindowsCodex && <Text as="p" size="1" color="gray" mt="1">{snapshot.codexUpdateMessage || (ready ? "正在读取更新状态…" : "无需连接 Codex，点击检查更新可选择版本。")}</Text>}
                       {!isWindowsCodex && canChooseCodexUpdate && latestCodexUpdate?.canDownload === false && latestCodexUpdate.build !== stagedCodexBuild &&
                         <Text as="p" size="1" color="gray" mt="1">
                           最新版本 {latestCodexUpdate.version} · Build {latestCodexUpdate.build}{(targetCodexBuild || stagedCodexBuild) ? " · 无可用更新包" : ""}
@@ -598,19 +598,19 @@ export function App() {
                           </Select.Trigger>
                           <Select.Content className="codex-version-list" position="popper" variant="soft" color="blue" collisionPadding={10}>
                             {codexUpdateOptions.map(item => <CodexVersionOption key={item.build} item={item}
-                              staged={item.build === stagedCodexBuild} phase={snapshot.nativeAdaptersPhase} />)}
+                              staged={item.build === stagedCodexBuild} phase={ready ? snapshot.nativeAdaptersPhase : "waiting"} />)}
                           </Select.Content>
                         </Select.Root>
                       </Flex>}
                     </div>
                     {!isWindowsCodex && <Flex className="card-actions" gap="2">
-                      {ready && codexDownloadInProgress ? <>
+                      {codexDownloadInProgress ? <>
                         {snapshot.codexUpdatePhase === "downloading" && <Tooltip content="暂停下载"><IconButton id="pauseCodexUpdate" aria-label="暂停下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "pause" })}><LinearIcon name="pause" /></IconButton></Tooltip>}
                         {snapshot.codexUpdatePhase === "paused" && <Tooltip content="继续下载"><IconButton id="resumeCodexUpdate" aria-label="继续下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "resume" })}><LinearIcon name="play" /></IconButton></Tooltip>}
                         <Tooltip content="取消下载"><IconButton id="cancelCodexUpdate" aria-label="取消下载" size="2" variant="soft" {...actionProps("control_codex_update_download", false, { action: "cancel" })}><LinearIcon name="close" /></IconButton></Tooltip>
                       </> : <>
                           {showCodexCheckAction &&
-                            <Tooltip content={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"}><IconButton id="checkCodexUpdates" aria-label={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"} size="2" variant="soft" {...actionProps("check_codex_updates", !ready || snapshot.codexUpdateChecking)} loading={busyAction === "check_codex_updates" || snapshot.codexUpdateChecking}><span className="action-icon" aria-hidden="true">↻</span></IconButton></Tooltip>}
+                            <Tooltip content={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"}><IconButton id="checkCodexUpdates" aria-label={snapshot.codexUpdateChecking ? "正在检查更新…" : "检查更新"} size="2" variant="soft" {...actionProps("check_codex_updates", snapshot.codexUpdateChecking)} loading={busyAction === "check_codex_updates" || snapshot.codexUpdateChecking}><span className="action-icon" aria-hidden="true">↻</span></IconButton></Tooltip>}
                           {showCodexDownloadAction &&
                             <Tooltip content="直接下载所选版本，完成后可安装并重启">
                               <IconButton id="downloadCodexUpdate" aria-label={codexDownloadLabel} size="2" variant="soft"
