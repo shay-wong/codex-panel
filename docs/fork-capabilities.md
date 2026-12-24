@@ -747,6 +747,10 @@ On macOS, open the target menu in the Codex update card. When no upgrade or down
 
 在 macOS 的更新卡片中展开「目标版本」。没有待安装的包且没有可用升级时，「目标版本」默认显示当前版本号和构建号。手动选择旧版后，按钮随所选版本变化。列表将已安装版本与官方清单中适合当前系统和架构的版本一起按完整版本号从新到旧排列。「当前版本」一行显示本机版本号和构建号，仅供对照，无法选中。升级时优先使用直达增量包，其次使用同一版本的官方签名 ZIP，后者标为「完整包」。即使已是最新版，也可手动选择标为「可回退」的旧版并下载该版本的官方签名 ZIP。没有适用更新包的版本标为「无可用更新包」并置灰。列表按架构、版本号和构建号标注「已适配」或「未验证」，并在有可用包时显示包类型和下载大小。当前构建只显示一次，即使官方清单未列出也会保留。连接时优先显示本机检测结果，断开后按已有适配记录显示。「已适配」表示本轮已报告的检查均通过。「待验证」表示仍需等聊天输入框出现后补检。「部分适配」和「适配失败」优先于已有记录。其他版本按架构、版本号和构建号匹配适配记录，包括 macOS arm64 版 Codex 26.1123.101703（Build 33106）、26.1215.41732（Build 45005）、26.1215.61830（Build 46709）和 26.1218.51550（Build 48034）。「未验证」表示暂无匹配记录。标记不改变默认升级目标。
 
+Historical macOS arm64 records also cover 26.1111.21308 (build 27194), 26.1117.41037 (build 29803), 26.1120.50957 (build 30866), and 26.1201.41126 (build 33981). Adapter preparation passed on complete source archives for the features available at the time. These labels do not add releases to the official feed or certify newer features on older versions.
+
+macOS arm64 的历史记录还包括 26.1111.21308（Build 27194）、26.1117.41037（Build 29803）、26.1120.50957（Build 30866）和 26.1201.41126（Build 33981）。这四个版本的完整源码包均通过了当时的适配准备。标记不会增加官方清单中的版本，也无法证明后来新增的功能在旧版上可用。
+
 Selecting a target that needs downloading shows the download action. Select the verified and staged version to install it or choose **删除安装包** (Delete package). Confirm the displayed build to delete its local download. If the official feed still offers the version, you can download it again. Successful installation also clears the staged package. If you choose another version, Panel keeps the original staged package until the replacement passes verification. Panel restores the verified package when it reopens and refreshes the version list on connection if automatic checks are enabled.
 
 选中尚未下载的版本时显示下载按钮，选中已验证并暂存的版本时可以安装或选择「删除安装包」。确认构建号后删除该版本的本地下载。官方仍提供该版本时可再次下载。安装成功也会自动清理待安装包。改选其他版本后，Panel 会保留原待安装包，直到新包通过验证。重开 Panel 后会恢复已验证的安装包，开启自动检查时会在连接后刷新版本列表。

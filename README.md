@@ -52,7 +52,7 @@ Network failures during Codex update checks or downloads show a short retry mess
 
 On macOS, automatic checks wait for the native update channel to load. Manual checks remain available.
 
-Codex 26.1123.101703 (build 33106) on macOS arm64 has a source-adapter verification record. [Codex update checks](docs/fork-capabilities.md#codex-updates-through-panel)
+Apple silicon records also cover Codex 26.1111.21308 (build 27194), 26.1117.41037 (build 29803), 26.1120.50957 (build 30866), 26.1123.101703 (build 33106), and 26.1201.41126 (build 33981). These records reflect successful adapter preparation from complete source archives at the time. Current feature availability depends on the live checks. [Codex update checks](docs/fork-capabilities.md#codex-updates-through-panel)
 
 Connection notifications keep the last Codex update result visible; they do not reset it to “Reading update status” between checks.
 

@@ -52,7 +52,7 @@ Codex 更新检查或下载发生网络错误时，卡片显示简短的重试�
 
 macOS 上，自动检查会等待原生更新频道加载，此时仍可手动检查。
 
-macOS arm64 版 Codex 26.1123.101703（Build 33106）有源码适配验证记录。 [Codex 更新检查](docs/fork-capabilities.md#codex-updates-through-panel)
+Apple 芯片 Mac 的适配记录还包括 Codex 26.1111.21308（Build 27194）、26.1117.41037（Build 29803）、26.1120.50957（Build 30866）、26.1123.101703（Build 33106）和 26.1201.41126（Build 33981）。这些记录表示当时读取完整源码包后适配准备通过，当前功能是否可用以本机实时检测为准。 [Codex 更新检查](docs/fork-capabilities.md#codex-updates-through-panel)
 
 连接通知会保留最近的 Codex 更新结果，不再反复切回“正在读取更新状态…”。
 
