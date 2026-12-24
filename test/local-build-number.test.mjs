@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-test("local packages advance one shared build number per Tauri build", async t => {
+test("local packages reuse the repository build number until it changes", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "codex-panel-build-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = path.join(root, "workspace");
@@ -17,6 +17,8 @@ test("local packages advance one shared build number per Tauri build", async t =
   await mkdir(path.join(cwd, "scripts"));
   await mkdir(data);
   execFileSync("git", ["init", "--quiet"], { cwd });
+  const numberFile = path.join(cwd, "BUILD_NUMBER");
+  await writeFile(numberFile, "42\n");
   const products = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   await writeFile(path.join(cwd, "package.json"), JSON.stringify({ scripts: {
     ...products.scripts, "app:prepare": "node -e \"void 0\" --",
@@ -42,13 +44,15 @@ test("local packages advance one shared build number per Tauri build", async t =
   run(["app:prepare"]);
   run(["tauri", "--", "info"]);
   const direct = ["tauri", "--", "build"];
-  assert.match(run(process.platform === "win32" ? direct : ["app:build"]), /Codex Panel local Build 1/);
-  assert.match(run(process.platform === "win32" ? direct : ["app:build:local"]), /Codex Panel local Build 2/);
-  assert.match(run(["tauri", "--", "-v", "build", "--", "--locked"]), /Codex Panel local Build 3/);
+  assert.match(run(process.platform === "win32" ? direct : ["app:build"]), /Codex Panel local Build 42/);
+  assert.match(run(process.platform === "win32" ? direct : ["app:build:local"]), /Codex Panel local Build 42/);
+  assert.equal(await readFile(numberFile, "utf8"), "42\n");
+  await writeFile(numberFile, "43\n");
+  assert.match(run(["tauri", "--", "-v", "build", "--", "--locked"]), /Codex Panel local Build 43/);
   run(["tauri", "--", "build"], { GITHUB_ACTIONS: "true" });
   run(direct, { GITHUB_ACTIONS: "true", CODEX_PANEL_RELEASE_BUILD_NUMBER: "107" });
   const calls = (await readFile(output, "utf8")).trim().split("\n").map(line => JSON.parse(line));
-  assert.deepEqual(calls.map(call => call.build), [undefined, "1", "2", "3", undefined, "107"]);
+  assert.deepEqual(calls.map(call => call.build), [undefined, "42", "42", "43", undefined, "107"]);
   const cargoArgs = calls[3].args;
   assert.deepEqual(cargoArgs.slice(0, 2), ["-v", "build"]);
   assert.deepEqual(cargoArgs.slice(-2), ["--", "--locked"]);
@@ -57,7 +61,7 @@ test("local packages advance one shared build number per Tauri build", async t =
       assert.deepEqual(JSON.parse(args.at(-1)), { bundle: { macOS: { bundleVersion: build } } });
     }
     assert.equal(cargoArgs[2], "--config");
-    assert.deepEqual(JSON.parse(cargoArgs[3]), { bundle: { macOS: { bundleVersion: "3" } } });
+    assert.deepEqual(JSON.parse(cargoArgs[3]), { bundle: { macOS: { bundleVersion: "43" } } });
     assert.deepEqual(JSON.parse(calls[5].args.at(-1)), { bundle: { macOS: { bundleVersion: "107" } } });
   }
   assert.deepEqual(calls[4].args, ["build"]);
@@ -71,7 +75,7 @@ test("installer prints its build before preparation and streams the same numbere
   await mkdir(cli, { recursive: true });
   await mkdir(data);
   for (const dir of ["scripts", "shared"]) await cp(new URL(`../${dir}/`, import.meta.url), path.join(cwd, dir), { recursive: true });
-  execFileSync("git", ["init", "--quiet"], { cwd });
+  await writeFile(path.join(cwd, "BUILD_NUMBER"), "1\n");
   await writeFile(path.join(cwd, "package.json"), JSON.stringify({ scripts: { "app:prepare": "node prepare.cjs" } }));
   await writeFile(path.join(cwd, "prepare.cjs"), `
     const fs = require('node:fs');
@@ -120,5 +124,5 @@ test("installer prints its build before preparation and streams the same numbere
   assert.ok(lines.includes("compiled 1 bundle 1"));
   assert.match(stderr, /compile stderr 1/);
   const next = execFileSync(process.execPath, ["scripts/run-tauri.mjs", "build"], { cwd, env, encoding: "utf8" });
-  assert.match(next, /Codex Panel local Build 2/);
+  assert.match(next, /Codex Panel local Build 1/);
 });

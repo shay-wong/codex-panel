@@ -237,7 +237,7 @@ npm ci
 npm run codex:install
 ```
 
-每次本地打包自动递增构建号。`codex:install` 在准备资源前打印 `Codex Panel local Build N`，并实时显示构建输出。同仓库的 worktree 共用计数，打包失败可能占用一个号码。
+本地打包读取仓库根目录的 [BUILD_NUMBER](BUILD_NUMBER)。同一份源码在不同克隆、worktree 和源码压缩包中使用相同的构建号，重复安装也不会变。需要新编号时，将文件中的数字加一并随代码提交。`codex:install` 在准备资源前打印 `Codex Panel local Build N`，并实时显示构建输出。
 
 本地包和正式包均可在「关于」查看版本及 `Build N`。macOS 和 Windows 正式包使用 GitHub Actions 的发布运行编号，macOS 也将该编号写入 `CFBundleVersion`。详见[构建号](docs/fork-capabilities.md#local-build-numbers)。
 

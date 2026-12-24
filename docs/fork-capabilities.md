@@ -4,11 +4,11 @@
 
 ## Local build numbers
 
-Local `app:build*` commands and `npm run tauri -- build` assign one increasing build number when Tauri packaging starts. `codex:install` reserves and prints that number before preparing resources, reuses it for Tauri, and streams preparation and compilation output. Worktrees share the counter in the Git common directory. Source archives keep an ignored counter file at their root. Failed packaging can consume a number.
+Local `app:build*`, `npm run tauri -- build` and `npm run codex:install` read the positive integer in [BUILD_NUMBER](../BUILD_NUMBER). Clones, worktrees and archives of the same revision share the number. Rebuilding or retrying a failed build never changes it. To assign a new build number, increment the file and commit it with the code. The installer prints the number before preparing resources and passes it to Tauri.
 
 Official macOS and Windows packages use the GitHub Actions release run number. A rerun of the same workflow run keeps the number. **About** and the startup log include the build number for local and official packages. macOS writes the number to `CFBundleVersion`. The release tag supplies the product version and update ordering.
 
-本地 `app:build*` 和 `npm run tauri -- build` 在进入 Tauri 打包时分配递增构建号。`codex:install` 在准备资源前预留并打印编号，后续 Tauri 沿用同号，资源准备与编译输出实时显示。同仓库的 worktree 共用 Git 公共目录中的计数文件。源码压缩包在根目录使用已忽略的计数文件。打包失败可能占用号码。
+本地 `app:build*`、`npm run tauri -- build` 和 `npm run codex:install` 读取 [BUILD_NUMBER](../BUILD_NUMBER) 中的正整数。同一版本的不同克隆、worktree 和源码压缩包使用相同的编号。重复打包或失败重试都不会改号。需要新编号时，将文件中的数字加一并随代码提交。安装器在准备资源前打印编号，并将同一编号传给 Tauri。
 
 macOS 和 Windows 正式包使用 GitHub Actions 的发布运行编号，同一次运行重试共用该编号。本地包和正式包均在「关于」及启动日志显示构建号，macOS 同时写入 `CFBundleVersion`。正式版本与更新排序使用发布标签。
 

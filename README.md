@@ -236,7 +236,7 @@ npm ci
 npm run codex:install
 ```
 
-Each local package build receives an increasing build number. `codex:install` prints `Codex Panel local Build N` before preparing resources and streams build output. Worktrees of the same repository share the counter, and a failed packaging attempt can consume a number.
+Local packages read the number in [BUILD_NUMBER](BUILD_NUMBER). The same source revision produces the same local build number across clones, worktrees and source archives. Reinstalling leaves it unchanged. To assign a new number, increment the file and commit it with the change. `codex:install` prints `Codex Panel local Build N` before preparing resources and streams build output.
 
 **About** shows the version and `Build N` for local and official builds. Official macOS and Windows packages use the GitHub Actions release run number. macOS also records the number as `CFBundleVersion`. See [build numbers](docs/fork-capabilities.md#local-build-numbers).
 

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,20 +16,10 @@ export async function createLocalBuildEnvironment(isBuild, cwd = process.cwd()) 
     return env;
   }
 
-  const git = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" });
-  const directory = git.status === 0 ? git.stdout.trim() : cwd;
-  const { DatabaseSync } = await import("node:sqlite");
-  const counter = new DatabaseSync(path.join(directory, ".codex-panel-build.sqlite"));
-  try {
-    counter.exec("PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS builds (id INTEGER PRIMARY KEY, number INTEGER NOT NULL)");
-    const { number } = counter.prepare(
-      "INSERT INTO builds VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET number = number + 1 RETURNING number",
-    ).get();
-    env.CODEX_PANEL_BUILD_NUMBER = String(number);
-  } finally {
-    counter.close();
-  }
-  console.log(`Codex Panel local Build ${env.CODEX_PANEL_BUILD_NUMBER}`);
+  const buildNumber = (await readFile(path.join(cwd, "BUILD_NUMBER"), "utf8")).trim();
+  if (!/^[1-9]\d*$/.test(buildNumber)) throw new Error("BUILD_NUMBER must contain a positive integer");
+  env.CODEX_PANEL_BUILD_NUMBER = buildNumber;
+  console.log(`Codex Panel local Build ${buildNumber}`);
   return env;
 }
 
