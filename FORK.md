@@ -8,6 +8,12 @@ Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连�
 
 [启动器](launcher/src/App.tsx)的重启提示由 `ultrafast_restart_matches_only_the_connected_core_launch` 和 [App 组件测试](launcher/src/App.spec.tsx) 覆盖。速度选择和发送见 [RPC 测试](test/injector.test.mjs)及 [原生请求测试](runtime/src/injector/features.rs)。用 `git log -S'has_bundled_cua' -- runtime/src/injector/config.rs` 定位。合并时保留原生进程链和签名校验，待上游提供等价接入后移除差异。离线测试 `bundled_cua_starts_without_proxy_and_reads_an_offline_tab` 使用模拟浏览器，真实宿主重启后另跑[浏览器验收](runtime/tests/iab-smoke.mjs)。[使用限制](docs/fork-capabilities.md#custom-provider-ultrafast) · [更新日志](CHANGELOG.md#未发布)
 
+### Codex 26.1218.51550 启动与侧边栏（Build 48034，等待上游吸收）
+
+本次修复让[会话行](runtime/src/injector/tabs.rs)在订阅焦点时读取已初始化的选中状态和主机。合并时保留原生临时变量的赋值与缓存回读，归档仍使用原生选中状态。[侧栏布局](runtime/src/injector/features.rs)通过展开共享参数的组件定位固定栏，保留原生悬浮栏和独立的导航入口。用 `git log -S'sidebar_input' -- runtime/src/injector/tabs.rs` 和 `git log -S'原生固定侧栏的渲染位置' -- runtime/src/injector/features.rs` 定位。上游覆盖同一行为后可移除对应差异。
+
+用独立资源副本运行[缓存检查](runtime/src/injector/adapters.rs)中的 `actual_archive_cached_preparation`，回放首次渲染、缓存命中、标签焦点切换与归档，核对固定栏和悬浮栏只挂载一次。图标栏交互见[导航测试](test/inject-navigation-regression.test.mjs)。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [侧边栏布局](docs/fork-capabilities.md#native-sidebar-layout) · [更新日志](CHANGELOG.md#未发布)
+
 ### Codex 26.1215.61830 适配（Build 46709，等待上游吸收）
 
 [任务面板功能](runtime/src/injector/adapters.rs)单独检查项目、工作位置、计划模式和技能草稿接口。[窗口检查](runtime/src/injector.rs)只读，实际操作的失败步骤单独反馈给[启动器](launcher/src/NativeAdapterGraph.tsx)。合并时保留[新对话对当前窗口所选项目的确认](inject/codex-panel.user.js)和[按名称过滤技能并核对路径](runtime/src/injector/bridge.rs)。[宽幅皮肤](inject/dream-skin/dream-skin.css)在图标栏的任务面板和代码审查页去掉标题栏重复渐变。上游提供等价行为后可移除对应差异。用 `git log -S'check_task_panel' -- runtime/src/injector/adapters.rs` 定位。[规划说明](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues) · [更新日志](CHANGELOG.md#未发布)

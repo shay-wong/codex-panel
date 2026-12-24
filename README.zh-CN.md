@@ -38,6 +38,8 @@ macOS 上的更新检查通过 Codex Build 36969 和 40556 的桌面 App Server 
 
 新版更新包验签后，Panel 会提前准备适配。每次启动、重连或手动重试，Panel 都会在适配准备完成后立即刷新一次 Codex 界面。刷新可能影响未发送的草稿、附件和正在提交的消息。
 
+如果通过旧版 Panel 启动 Codex 26.1218.51550 时进入错误页，可先退出 Panel，直接打开 Codex。使用包含[侧边栏修复](docs/fork-capabilities.md#native-sidebar-layout)的 Panel 连接时，相关适配会自动更新。
+
 macOS 和 Windows 均可在 **运行概览 → 功能与维护 → Codex 更新** 使用「禁止 Codex 自动更新」。没有已保存的选择时默认开启，通过 Panel 重启 Codex 后停用内置更新器。macOS 支持在 Panel 手动更新。Windows 通过 Codex 应用包的启动别名应用开关，商店更新由 Microsoft Store 管理。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)
 
 macOS 同一张卡片的「禁止 Codex 自动检查更新」会暂停 Panel 对 Codex 版本的定时查询。通过 Panel 重启 Codex 后，内置更新器也会停用。手动检查仍可在卡片上操作。[更新控制](docs/fork-capabilities.md#codex-updates-through-panel)

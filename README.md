@@ -38,6 +38,8 @@ The macOS update check reads the account plan through the desktop App Server on 
 
 Panel prepares adapters after verifying the downloaded Codex update. When Panel finishes preparing adapters on startup, reconnect or manual retry, it immediately refreshes the Codex window once. This can interrupt unsent drafts, attachments and pending sends.
 
+If Codex 26.1218.51550 opens an error page through an older Panel, quit Panel and open Codex directly. A Panel version with the [sidebar fix](docs/fork-capabilities.md#native-sidebar-layout) automatically refreshes the affected adapters on connection.
+
 On macOS and Windows, **Overview → Features & maintenance → Codex 更新 → 禁止 Codex 自动更新** is on by default if Panel has no saved choice. Restart Codex through Panel to disable the built-in updater. macOS supports manual updates through Panel. On Windows, the switch uses the Codex package’s launch alias, and Microsoft Store manages Store updates. [Update controls](docs/fork-capabilities.md#codex-updates-through-panel)
 
 On macOS, the same card offers **禁止 Codex 自动检查更新** (Disable automatic Codex update checks). It pauses Panel’s scheduled checks for Codex updates. Restart Codex through Panel to stop its built-in updater, then use **Check for updates** in the card for manual checks. [Update controls](docs/fork-capabilities.md#codex-updates-through-panel)
