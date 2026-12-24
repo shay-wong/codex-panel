@@ -1586,6 +1586,37 @@ fn computation(ast: &Ast, node: Id, function: Id) -> Id {
     }
     result
 }
+fn assignment_value(ast: &Ast, target: Id) -> Option<Id> {
+    let parent = ast.parent(target)?;
+    if ast.kind(parent) == "AssignmentExpression" && ast.child(parent, "left") == Some(target) {
+        ast.child(parent, "right")
+    } else {
+        None
+    }
+}
+
+// React 将行属性暂存在未初始化的变量中，首次渲染从源值赋值，复用时从缓存槽恢复。
+// 在条件分支之前订阅焦点，必须读取源值，并让原生缓存按该值更新。
+fn sidebar_input(ast: &Ast, owner: Id, input: Id) -> Result<Id, ApiError> {
+    let Some(binding) = ast.binding(ast.unwrap(input)).filter(|&binding| {
+        ast.binding_init(binding).is_none()
+            && ast.kind(ast.binding_declaration(binding)) == "VariableDeclarator"
+    }) else {
+        return Ok(input);
+    };
+    let sources = ast
+        .references(binding)
+        .iter()
+        .filter_map(|&id| assignment_value(ast, id))
+        .map(|value| ast.unwrap(value))
+        .filter(|&value| {
+            function(ast, value) == Some(owner)
+                && !(ast.kind(value) == "MemberExpression" && ast.boolean(value, "computed"))
+        })
+        .collect();
+    unique(sources, "Native sidebar row input missing or ambiguous")
+}
+
 fn trace(
     ast: &Ast,
     node: Id,
@@ -1604,18 +1635,11 @@ fn trace(
         {
             continue;
         }
-        let mut definitions = ast.binding_init(binding).into_iter().collect::<Vec<_>>();
-        for reference in ast.references(binding) {
-            if let Some(parent) = ast.parent(*reference).filter(|node| {
-                ast.kind(*node) == "AssignmentExpression"
-                    && ast.child(*node, "left") == Some(*reference)
-            }) {
-                if let Some(right) = ast.child(parent, "right") {
-                    definitions.push(right);
-                }
-            }
-        }
-        for definition in definitions {
+        let assignments = ast
+            .references(binding)
+            .iter()
+            .filter_map(|&id| assignment_value(ast, id));
+        for definition in ast.binding_init(binding).into_iter().chain(assignments) {
             roots.insert(computation(ast, definition, function));
             trace(ast, definition, function, active, roots, visited);
         }
@@ -1636,14 +1660,18 @@ fn sidebar_edits(
         }),
         "Native sidebar presentation changed",
     )?;
-    let active = ast.property_value(presentation, "isActive").unwrap();
+    let active = sidebar_input(
+        ast,
+        owner,
+        ast.property_value(presentation, "isActive").unwrap(),
+    )?;
     let conversation = ast.property_value(sidebar, "conversationId").unwrap();
     let conversation = if ast.kind(conversation) == "AssignmentPattern" {
         ast.child(conversation, "left").unwrap()
     } else {
         conversation
     };
-    let mut host = ast.property_value(presentation, "hostId").unwrap();
+    let mut host = sidebar_input(ast, owner, ast.property_value(presentation, "hostId").unwrap())?;
     loop {
         let next = ast.value(ast.unwrap(host));
         if ast.kind(next) == "LogicalExpression" && ast.field(next, "operator") == "??" {
@@ -1764,7 +1792,10 @@ fn sidebar_edits(
     };
     if let Some(binding) = ast.binding(ast.unwrap(active)) {
         for reference in ast.references(binding) {
-            if within(*reference, &presentation_roots) && !within(*reference, &archive_roots) {
+            if assignment_value(ast, *reference).is_none()
+                && within(*reference, &presentation_roots)
+                && !within(*reference, &archive_roots)
+            {
                 changes.push(Edit {
                     start: ast.start(*reference),
                     end: ast.end(*reference),
