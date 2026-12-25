@@ -1308,6 +1308,27 @@ html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-sur
   & > .macos-window-backdrop { background-color: transparent !important; }
 }
 
+/* The native macOS pane owns the shell's rounded corners. Keep its backing
+   surface clear so the Dream Skin wallpaper continues through the exposed
+   corners instead of leaving two opaque dark blocks behind the main pane. */
+html[data-dream-skin="active"]
+  [class*="macPane-"]:has(> main[data-app-shell-main-surface] [role="main"]) {
+  background: transparent !important;
+}
+
+/* Codex paints the pane's drag-time backing separately from `main`. Keep the
+   backing surface clear so wallpaper can continue through the exposed corners,
+   while retaining the native outline that frames the pane. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]
+  [data-app-shell-surface-backing] {
+  background: transparent !important;
+}
+
+html[data-dream-skin="active"][data-dream-art-wide="true"]
+  [data-app-shell-surface-backing]::before {
+  background: transparent !important;
+}
+
 html[data-dream-skin="active"][data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"])
   :is(aside.app-shell-left-panel, [data-codex-panel-rail]) {
   background: linear-gradient(90deg,
