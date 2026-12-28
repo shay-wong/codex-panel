@@ -282,6 +282,17 @@ html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel
   background: transparent !important;
 }
 
+/* Electron's page surface rule is rooted at `html` and paints a second
+   sidebar-colored image on the frame itself. Its specificity otherwise wins
+   over the generic surface reset above, leaving grey blocks outside the
+   rounded macOS main pane. Clear only that wide-skin frame layer and keep the
+   native pane outline and clipping intact. */
+html[data-dream-skin="active"][data-dream-art-wide="true"][data-codex-window-type="electron"]
+  [data-app-shell-frame][data-app-shell-page-surface="true"] {
+  background: transparent !important;
+  background-image: none !important;
+}
+
 /* The docked workspace otherwise paints a second tint under both sidebars. */
 html[data-dream-skin="active"][data-dream-art-wide="true"]:is(
   :not([data-dream-task-mode="off"]),
