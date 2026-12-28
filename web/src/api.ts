@@ -120,7 +120,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       response = await fetch(resolvePanelUrl(path), { ...init, headers });
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (init?.signal?.aborted || isAbortError(error)) throw error;
       const retryDelay = retryDelays[attempt];
       if (retryDelay !== undefined) {
         await new Promise((resolve) => window.setTimeout(resolve, retryDelay));
@@ -141,7 +141,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     body = await response.json() as T & ApiErrorBody;
   } catch (error) {
-    if (isAbortError(error)) throw error;
+    if (init?.signal?.aborted || isAbortError(error)) throw error;
     body = {} as T & ApiErrorBody;
   }
 
@@ -794,10 +794,11 @@ export async function archiveJiraConversations(
 export async function startSimpleJiraTask(
   task: Pick<Task, "id" | "version">,
   clarification?: string,
+  signal?: AbortSignal,
 ): Promise<{ context: JiraTaskContext; question?: string }> {
   return request<{ context: JiraTaskContext; question?: string }>(
     `/api/tasks/${encodeURIComponent(task.id)}/jira-simple-start`,
-    { method: "POST", body: JSON.stringify({ version: task.version, clarification }) },
+    { method: "POST", body: JSON.stringify({ version: task.version, clarification }), signal },
   );
 }
 

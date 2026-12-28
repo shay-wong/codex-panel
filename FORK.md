@@ -739,7 +739,7 @@ npm run package -- "$release_tag" --upload-only /path/to/package-directory --pub
 
 ### Jira 外部需求与仓库执行 Issue 关联
 
-- 立即开始补充：`server/jira-repositories.mjs` 复用只读 Codex 进程工具，`server/app.mjs` 在 simple-start 前识别并返回问题或继续队列；详情支持补充回答，`jira_simple_start_items.scope` 保存执行范围。验证覆盖不明确时无写入、回答后双仓库分别入队、类型检查和详情点击。服务退出终止自有识别进程。
+- [立即开始](runtime/src/server/planning.rs)仅对写入前的只读仓库识别设 120 秒上限。超时应终止该进程并释放同一 Jira 的锁，允许重试或手动关联。单仓库直启不受影响。[详情](web/src/components/TaskDetail.tsx)对启动前读取和失败后补查各等待最多 15 秒，启动请求最多等待 210 秒。未收到结果时提示核对状态，不自动重发。保留补充回答和每个执行仓库的 `jira_simple_start_items.scope`。
 - [仓库列表](runtime/src/cli.rs)和 Jira AI 规划均使用 `/api/projects` 与 [设备工作区](runtime/src/server/routes.rs)。[App.tsx](web/src/App.tsx) 在两个关联入口打开时刷新工作区，优先使用当前设备路径。合并时保留 [Manage Panel](skills/manage-panel/SKILL.md) 的证据判断、已有手动关联和只读模式边界。
 
 - 生命周期：`等待上游吸收`

@@ -949,6 +949,9 @@ export function TaskDetail({
       }
       const context = await saveJiraTaskProjects(latest.jira, jiraProjectIds);
       setJiraContext(context);
+      setJiraRepositoryQuestion("");
+      setJiraRepositoryAnswer("");
+      setJiraRepositoryClarification("");
       if (context.jira) setCurrentTask(context.jira);
     } catch (error) {
       onError(issueMessageFor(error));
@@ -1015,8 +1018,10 @@ export function TaskDetail({
     if (jiraSimpleStartSaving) return;
     setJiraSimpleStartSaving(true);
     onError(null);
+    const readContext = () => getJiraTaskContext(currentTask.id, AbortSignal.timeout(15_000));
+    let startSignal: AbortSignal | undefined;
     try {
-      const latest = await getJiraTaskContext(currentTask.id);
+      const latest = await readContext();
       if (!latest.jira) {
         setJiraContext(latest);
         return;
@@ -1024,18 +1029,32 @@ export function TaskDetail({
       const clarification = jiraRepositoryQuestion
         ? `${jiraRepositoryClarification}\n问题：${jiraRepositoryQuestion}\n回答：${jiraRepositoryAnswer}`
         : jiraRepositoryClarification;
-      const { context, question } = await startSimpleJiraTask(latest.jira, clarification);
+      // 仓库识别最多 120 秒，随后还需读取并转换 Jira 状态。
+      startSignal = AbortSignal.timeout(210_000);
+      const { context, question } = await startSimpleJiraTask(latest.jira, clarification, startSignal);
       setJiraRepositoryQuestion(question ?? "");
       setJiraRepositoryClarification(clarification);
       setJiraRepositoryAnswer("");
       setJiraContext(context);
       if (context.jira) setCurrentTask(context.jira);
     } catch (error) {
-      onError(issueMessageFor(error));
-      setJiraContext(await getJiraTaskContext(currentTask.id).catch(() => jiraContext));
+      if (!startSignal) {
+        onError((error as Error).name === "TimeoutError"
+          ? text("读取 Jira 信息超时，请重试。", "Loading Jira details timed out. Try again.")
+          : issueMessageFor(error));
+        return;
+      }
+      onError(startSignal.aborted || (error instanceof ApiError && error.status === 0)
+        ? text("未收到启动结果，请先核对 Jira 状态和关联的 Issue，避免重复启动。", "No start result received. Check the Jira status and linked issues before trying again.")
+        : issueMessageFor(error));
+      const latest = await readContext().catch(() => null);
+      if (latest) {
+        setJiraContext(latest);
+        if (latest.jira) setCurrentTask(latest.jira);
+      }
     } finally {
-      onAiChatThreadsRefresh();
       setJiraSimpleStartSaving(false);
+      onAiChatThreadsRefresh();
     }
   }
 
