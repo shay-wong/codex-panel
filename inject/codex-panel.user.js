@@ -3708,6 +3708,13 @@
     if (!phrases.length) list.textContent = hostText("还没有短语，点击配置添加", "No phrases yet. Add them in Configure.");
   }
 
+  function setQuickPhraseSending(sending) {
+    quickPhraseSending = sending;
+    quickPhrasesPanel?.querySelectorAll(".codex-panel-phrase").forEach(button => {
+      button.disabled = sending;
+    });
+  }
+
   function configureQuickPhrases() {
     const composer = quickPhraseComposer();
     const controller = quickPhraseController(composer);
@@ -4288,8 +4295,7 @@
       if (controller.getText().trim() || root.querySelector('[data-composer-attachment-pill]')) {
         throw new Error(hostText("输入框已有草稿或附件，请先发送或清空", "Send or clear the existing draft or attachments first"));
       }
-      quickPhraseSending = true;
-      renderQuickPhrases();
+      setQuickPhraseSending(true);
       setQuickPhraseStatus(status, "");
       controller.setPromptText(phrase);
       controller.view.focus();
@@ -4305,8 +4311,7 @@
     } catch (error) {
       setQuickPhraseStatus(status, error.message);
     } finally {
-      quickPhraseSending = false;
-      renderQuickPhrases();
+      setQuickPhraseSending(false);
     }
   }
 
@@ -4355,7 +4360,8 @@
     }
     // 首次挂载和切换会话时，仓库同步会先绘制基础短语。
     const threadChanged = quickPhrasesWorkspaceLookup?.threadId !== quickPhraseComposerThreadId(composer);
-    if (!threadChanged && quickPhraseController(composer) !== quickPhraseLabelsController) renderQuickPhrases();
+    const controller = quickPhraseController(composer);
+    if (!threadChanged && controller && controller !== quickPhraseLabelsController) renderQuickPhrases();
     if (threadChanged || !quickPhrasesPanel.querySelector(".codex-panel-phrases-config").disabled) {
       void syncQuickPhrasesProject({ composer });
     }
@@ -5087,6 +5093,8 @@
         "aria-label",
         "aria-current",
         "data-selected",
+        "contenteditable",
+        "data-codex-composer",
       ],
     });
     hostContextTimer = window.setInterval(() => {
