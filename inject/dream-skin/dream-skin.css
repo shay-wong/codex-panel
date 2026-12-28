@@ -282,6 +282,20 @@ html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel
   background: transparent !important;
 }
 
+/* Codex renders a vertical message-navigation rail beside long threads. Its
+   native marker bars become a second grey track on top of the wide wallpaper,
+   especially after the window is resized. Keep the rail's buttons and hit
+   targets, but clear only the marker paint. */
+html[data-dream-skin="active"]
+  [data-floating-navigation-rail-list][data-thread-user-message-navigation-rail-list]
+  [data-thread-user-message-navigation-item-id] > span,
+html[data-dream-skin="active"]
+  [data-floating-navigation-rail-list][data-thread-user-message-navigation-rail-list]
+  [data-thread-user-message-navigation-item-id] > span::before {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
 /* Electron's page surface rule is rooted at `html` and paints a second
    sidebar-colored image on the frame itself. Its specificity otherwise wins
    over the generic surface reset above, leaving grey blocks outside the
