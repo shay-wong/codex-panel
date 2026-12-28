@@ -103,6 +103,8 @@ Compatibility target (2026-09-30): ChatGPT desktop **26.928.20755** and standalo
 
 macOS releases provide a universal DMG for Apple Silicon and Intel, ad-hoc signed without Apple notarization. First launch may require allowing the app in System Settings → Privacy & Security.
 
+Opening **Link repositories** or **Manage Jira links** refreshes the local Codex project list. Reopen the picker to search for a newly added project.
+
 **Create and start** also works without linked repositories: a read-only Codex check selects repositories and their individual scopes, then starts the existing execution queue. Ambiguities are answered inline before any execution; no Spec is required for this execution path. A single linked repository goes straight to execution, while multiple linked repositories retain their selection and receive separate scopes. The analysis itself does not create a planning conversation, but **Plan with AI** remains available afterward so you can create a formal planning conversation and save a Spec while keeping the existing execution work.
 
 Jira AI planning can identify and associate one or several repositories from the requirement and repository documentation. Clear selections are saved with reasons; ambiguous choices are clarified, existing manual links are retained, and native Plan mode remains read-only until exited. No fixed Jira-project mapping is required. See [Jira repository association](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues).
@@ -130,7 +132,7 @@ Related Jira requirements can share planning across repositories through **Join 
 
 Related Jira requirements can explicitly **Join existing planning conversation** from their detail view. Discussion is shared; Specs, publication and execution stay separate. Jira links never join conversations automatically.
 
-When you first bind a local conversation to Jira, Panel can read its project and working directory directly from Codex. Explicit Jira conversation binding initializes a missing planning record so the same conversation can save its Spec and publish tickets. Existing plans are preserved. See [Jira planning](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues).
+When you first bind a local conversation to Jira, Panel can read its project and working directory directly from Codex. If the live query returns no project, Panel can use the saved project assignment and the working directory recorded for that same conversation, even with its window closed. Explicit Jira conversation binding initializes a missing planning record so the same conversation can save its Spec and publish tickets. Existing plans are preserved. See [Jira planning](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues).
 
 When you start a published issue in the local planning conversation's own repository, Panel confirms the conversation's project and working directory directly with Codex. [Starting implementation in the planning conversation](docs/fork-capabilities.md#configurable-ai-workflows)
 

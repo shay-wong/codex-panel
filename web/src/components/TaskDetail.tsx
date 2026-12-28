@@ -186,6 +186,7 @@ interface TaskDetailProps {
   onPrepareExecution: (task: Task, useWorktree: boolean) => Promise<void>;
   onPreparePlanning: (task: Task) => Promise<void>;
   onCopy: (text: string, announcement: string) => void;
+  onRefreshJiraRepositories?: () => Promise<void>;
   onEnsureJiraProjects: (projectIds: string[]) => Promise<void>;
   openingThread: boolean;
   onError: (message: TaskDetailError | null) => void;
@@ -554,6 +555,7 @@ export function TaskDetail({
   onPrepareExecution,
   onPreparePlanning,
   onCopy,
+  onRefreshJiraRepositories,
   onEnsureJiraProjects,
   openingThread,
   onError,
@@ -926,6 +928,12 @@ export function TaskDetail({
       onError(issueMessageFor(error));
       throw error;
     }
+  }
+
+  function openJiraManager() {
+    setJiraProjectSearch("");
+    setJiraManagerOpen(true);
+    void onRefreshJiraRepositories?.();
   }
 
   async function saveJiraProjects() {
@@ -2559,10 +2567,7 @@ export function TaskDetail({
                     className="detail-open-thread-action"
                     type="button"
                     disabled={jiraContextLoading || savingProperty === "jiraProjects"}
-                    onClick={() => {
-                      setJiraProjectSearch("");
-                      setJiraManagerOpen(true);
-                    }}
+                    onClick={openJiraManager}
                   >
                     <LinearIcon name="link" />
                     <span>{text("关联仓库", "Link repositories")}</span>
@@ -2892,10 +2897,7 @@ export function TaskDetail({
                   type="button"
                   aria-label={text("管理 Jira 关联", "Manage Jira links")}
                   disabled={jiraContextLoading || savingProperty === "jiraProjects"}
-                  onClick={() => {
-                    setJiraProjectSearch("");
-                    setJiraManagerOpen(true);
-                  }}
+                  onClick={openJiraManager}
                 >
                   <LinearIcon name="link" />
                   <span>

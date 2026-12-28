@@ -10,6 +10,37 @@ pub async fn read(path: &Path, default: Value) -> Result<Value, ApiError> {
     }
 }
 
+pub async fn codex_global_state(
+    codex_home: &Path,
+    keys: &'static [&'static str],
+) -> Result<Value, ApiError> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+    // 迁移后旧 JSON 仍会留在磁盘上，不能用它补回已删除的项目或会话归属。
+    let path = codex_home.join(".codex-global-state.sqlite");
+    if !tokio::fs::try_exists(&path).await? {
+        return read(&codex_home.join(".codex-global-state.json"), json!({})).await;
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let mut query =
+            tx.prepare("SELECT value FROM settings WHERE scope = 'global' AND key = ?1")?;
+        let mut state = json!({});
+        for &key in keys {
+            let raw = query
+                .query_row([key], |row| row.get::<_, String>(0))
+                .optional()?;
+            if let Some(raw) = raw {
+                state[key] = serde_json::from_str(&raw)?;
+            }
+        }
+        Ok(state)
+    })
+    .await
+    .map_err(|e| ApiError::new(500, "CODEX_STATE_READ_FAILED", e.to_string()))?
+}
+
 pub async fn write(path: &Path, value: &Value) -> Result<(), ApiError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;

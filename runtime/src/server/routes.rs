@@ -2352,8 +2352,7 @@ fn host_runtime(
 }
 
 pub(super) async fn device_workspaces(state: &AppState) -> Result<Value, ApiError> {
-    let path = state.config.codex_home.join(".codex-global-state.json");
-    let value = store::read(&path, json!({})).await?;
+    let value = store::codex_global_state(&state.config.codex_home, &["local-projects"]).await?;
     let mut workspaces = json!({});
     async fn existing_directory(value: &Value) -> Option<std::path::PathBuf> {
         let path = Path::new(value.as_str()?.trim());

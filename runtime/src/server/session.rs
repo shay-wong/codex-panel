@@ -110,9 +110,12 @@ pub async fn binding(
 }
 
 async fn codex_global_state(state: &AppState) -> Result<Value, ApiError> {
-    store::read(
-        &state.config.codex_home.join(".codex-global-state.json"),
-        json!({}),
+    store::codex_global_state(
+        &state.config.codex_home,
+        &[
+            "thread-project-assignments",
+            "app-server-project-id-by-legacy-project-id-by-host",
+        ],
     )
     .await
 }

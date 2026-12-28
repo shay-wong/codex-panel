@@ -1073,7 +1073,7 @@ export function App() {
       });
     }
     for (const project of projects) {
-      if (project.id === GLOBAL_PROJECT_ID || project.source === "jira" || !project.workspacePath) continue;
+      if (repositories.has(project.id) || project.id === GLOBAL_PROJECT_ID || project.source === "jira" || !project.workspacePath) continue;
       repositories.set(project.id, {
         id: project.id,
         name: project.name,
@@ -1734,6 +1734,20 @@ export function App() {
     };
   }, [detailTaskId, embedded, embeddedFrameChallenge, selectedProjectId]);
 
+  const updateDeviceWorkspacePaths = useCallback((nextProjects: Project[], workspaces: Record<string, string>) => {
+    setDeviceWorkspacePaths((current) => {
+      const persistedProjectIds = new Set(nextProjects.map((project) => project.id));
+      const next = Object.fromEntries(
+        Object.entries(current).filter(([projectId]) => persistedProjectIds.has(projectId)),
+      );
+      Object.assign(next, workspaces);
+      delete next[GLOBAL_PROJECT_ID];
+      if (JSON.stringify(next) === JSON.stringify(current)) return current;
+      panelStorage.setItem(DEVICE_WORKSPACE_PATHS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const loadProjectList = useCallback(async (signal?: AbortSignal) => {
     const requestId = ++projectsRequestRef.current;
     setProjectLoadError((current) => (
@@ -1762,17 +1776,7 @@ export function App() {
       ));
       setManagePanelSkillPath(metadata.managePanelSkillPath ?? "");
       setLocalAiChatAvailable(metadata.capabilities?.localAiChat === true);
-      setDeviceWorkspacePaths((current) => {
-        const persistedProjectIds = new Set(nextProjects.map((project) => project.id));
-        const next = Object.fromEntries(
-          Object.entries(current).filter(([projectId]) => persistedProjectIds.has(projectId)),
-        );
-        Object.assign(next, workspaces);
-        delete next[GLOBAL_PROJECT_ID];
-        if (JSON.stringify(next) === JSON.stringify(current)) return current;
-        panelStorage.setItem(DEVICE_WORKSPACE_PATHS_KEY, JSON.stringify(next));
-        return next;
-      });
+      updateDeviceWorkspacePaths(nextProjects, workspaces);
       setProjects(nextProjects.map((project) => project.id === GLOBAL_PROJECT_ID
         ? {
             ...project,
@@ -1805,7 +1809,7 @@ export function App() {
         });
       }
     }
-  }, []);
+  }, [updateDeviceWorkspacePaths]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -3474,6 +3478,14 @@ export function App() {
     }
   }
 
+  async function refreshJiraRepositories() {
+    try {
+      updateDeviceWorkspacePaths(projects, await listDeviceWorkspaces());
+    } catch (error) {
+      setActionError(errorMessage(error));
+    }
+  }
+
   async function ensureJiraRepositoryProjects(projectIds: string[]) {
     const selectedIds = new Set(projectIds);
     const missing = jiraRepositoryProjects.filter((project) => (
@@ -4173,6 +4185,7 @@ export function App() {
               requestedAt: Date.now(),
             })}
             onCopy={(text, message) => void copyText(text, message)}
+            onRefreshJiraRepositories={refreshJiraRepositories}
             onEnsureJiraProjects={ensureJiraRepositoryProjects}
             openingThread={openingThreadTaskId !== null}
             onError={setActionError}
