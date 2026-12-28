@@ -40,10 +40,11 @@ export function prepareForkRelease(root, tag, notesPath, publishedTags) {
   const previous = git("tag", "--merged", "HEAD", "--sort=-version:refname")
     .split("\n").find(value => value !== tag && (!publishedTags || publishedTags.has(value))
       && /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-fork$/.test(value));
-  const section = read("CHANGELOG.md").split("## 未发布\n")[1]?.split(/^## /m)[0] || "";
-  // 历史条目可能仍在未发布段，也可能已归档；两种情况都不能重复发到新版说明。
+  // 合并冲突可能把本次条目放到已归档版本段。比较完整的当前日志与上一个
+  // 发布标签，既能收录这类条目，也不会重复带入已经发布的历史条目。
+  const currentEntries = changelogEntries(read("CHANGELOG.md"));
   const oldEntries = new Set(previous ? changelogEntries(changelogAtTag(git, previous)) : []);
-  const changes = changelogEntries(section).filter(entry => !oldEntries.has(entry));
+  const changes = currentEntries.filter(entry => !oldEntries.has(entry));
   const notes = `## 更新内容\n\n${changes.join("\n\n") || "- 本次无新增更新日志条目。"}`;
   const compare = previous ? `\n\nhttps://github.com/shay-wong/codex-panel/compare/${previous}...${tag}` : "";
   writeFileSync(notesPath, `${notes}${compare}\n`);

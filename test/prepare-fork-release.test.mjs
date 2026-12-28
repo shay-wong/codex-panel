@@ -29,7 +29,8 @@ test("a new tag prepares versions and Chinese notes after migrating the changelo
     git("add", ".");
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "baseline");
     git("tag", "v8.0.0-fork");
-    writeFileSync(path.join(root, "CHANGELOG.md"), `${read("CHANGELOG.zh-CN.md")}\n- 新增条目\n  补充说明\n`);
+    // 模拟合并冲突把本次条目放到了上一版本段，发布说明仍应收录它。
+    writeFileSync(path.join(root, "CHANGELOG.md"), `${read("CHANGELOG.zh-CN.md")}\n## 8.0.0-fork\n\n- 新增条目\n  补充说明\n`);
     rmSync(path.join(root, "CHANGELOG.zh-CN.md"));
     git("add", ".");
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "change");
