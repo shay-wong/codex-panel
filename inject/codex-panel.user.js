@@ -124,6 +124,7 @@
   let disposeQuickPhraseLabels = null;
   let quickPhraseLabelsController = null;
   let quickPhraseSending = false;
+  let quickPhraseErrorTimer = null;
   let quickPhrasesSyncFrame = 0;
   let quickPhrasesProjectId = "";
   let quickPhrasesProjectRevision = 0;
@@ -4285,6 +4286,28 @@
     };
   }
 
+  async function showQuickPhraseError(status, message) {
+    window.clearTimeout(quickPhraseErrorTimer);
+    const runtime = window.__codexPanelRspack__;
+    const reference = runtime?.nativeServices?.toast;
+    if (reference) {
+      try {
+        const module = await runtime.loadModule(reference.id);
+        const toast = module[reference.exportName]();
+        // 窗口挂载前，原生接口返回的空服务也有 danger，但没有通知视图。
+        if (typeof toast?.registerViewport === "function") {
+          toast.danger(message, { id: "codex-panel-quick-phrase-error", duration: 5 });
+          setQuickPhraseStatus(status, "");
+          return;
+        }
+      } catch { /* 原生通知暂不可用时沿用卡片提示。 */ }
+    }
+    setQuickPhraseStatus(status, message);
+    quickPhraseErrorTimer = window.setTimeout(() => {
+      if (status.textContent === message) setQuickPhraseStatus(status, "");
+    }, 5_000);
+  }
+
   async function sendQuickPhrase(phrase, root, threadId) {
     if (quickPhraseSending || quickPhraseComposer() !== root || quickPhraseComposerThreadId(root) !== threadId) return;
     const status = quickPhrasesPanel.querySelector('[role="status"]');
@@ -4309,7 +4332,7 @@
       if (editorProps?.submitReady === false) throw new Error(hostText("当前暂时无法提交，短语已填入输入框", "Submission is unavailable. The phrase is in the composer."));
       dispatchHostMessage({ type: "run-command", id: action === "steer" ? "composer.steer" : "composer.queue" });
     } catch (error) {
-      setQuickPhraseStatus(status, error.message);
+      await showQuickPhraseError(status, error.message);
     } finally {
       setQuickPhraseSending(false);
     }
@@ -5115,6 +5138,7 @@
     quickPhraseLabelsController = null;
     quickPhrasesEditor?.view.destroy();
     quickPhrasesEditor = null;
+    window.clearTimeout(quickPhraseErrorTimer);
     usageLineObserver?.disconnect();
     for (const { line } of usageLines.values()) line.remove();
     usageLines.clear();

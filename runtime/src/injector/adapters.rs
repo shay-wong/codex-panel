@@ -1215,6 +1215,33 @@ fn build_services(
     if plan["nativeServices"].as_object().unwrap().is_empty() {
         plan["errors"]["nativeServices"] = json!("未找到兼容的原生服务模块");
     }
+    // 原生通知挂载时会替换默认空服务。识别读取该服务的导出，复用当前窗口的通知区域。
+    let mut toast_getters = Vec::new();
+    for id in context.modules_containing("registerViewport") {
+        let ast = context.ast(&id)?;
+        for (name, export) in ast.exports() {
+            let getter = ast.value(export);
+            if !ast.is_function(getter) || !ast.array(getter, "params").is_empty() {
+                continue;
+            }
+            let Some(service) = ast.return_value(getter).map(|node| ast.value(node)) else {
+                continue;
+            };
+            if ["info", "success", "warning", "danger", "custom", "closeAll"]
+                .into_iter()
+                .all(|key| {
+                    ast.property_value(service, key)
+                        .is_some_and(|value| ast.is_function(ast.value(value)))
+                })
+            {
+                toast_getters.push((id.clone(), name));
+            }
+        }
+    }
+    if let [(id, name)] = toast_getters.as_slice() {
+        plan["nativeServices"]["toast"] = json!({"id":id,"exportName":name});
+        plan["chunks"][id] = json!(catalog.modules[id].variants[0].chunks);
+    }
     Ok(plan)
 }
 

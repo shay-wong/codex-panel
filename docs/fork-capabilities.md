@@ -197,7 +197,9 @@ While connected to Panel, open a new Codex chat or an existing conversation. **Q
 
 停靠和浮层两种布局下，快捷短语都跟随摘要显示在下方。关闭摘要后，卡片回到右上角，仍可点击使用。重新打开摘要时，卡片回到摘要下方。打开右侧文件或预览栏时，快捷短语暂时隐藏，关闭后恢复。
 
-The card keeps 16px bottom padding when there is no status message; empty status rows take no space. Messages expand and fade in over 180ms; clearing them collapses and fades out before removing the text. Reduced-motion settings switch immediately. 无状态消息时卡片底部保留 16px 内边距，空状态行不占空间；提示用 180ms 展开淡入、收起淡出，收起完成才清空文字，减少动态效果时直接切换。
+If a quick phrase fails, Codex shows a native notification for about five seconds. Existing drafts and attachments stay intact. If native notifications are unavailable, the message appears briefly in the card. The empty status row takes no space, leaving 16px of bottom padding. Inline messages expand and fade over 180ms, or switch immediately with reduced motion.
+
+点击快捷短语遇到错误时，Codex 会显示约 5 秒的原生通知。已有草稿和附件会保留。原生通知不可用时，提示在卡片内短暂显示。空状态行不占空间，底部保留 16px 内边距。卡片内提示用 180ms 展开淡入、收起淡出，开启减少动态效果时直接切换。
 
 The card and Configure dialog both show the current mode with the same switch icon button. A short explanation below the mode updates with it in both places. Changes take effect immediately and stay synchronized; switching modes in Configure preserves unsaved phrase edits. Click the button to cycle through **Add to queue** (default), **Steer now**, and **Fill composer**. Fill only restores the phrase and its Skill references into the focused native composer. Queue waits behind an active task; steer sends guidance into that task. When the conversation is idle, queue and steer both send normally, including the first message in a new chat. The choice is shared across repositories in the current profile and saved immediately. Submission uses the focused native `composer.queue` or `composer.steer` command and preserves native permission and submission checks. If the native editor reports that it cannot submit, the phrase stays in the composer. 卡片和配置弹窗均显示当前模式，两处切换立即同步并保留未保存短语，点击旁边的切换图标在“加入队列”（默认）、“直接引导”和“填入输入框”间循环：填入模式只填入并聚焦输入框，队列和引导模式在任务执行中分别排队或引导，空闲时均正常发送；选择在当前 profile 内跨仓库共用并立即保存，保留原生提交与权限检查。
 
