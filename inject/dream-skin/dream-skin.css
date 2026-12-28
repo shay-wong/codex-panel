@@ -282,20 +282,6 @@ html[data-dream-skin="active"] :is(aside.app-shell-left-panel, [data-codex-panel
   background: transparent !important;
 }
 
-/* Codex renders a vertical message-navigation rail beside long threads. Its
-   native marker bars become a second grey track on top of the wide wallpaper,
-   especially after the window is resized. Keep the rail's buttons and hit
-   targets, but clear only the marker paint. */
-html[data-dream-skin="active"]
-  [data-floating-navigation-rail-list][data-thread-user-message-navigation-rail-list]
-  [data-thread-user-message-navigation-item-id] > span,
-html[data-dream-skin="active"]
-  [data-floating-navigation-rail-list][data-thread-user-message-navigation-rail-list]
-  [data-thread-user-message-navigation-item-id] > span::before {
-  background: transparent !important;
-  box-shadow: none !important;
-}
-
 /* Electron's page surface rule is rooted at `html` and paints a second
    sidebar-colored image on the frame itself. Its specificity otherwise wins
    over the generic surface reset above, leaving grey blocks outside the
@@ -486,6 +472,22 @@ html[data-dream-skin="active"][data-dream-art-wide="true"] body:not(:has(> [data
     .thread-scroll-container:not([data-app-shell-active-page="false"] *)
   ) {
   --ds-thread-wallpaper-layer: , var(--dream-skin-art) var(--ds-art-position) / cover fixed no-repeat var(--ds-bg);
+}
+
+/* macOS edge scrolling clips both the thread and its fixed wallpaper on main.
+   Round the existing overflow container instead, so the wallpaper fills the
+   corners beneath the separate native outline as the window resizes. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]:not([data-dream-task-mode="off"])
+  body:not(:has(> [data-dream-wallpaper]))
+  [class*="macPane-"][class*="edgeScroll-"] > main[data-app-shell-main-surface]:has(
+    > .overflow-hidden > [data-app-shell-main-pane] .thread-scroll-container:not([data-app-shell-active-page="false"] *)
+  ) {
+  clip-path: none;
+
+  & > .overflow-hidden:has(> [data-app-shell-main-pane]) {
+    border-start-start-radius: var(--pane-inner-radius);
+    border-end-start-radius: var(--pane-inner-radius);
+  }
 }
 
 html[data-dream-skin="active"]:is([data-dream-task-mode="full"], [data-dream-art-task-mode="full"])[data-dream-art-wide="true"]:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])):not(:has(main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]))
