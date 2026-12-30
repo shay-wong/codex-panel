@@ -1658,6 +1658,13 @@ html[data-dream-skin="active"] .thread-scroll-container
   backdrop-filter: none !important;
 }
 
+/* Fading or filtering the history wrapper cuts off the wallpaper behind
+   blurred cards. Codex already clips this region during its height animation. */
+html[data-dream-skin="active"] .thread-scroll-container [data-history-section][data-open="false"] {
+  opacity: 1;
+  filter: none;
+}
+
 /* Native error banners already include their own padding and outline. */
 html[data-dream-skin="active"] .thread-scroll-container
   [data-local-conversation-item-target-ids]:not(:has(

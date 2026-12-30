@@ -139,7 +139,7 @@ The **背景底色不透明度** (Background tint opacity), **浮层不透明度
 
 Wide wallpapers extend behind the conversation list and icon rail. On macOS, a wide static wallpaper stays visible around the conversation’s rounded corners as you resize the window. Use the background tint slider to control how much of the wallpaper shows through. In light mode, the sidebar, icon rail and conversation share the same adaptive tint. Sidebar text, the conversation title and toolbar icons adjust to the resulting brightness. Messages blur gradually as they scroll behind the title bar. On dark images, the lighter backing stays behind the text, so more of the picture shows through between messages. Activity rows such as “Read 2 files” use the message opacity and blur settings. Custom background, panel and text colors take precedence.
 
-When switching conversations, the reply card background and border appear with the reply text. As replies stream in or you load earlier messages, the skin updates only the affected messages. Terminal output alone no longer triggers a page-wide skin refresh or a quick phrase update. New messages, including follow-ups and temporary chats, use the selected opacity and blur as soon as they appear. Wide images scale to fit the reply card. Click an image to enlarge it. Mermaid diagrams and their controls also fit inside the card. Use the expand button to view a larger diagram.
+When switching conversations, the reply card background and border appear with the reply text. As replies stream in or you load earlier messages, the skin updates only the affected messages. Terminal output alone no longer triggers a page-wide skin refresh or a quick phrase update. New messages, including follow-ups and temporary chats, use the selected opacity and blur as soon as they appear. Wide images scale to fit the reply card. Click an image to enlarge it. Mermaid diagrams and their controls also fit inside the card. Use the expand button to view a larger diagram. Expanding or collapsing activity history keeps the message blur and the native height animation.
 
 Adjust **浮层模糊** (Overlay blur), **输入框模糊** (Composer blur), and **消息模糊** (Message blur) independently from opacity. Each slider ranges from 0% (off) to 100% (strongest). The built-in skin displays 83% for overlay and message blur and 0% for composer blur. **皮肤默认** (Skin default) follows the imported skin until you set a value. With a wide wallpaper, the composer border stays sharp when you blur the background. The queued message bar uses the composer’s opacity and blur. The comment editor for selected text uses the overlay blur.
 
@@ -157,7 +157,7 @@ Use **首页标题** (Home title) to edit the small label above the Codex home h
 
 宽幅壁纸延伸到会话列表和图标栏。在 macOS 上调整窗口大小时，宽幅静态壁纸也会铺满会话区左上、左下圆角外的区域。拖动「背景底色不透明度」可以调整壁纸的透出程度。亮色模式下，侧栏、图标栏和会话共用随壁纸亮度调整的底色。侧栏文字、会话标题和工具栏图标根据实际背景明暗自动切换深浅。消息滚动到标题栏下方时会逐渐模糊。使用深色壁纸时，浅色衬底集中在文字下方，消息之间能看清壁纸细节。「已读取 2 个文件」等活动行跟随消息的不透明度和模糊设置。自定义的背景、面板和文字颜色仍然优先。
 
-切换会话时，回复卡片的底色和边框随正文一起显示。回复逐步显示或滚动加载历史消息时，皮肤只处理有变化的消息。只有终端输出内容变化时，Panel 不会刷新整页皮肤和快捷短语。普通消息、追加消息和临时聊天消息一显示就采用设定的不透明度和模糊。宽图按比例缩放到回复卡片内，点击图片可放大。Mermaid 图表和操作按钮也显示在卡片内。点右上角的展开按钮可以放大查看。
+切换会话时，回复卡片的底色和边框随正文一起显示。回复逐步显示或滚动加载历史消息时，皮肤只处理有变化的消息。只有终端输出内容变化时，Panel 不会刷新整页皮肤和快捷短语。普通消息、追加消息和临时聊天消息一显示就采用设定的不透明度和模糊。宽图按比例缩放到回复卡片内，点击图片可放大。Mermaid 图表和操作按钮也显示在卡片内。点右上角的展开按钮可以放大查看。 展开和收起「用时」记录时，消息背景保持模糊，展开高度由 Codex 原生动画控制。
 
 **浮层模糊**、**输入框模糊**和**消息模糊**可独立于不透明度调整。0% 关闭模糊，100% 为最强。内置皮肤的浮层和消息模糊默认显示 83%，输入框模糊默认 0%。导入的皮肤在选定数值前显示「皮肤默认」，沿用皮肤本身的样式。使用宽幅壁纸时，输入框边框在背景模糊生效后仍保持清晰。排队消息栏使用输入框的不透明度和模糊。选中文字后打开的批注输入框使用浮层模糊。
 
