@@ -96,10 +96,9 @@ const adaptationLabels = {
 function CodexVersionOption({ item, staged, phase }: { item: CodexUpdateVersion; staged: boolean; phase: string }) {
   const { version, build, installed, canDownload, packageKind, packageSize, downgrade } = item;
   const unavailable = !installed && !staged && canDownload === false;
-  let adaptation: keyof typeof adaptationLabels = item.adaptation ?? (item.verified ? "verified" : "unverified");
-  if (installed && phase === "ready") adaptation = "verified";
-  if (installed && (phase === "checking" || phase === "partial" || phase === "failed")) adaptation = phase;
-  const { color, label } = adaptationLabels[adaptation];
+  const recorded = item.adaptation ?? (item.verified ? "verified" : "unverified");
+  const status = installed && (phase === "checking" || phase === "partial" || phase === "failed") ? phase : recorded;
+  const { color, label } = adaptationLabels[status];
   const size = packageSize && (packageSize >= 1e9 ? `${(packageSize / 1e9).toFixed(2)} GB` : `${(packageSize / 1e6).toFixed(1)} MB`);
   const hasPackage = !staged || packageKind || size;
   return <Select.Item value={build} disabled={installed || unavailable} data-installed={installed} textValue={version}>

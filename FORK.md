@@ -14,7 +14,7 @@ Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连�
 
 [任务面板](inject/codex-panel.user.js)通过原生路由选择 SSH 项目，核对主机、目录和当前窗口项目后只填草稿。[检测](runtime/src/injector.rs)等待可见编辑器，复用窗口状态回读补检，并把[延迟模块匹配失败](runtime/src/injector/assets/rspack_runtime.js)同步给[总览](launcher/src/NativeAdapterGraph.tsx)。合并时保留整轮错误与单项失败的区别。用 `git log -S'taskPanelComposerAvailable' -- inject runtime` 定位，核对[输入框回放](test/inject-composer-preparation.test.mjs)、[远程选项](test/inject.test.mjs)和[启动器状态](launcher/src/App.spec.tsx)。上游支持相同路由与状态回读后可移除。[规划与草稿](docs/fork-capabilities.md#plan-ordinary-tasks-and-split-sub-issues)
 
-macOS arm64 的 Build 48034 资源副本中，29,120 个模块均可读取，18 项适配准备与缓存回读通过。仅在[版本列表](runtime/src/codex_update.rs)补充该架构、版本和构建号的展示记录，保留[启动器](launcher/src/App.tsx)对当前版本本机结果的优先显示和原有选包顺序。用 `git log -S'26.1218.51550' -- runtime/src/codex_update.rs` 定位，按[实包检查](runtime/README.md#检查新版-codex-适配)复核。上游提供等价记录后可移除。[更新卡片](docs/fork-capabilities.md#codex-updates-through-panel)
+macOS arm64 的 Build 48034 资源副本中，29,120 个模块均可读取，18 项适配准备与缓存回读通过。仅在[版本列表](runtime/src/codex_update.rs)补充该架构、版本和构建号的展示记录，保留[启动器](launcher/src/App.tsx)对本机异常状态的优先显示和原有选包顺序。用 `git log -S'26.1218.51550' -- runtime/src/codex_update.rs` 定位，按[实包检查](runtime/README.md#检查新版-codex-适配)复核。上游提供等价记录后可移除。[更新卡片](docs/fork-capabilities.md#codex-updates-through-panel)
 
 本次修复让[会话行](runtime/src/injector/tabs.rs)在订阅焦点时读取已初始化的选中状态和主机。合并时保留原生临时变量的赋值与缓存回读，归档仍使用原生选中状态。[侧栏布局](runtime/src/injector/features.rs)通过展开共享参数的组件定位固定栏，保留原生悬浮栏和独立的导航入口。用 `git log -S'sidebar_input' -- runtime/src/injector/tabs.rs` 和 `git log -S'原生固定侧栏的渲染位置' -- runtime/src/injector/features.rs` 定位。上游覆盖同一行为后可移除对应差异。
 
@@ -28,13 +28,13 @@ macOS arm64 的 Build 48034 资源副本中，29,120 个模块均可读取，18 
 
 新增任务面板功能检查前，macOS arm64 资源副本通过 [Rust 整包和缓存检查](runtime/README.md#检查新版-codex-适配)。28,687 个模块均可读取，17 项准备成功。当时运行的 Panel 也报告 17 项已准备。终端会话复用与聚焦、深浅色皮肤下的「已查看图像」缩略图另经隔离回放验证。
 
-[版本列表](runtime/src/codex_update.rs) 只为上述架构、版本和构建号增加展示记录。合并时保留[启动器](launcher/src/App.tsx)对本机适配结果的优先显示和原有 `verified` 选包顺序。用 `git log -S'26.1215.61830' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
+[版本列表](runtime/src/codex_update.rs) 只为上述架构、版本和构建号增加展示记录。合并时保留[启动器](launcher/src/App.tsx)对本机异常状态的优先显示和原有 `verified` 选包顺序。用 `git log -S'26.1215.61830' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
 
 ### Codex 26.1215.41732 适配（Build 45005，等待上游吸收）
 
 macOS arm64 资源副本经 [Rust 整包检查](runtime/README.md#检查新版-codex-适配) 识别 28,687 个模块，17 项均准备成功，无不可读资源。当前窗口已加载配额、Dot、会话菜单、排队消息和宠物相关补丁。
 
-[版本列表](runtime/src/codex_update.rs) 仅补充该架构、版本和构建号对应的展示记录，保留当前版本的本机结果和 `verified` 选包顺序。可用 `git log -S'26.1215.41732' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
+[版本列表](runtime/src/codex_update.rs) 仅补充该架构、版本和构建号对应的展示记录，保留当前版本的异常提示和 `verified` 选包顺序。可用 `git log -S'26.1215.41732' -- runtime/src/codex_update.rs` 定位。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
 
 ### 原生摘要布局（长期保留）
 
@@ -879,11 +879,11 @@ Jira 概览卡片点击入口（本次变更，等待上游吸收）：`web/src/
 
 ### 通过 Panel 完成 Codex 更新重启
 
-- 版本列表的适配状态与选包优先级分开维护（长期保留）。[版本数据](runtime/src/codex_update.rs) 按架构、版本和构建号匹配适配记录，缺少记录时显示「未验证」。[启动器](launcher/src/App.tsx) 对当前版本优先显示本机结果。下载大小来自实际选用的增量包或完整包，下载后随元数据保留。合并时保留原有 `verified` 选包顺序，以 `git log -S'CodexVersionOption' -- launcher/src/App.tsx` 定位。隔离验证覆盖包类型和大小、当前版本、回退与已下载操作。上游提供等价展示后可移除。[版本列表](docs/fork-capabilities.md#codex-updates-through-panel)
+- 版本列表的适配状态与选包优先级分开维护（长期保留）。[版本数据](runtime/src/codex_update.rs) 按架构、版本和构建号匹配适配记录，缺少记录时显示「未验证」。[启动器](launcher/src/App.tsx) 只在当前版本待验证、部分适配或适配失败时优先显示本机状态。本机检查通过仍按内置记录显示，避免未收录的版本误标「已适配」。用[启动器组件测试](launcher/src/App.spec.tsx)核对已连接且检查通过、缺少记录的当前版本。本次修正可用 `git log -S'installed && phase === "ready"' -- launcher/src/App.tsx` 定位。下载大小来自实际选用的增量包或完整包，下载后随元数据保留。合并时保留原有 `verified` 选包顺序，以 `git log -S'CodexVersionOption' -- launcher/src/App.tsx` 定位。隔离验证覆盖包类型和大小、当前版本、回退与已下载操作。上游提供等价展示后可移除。[版本列表](docs/fork-capabilities.md#codex-updates-through-panel)
 
 - 未连接时手动更新和回退（本次变更，长期保留）。为避免新版 Codex 启动或注入失败时无法回退，[启动器](src-tauri/src/main.rs) 通过[独立更新服务](src-tauri/src/codex_update_service.rs)的私有输入输出通道调用 [`codex-panel-runtime codex-update`](runtime/src/main.rs)。独立更新进程持有检查结果与下载任务，恢复已验证的暂存包。原路径换版后重新读取本机版本和暂存包，按应用的 CFBundleExecutable 判断 Codex 是否仍在运行。注入器仅提供可选的频道、套餐和原生更新状态。未连接时仅手动检查，使用官方稳定版的 `free` 清单。不得据此推断原生更新器空闲。合并时保留这条独立路径，用 [Launcher 组件](launcher/src/App.spec.tsx)、[Rust 更新器](runtime/src/codex_update.rs) 和 [独立检查](runtime/src/injector.rs) 中的 `codex_updates_work_without_injection_and_use_native_rollout_when_connected` 核对停服后选旧版、下载完整包和按所选构建回退。以 `git log -S'"codex-update"' -- runtime/src/main.rs` 定位。上游具备等价的断连恢复能力和验证后再评估移除。
 
-- 历史适配记录（本次变更，等待上游吸收）。[版本列表](runtime/src/codex_update.rs) 仅在 macOS arm64 增补四项展示记录。26.1111.21308（27194）与 26.1117.41037（29803）见本文「旧版会话标签语义契约恢复」，26.1120.50957（30866）见「原生适配后台进度与并发」，26.1201.41126（33981）依据当时的完整归档扫描。各版本的架构和构建号分别与官方清单 [27194](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1111.21308.xml)、[29803](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1117.41037.xml)、[30866](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1120.50957.xml)、[33981](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1201.41126.xml) 对应。仅记录当时完整源码包的适配准备结果，不持久化本机检测结果，不扩展清单、架构或默认选包优先级。合并时核对 `version_row` 的 `adaptation` 与 `verified` 仍各自生效，连接后仍以本机检测为先。以 `git log -S'26.1120.50957' -- runtime/src/codex_update.rs` 定位。上游具备等价记录和验证后可移除。[用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
+- 历史适配记录（本次变更，等待上游吸收）。[版本列表](runtime/src/codex_update.rs) 仅在 macOS arm64 增补四项展示记录。26.1111.21308（27194）与 26.1117.41037（29803）见本文「旧版会话标签语义契约恢复」，26.1120.50957（30866）见「原生适配后台进度与并发」，26.1201.41126（33981）依据当时的完整归档扫描。各版本的架构和构建号分别与官方清单 [27194](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1111.21308.xml)、[29803](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1117.41037.xml)、[30866](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1120.50957.xml)、[33981](https://persistent.oaistatic.com/codex-app-prod/appcast-26.1201.41126.xml) 对应。仅记录当时完整源码包的适配准备结果，不持久化本机检测结果，不扩展清单、架构或默认选包优先级。合并时核对 `version_row` 的 `adaptation` 与 `verified` 仍各自生效，本机检查通过也保留版本清单中的标记。以 `git log -S'26.1120.50957' -- runtime/src/codex_update.rs` 定位。上游具备等价记录和验证后可移除。[用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
 
 - 已连接时，检查更新通过共用的 App Server 通道发送 `account/read`，为官方清单查询取得当前账号套餐。Build 36969 使用 Electron 消息，Build 40556 使用 `appServer.request`。隔离测试覆盖两种通道的账号响应，当前改动待在已安装应用复验。 [桥接测试](test/injector.test.mjs) · [用户说明](docs/fork-capabilities.md#codex-updates-through-panel)
 

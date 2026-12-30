@@ -291,12 +291,12 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(invoke).toHaveBeenCalledWith("control_codex_update_download", { action: "cancel" });
   await publish({ codexUpdatePhase: "cancelled", codexUpdateDownloading: false });
   expect(button("downloadCodexUpdate")).toBeTruthy();
-  const installed = { version: "26.1209.41012", build: "40200", verified: false, canDownload: false, installed: true };
-  await publish({ codexUpdateReady: true, codexUpdateDownloading: false, codexUpdatePhase: "ready", codexUpdateVersions: [installed] });
+  const installed = { version: "26.1209.41012", build: "40200", verified: false, adaptation: "unverified" as const, canDownload: false, installed: true };
+  await publish({ nativeAdaptersPhase: "ready", codexUpdateReady: true, codexUpdateDownloading: false, codexUpdatePhase: "ready", codexUpdateVersions: [installed] });
   expect(document.getElementById("downloadCodexUpdate")).toBeNull();
   expect(button("installCodexUpdate")).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("combobox", { name: "目标版本" }), { key: "Enter" });
-  expect(screen.getByRole("option", { name: /26\.1209\.41012\s*Build 40200.*当前版本/ }).getAttribute("aria-disabled")).toBe("true");
+  expect(screen.getByRole("option", { name: /26\.1209\.41012\s*Build 40200.*未验证.*当前版本/ }).getAttribute("aria-disabled")).toBe("true");
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 
   const other = { version: "26.1209.32027", build: "39845", verified: false, canDownload: true };
