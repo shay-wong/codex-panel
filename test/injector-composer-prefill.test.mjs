@@ -1,118 +1,69 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { JSDOM } from "jsdom";
+import { Schema } from "prosemirror-model";
 
-const bridge = await readFile(new URL("../runtime/src/injector/bridge.rs", import.meta.url), "utf8");
-const injectedSource = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
-const steps = await Promise.all([0, 1, 2, 3, 4].map(index =>
-  readFile(new URL(`../runtime/src/injector/assets/prefill_${index}.js`, import.meta.url), "utf8")));
+const source = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
+const start = source.indexOf("  function taskDraft(");
+const end = source.indexOf("  async function checkTaskPanelData(", start);
+const { taskDraft, fillTaskDraft } = new Function(`${source.slice(start, end)} return { taskDraft, fillTaskDraft };`)();
 
-test("composer prefill queries virtualized Skills by name and waits for the menu to close", () => {
-  let selectedAll = false;
-  let pendingSkill = null;
-  let query = "";
-  let overlayClosePolls = 0;
-  let delayedMention = null;
-  let editorText = "";
-  const instruction = [
-    "Continue work on issue LOCAL-42: Preserve context",
-    "Before acting, use panelctl to read the latest issue content and every comment.",
-  ].join("\n\n");
-  const skills = [
-    { name: "manage-panel", displayName: "Manage Panel", path: "/tmp/links/manage-panel/SKILL.md" },
-    { name: "grill-me", displayName: "Grill Me", path: "/tmp/links/grill-me/SKILL.md" },
-  ];
-  const nativeSkills = [
-    { name: "manage-panel", path: "/tmp/source/manage-panel/SKILL.md" },
-    { name: "shay-skills:grill-me", path: "/tmp/source/grill-me/SKILL.md" },
-  ];
-  const mentions = [];
-  const editor = {
-    get textContent() {
-      return editorText;
+const skills = [
+  { name: "manage-panel", displayName: "Manage Panel", path: "/test/manage-panel/SKILL.md" },
+  { name: "shay-skills:grill-me", displayName: "Grill Me", path: "/test/grill-me/SKILL.md" },
+];
+const instruction = "Plan LOCAL-42\n\nRead the issue and all comments.";
+const prompt = `[$manage-panel?label=Manage+Panel](/test/manage-panel/SKILL.md) [$shay-skills:grill-me?label=Grill+Me](/test/grill-me/SKILL.md) ${instruction}`;
+
+const schema = new Schema({ nodes: {
+  doc: { content: "paragraph+" }, paragraph: { content: "inline*" }, text: { group: "inline" },
+  skillMention: { inline: true, group: "inline", leafText: node => node.attrs.displayName, attrs: { name: {}, displayName: {}, path: {} } },
+} });
+const doc = (...content) => schema.node("doc", null, [schema.node("paragraph", null, content)]);
+const mentions = [schema.node("skillMention", skills[0]), schema.text(" "), schema.node("skillMention", skills[1])];
+const complete = doc(...mentions, schema.text(` ${instruction}`));
+
+function composer() {
+  const dom = JSDOM.fragment('<div data-codex-composer-root><div contenteditable="true"></div></div>');
+  return {
+    writes: [],
+    getText() { return this.view.state.doc.textContent; },
+    parsePromptText(text) { return text === prompt ? complete : doc(schema.text(text)); },
+    setPromptText(text) {
+      this.writes.push(text);
+      this.view.state.doc = this.parsePromptText(text);
     },
-    getClientRects: () => [1],
-    closest: () => null,
-    focus() {},
-    querySelectorAll(selector) {
-      return selector === "[skill-mention-name]" ? mentions : [];
-    },
-  };
-  const button = {
-    click() {
-      const skill = pendingSkill;
-      const nativeSkill = nativeSkills[skills.indexOf(skill)];
-      const mention = {
-        getAttribute(name) {
-          if (name === "skill-mention-name") return nativeSkill.name;
-          return name === "skill-mention-path" ? nativeSkill.path : null;
-        },
-      };
-      if (skill.name === "grill-me") {
-        delayedMention = mention;
-      } else {
-        mentions.push(mention);
-      }
-      editorText += skill.displayName;
-      overlayClosePolls = 2;
-    },
-    querySelectorAll: () => [{ get textContent() { return pendingSkill?.displayName ?? ""; } }],
-  };
-  const overlay = {
-    getClientRects() {
-      if (!pendingSkill) return [];
-      if (overlayClosePolls > 0 && --overlayClosePolls === 0) pendingSkill = null;
-      return pendingSkill ? [1] : [];
-    },
-    querySelectorAll: () => query === "$" + pendingSkill.name ? [button] : [],
-  };
-  const document = {
-    createRange: () => ({
-      selectNodeContents() {
-        selectedAll = true;
-      },
-    }),
-    querySelectorAll(selector) {
-      return selector === '[data-composer-overlay-floating-ui="true"]' ? [overlay] : [editor];
+    view: {
+      dom: dom.querySelector("[contenteditable]"),
+      state: { doc: doc() },
+      focus() { this.focused = true; },
     },
   };
-  const window = {
-    getSelection: () => ({ addRange() {}, removeAllRanges() {} }),
+}
+
+test("task draft checks native skill parsing without editing, then fills both skills and the instruction once", async () => {
+  const controller = composer();
+  assert.equal(taskDraft(controller, skills, instruction).prompt, prompt);
+  assert.deepEqual(controller.writes, []);
+  await fillTaskDraft(controller, skills, instruction);
+  assert.deepEqual(controller.writes, [prompt]);
+  assert.equal(controller.view.focused, true);
+});
+
+test("task draft rejects a native parser that leaves only a dollar sign before writing", async () => {
+  const controller = composer();
+  controller.parsePromptText = () => doc(schema.text("$"));
+  await assert.rejects(fillTaskDraft(controller, skills, instruction), /技能和路径/);
+  assert.deepEqual(controller.writes, []);
+});
+
+test("task draft rejects a composer that retained only the skills without the instruction", async () => {
+  const controller = composer();
+  controller.setPromptText = text => {
+    controller.writes.push(text);
+    controller.view.state.doc = doc(...mentions);
   };
-  const resolvedSkills = skills.map(skill => ({ ...skill, resolvedPath: skill.path.replace("/links/", "/source/") }));
-  const evaluate = (index, skill) => {
-    const values = {
-      instruction, resolvedSkills, skill_displayName: skill?.displayName, skill_name: skill?.name,
-      skill_path: skill?.path, skill_resolvedPath: skill?.resolvedPath,
-    };
-    const expression = steps[index].replace(/__JSON_(\w+)__/g, (_, key) => JSON.stringify(values[key]));
-    return new Function("document", "window", `return (${expression})`)(document, window);
-  };
-  assert.match(bridge, /format!\("\$\{\}", text\(skill, "name"\)\?\)/);
-  assert.match(bridge, /if index \+ 1 < skills\.len\(\) \{\s*wait_evaluation\([\s\S]*?prefill_3\.js[\s\S]*?\.await\?;\s*cdp\.send\("Input\.insertText", json!\(\{"text":" "\}\)\)/);
-  assert.deepEqual(evaluate(0), { ready: true, matches: false });
-  assert.equal(selectedAll, true);
-  for (const skill of resolvedSkills) {
-    pendingSkill = skills.find(entry => entry.name === skill.name);
-    query = "$";
-    assert.deepEqual(evaluate(1, skill), { ready: true, found: false });
-    query += skill.name;
-    assert.deepEqual(evaluate(1, skill), { ready: true, found: true });
-    if (delayedMention) {
-      assert.equal(evaluate(2, skill).ready, false);
-      mentions.push(delayedMention);
-    } else {
-      assert.equal(evaluate(3), false);
-      assert.equal(evaluate(3), true);
-    }
-    assert.deepEqual(evaluate(2, skill), { ready: true, pathMatches: true });
-  }
-  editorText += instruction;
-  assert.equal(evaluate(4), true);
-  assert.equal(mentions.length, 2);
-  assert.match(injectedSource, /const COMPOSER_PREFILL_REQUEST_TIMEOUT_MS = 60_000/);
-  assert.match(
-    injectedSource,
-    /requestHost\("prefill-task-composer", \{[\s\S]*?\}, COMPOSER_PREFILL_REQUEST_TIMEOUT_MS\)/,
-  );
+  await assert.rejects(fillTaskDraft(controller, skills, instruction), /正文/);
+  assert.deepEqual(controller.writes, [prompt]);
 });

@@ -1056,12 +1056,12 @@ async fn check_task_panel(connection: &cdp::Connection) -> Value {
     let message = match result {
         Ok(value) if value == true => {
             return json!({
-                "feature":"taskPanel", "phase":"ready", "message":"已检查项目、计划模式和草稿接口"
+                "feature":"taskPanel", "phase":"ready", "message":"已核对仓库、会话归属、搜索、计划模式和草稿接口"
             })
         }
-        Ok(value) if value.is_null() => {
+        Ok(value) if value["pending"].is_string() => {
             return json!({
-                "feature":"taskPanel", "phase":"checking", "message":"等待聊天输入框加载后检查计划模式和草稿接口"
+                "feature":"taskPanel", "phase":"checking", "message":value["pending"]
             })
         }
         Ok(value) => value
@@ -1337,7 +1337,9 @@ async fn managed_status(
                             "nativeAdaptersFailures": status["nativeAdaptersFailures"],
                         });
                         sender.send_if_modified(|previous| {
-                            if *previous == feedback {
+                            // 输入框出现、计划模式就绪可能在相邻两次采样都返回 true。
+                            // 页面在开始复检时已清空等待条件，不能吞掉下一次就绪信号。
+                            if *previous == feedback && feedback["taskPanelComposerAvailable"] != true {
                                 return false;
                             }
                             *previous = feedback;

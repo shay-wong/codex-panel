@@ -1009,7 +1009,7 @@ pub(super) fn check_task_panel<'a>(
     sources: impl Iterator<Item = &'a str>,
     factory: bool,
 ) -> Result<(), ApiError> {
-    // 首个属性有约定值时一并核对，避免把其他菜单或只读选择器当成技能菜单。
+    // 技能和正文通过输入框控制器一次写入，不依赖技能搜索菜单。
     let mut checks: Vec<(&[&str], Option<&str>, &str)> = vec![
         (
             &["selectedProject", "modeControls", "onSubmitLocal"],
@@ -1031,30 +1031,20 @@ pub(super) fn check_task_panel<'a>(
             Some("run-location"),
             "工作位置",
         ),
-        (
-            &["id", "items", "isLoading"],
-            Some("skills-and-apps"),
-            "技能列表",
-        ),
-        (
-            &["data-list-navigation-item", "onClick"],
-            Some("true"),
-            "技能选项",
-        ),
     ];
     let mut editor = false;
-    let mut search = false;
+    let mut controller = false;
     let mut mention = false;
     for source in sources {
+        controller |= source.contains("parsePromptText") && source.contains("setPromptText");
+        if checks.is_empty() && editor && controller && mention {
+            return Ok(());
+        }
         let needs_editor =
             !editor && source.contains("data-codex-composer") && source.contains("setAttribute");
-        let needs_search = !search
-            && source.contains("onAddMention")
-            && source.contains("data-composer-overlay-floating-ui");
         let needs_mention =
             !mention && source.contains("skill-mention") && source.contains("toDOM");
         if !needs_editor
-            && !needs_search
             && !needs_mention
             && !checks.iter().any(|(keys, value, _)| {
                 value.is_none_or(|v| source.contains(v))
@@ -1075,10 +1065,6 @@ pub(super) fn check_task_panel<'a>(
             })
         };
         checks.retain(|(keys, value, _)| !has_props(keys, *value));
-        if needs_search {
-            search = has_props(&["query", "onAddMention", "onUpdateSelectedMention"], None)
-                && has_props(&["data-composer-overlay-floating-ui", "children"], None);
-        }
         if needs_mention {
             mention = has_props(&["skill-mention"], None)
                 && has_props(&["attrs", "toDOM", "parseDOM"], None)
@@ -1100,19 +1086,19 @@ pub(super) fn check_task_panel<'a>(
                             == Some("setAttribute")
                 });
         }
-        if checks.is_empty() && editor && search && mention {
-            return Ok(());
-        }
     }
     let mut missing: Vec<_> = checks.into_iter().map(|(_, _, label)| label).collect();
     if !editor {
         missing.push("草稿编辑器");
     }
-    if !search {
-        missing.push("技能搜索浮层");
+    if !controller {
+        missing.push("草稿解析和写入接口");
     }
     if !mention {
         missing.push("技能引用");
+    }
+    if missing.is_empty() {
+        return Ok(());
     }
     Err(ApiError::new(
         422,

@@ -335,7 +335,11 @@ async fn panel_api(
     if !status.is_success() {
         return Err(ApiError::new(
             status.as_u16(),
-            "PANEL_API",
+            if value["error"]["code"] == "CLAIM_RESERVATION_EXPIRED" {
+                "CLAIM_RESERVATION_EXPIRED"
+            } else {
+                "PANEL_API"
+            },
             value["error"]["message"]
                 .as_str()
                 .unwrap_or("Panel request failed"),
@@ -528,6 +532,49 @@ pub async fn handle(
         "next-native-claim" => {
             panel_api(client, environment, "/api/local/native-claims/next", None).await
         }
+        "check-task-panel" => {
+            let mut current = Value::Null;
+            if let Some(id) = request["currentThreadId"].as_str() {
+                // 与首次绑定共用宿主 RPC。只传身份字段，绝不转发对话内容。
+                let result = rpc(
+                    cdp,
+                    "local",
+                    "thread/read",
+                    json!({"threadId":id,"includeTurns":false}),
+                    3000,
+                )
+                .await
+                .unwrap_or_default();
+                let thread = &result["thread"];
+                current = if thread["id"] == id {
+                    json!({"id":id,"projectId":thread["projectId"],"cwd":thread["cwd"]})
+                } else {
+                    // 原生读取不可用时，首次绑定仍能使用本地归属和 session_meta。
+                    json!({"id":id})
+                };
+            }
+            let result = panel_api(
+                client,
+                environment,
+                "/api/local/task-panel-check",
+                Some(json!({
+                    "projectRoots":request["projectRoots"],
+                    "assignments":request["assignments"],
+                    "current":current,
+                })),
+            )
+            .await?;
+            if result.get("failure").is_some() {
+                return Ok(result);
+            }
+            if task_conversations_page(cdp, "local", Value::Null, "panel-compatibility-check", 1, 3000)
+                .await
+                .is_err()
+            {
+                return Ok(json!({"failure":"Codex 已有会话搜索接口不可用或返回格式不匹配"}));
+            }
+            Ok(result)
+        }
         "bind-native-claim" => {
             panel_api(
                 client,
@@ -557,7 +604,7 @@ pub async fn handle(
         }
         "find-task-conversations" => find_conversations(cdp, &request).await,
         "confirm-task-conversation" => confirm_conversation(cdp, &request).await,
-        "prefill-task-composer" => prefill(cdp, context, &request).await,
+        "read-task-turn" => read_task_turn(cdp, text(&request, "threadId")?).await,
         "start-task-conversation" => start_conversation(cdp, context, &request).await,
         "automation" => policies.handle(request, native_automation_rpc(cdp)).await,
         _ => Err(ApiError::new(
@@ -647,6 +694,14 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
     }
     match text(request, "action")? {
         "ensure" | "read-current-user" | "next-native-claim" => {}
+        "check-task-panel" => {
+            if !request["projectRoots"].is_object() || !request["assignments"].is_object() {
+                return Err(invalid_request("Invalid task panel project snapshot"));
+            }
+            if !request["currentThreadId"].is_null() {
+                bounded(request, "currentThreadId", 1, 256, true)?;
+            }
+        }
         "prepare-ultrafast-catalog" => {
             bounded(request, "cwd", 1, 4096, false)?;
             if !Path::new(text(request, "cwd")?).is_absolute() {
@@ -771,17 +826,7 @@ fn validate_request(request: &Value) -> Result<(), ApiError> {
                 skill_list(&request["skills"], 1)?;
             }
         }
-        "prefill-task-composer" => {
-            optional_text(request, "threadId", 1, 240, true)?;
-            bounded(request, "instruction", 1, 16384, false)?;
-            if let Some(skills) = request.get("skills") {
-                skill_list(skills, 1)?;
-            } else {
-                skill_reference(
-                    &json!({"name":request["skillName"],"displayName":request["skillDisplayName"],"path":request["skillPath"]}),
-                )?;
-            }
-        }
+        "read-task-turn" => bounded(request, "threadId", 1, 240, true)?,
         "bind-native-claim" => {
             bounded(request, "taskId", 1, 128, false)?;
             uuid::Uuid::parse_str(text(request, "reservationId")?)
@@ -1053,6 +1098,40 @@ pub fn summarize_usage(text: &str, now: i64) -> Value {
         "totalTokens":previous["total_tokens"],"turnId":turn,"startedAt":started,"endedAt":ended,"observedAt":observed,"partial":turn.is_null()||started.is_null(),"inProgress":progress})
 }
 
+async fn task_conversations_page(
+    cdp: &Connection,
+    host: &str,
+    cursor: Value,
+    identifier: &str,
+    limit: u32,
+    timeout_ms: u64,
+) -> Result<Value, ApiError> {
+    let page = rpc(
+        cdp,
+        host,
+        "thread/list",
+        json!({
+            "cursor": cursor, "limit": limit, "sortKey": "created_at",
+            "sortDirection": "desc", "searchTerm": identifier,
+        }),
+        timeout_ms,
+    )
+    .await?;
+    if !page["data"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .all(|item| item["id"].as_str().is_some_and(|id| !id.is_empty()))
+    }) || !(page["nextCursor"].is_null() || page["nextCursor"].is_string())
+    {
+        return Err(ApiError::new(
+            502,
+            "THREAD_LIST",
+            "无法识别 Codex 会话搜索结果",
+        ));
+    }
+    Ok(page)
+}
+
 async fn find_conversations(cdp: &Connection, request: &Value) -> Result<Value, ApiError> {
     let host = text(request, "codexHostId")?;
     let identifier = text(request, "identifier")?;
@@ -1064,7 +1143,7 @@ async fn find_conversations(cdp: &Connection, request: &Value) -> Result<Value, 
     let mut cursor = Value::Null;
     let mut matches = Vec::new();
     loop {
-        let page=rpc(cdp,host,"thread/list",json!({"cursor":cursor,"limit":50,"sortKey":"created_at","sortDirection":"desc","searchTerm":identifier}),10000).await?;
+        let page = task_conversations_page(cdp, host, cursor, identifier, 50, 10000).await?;
         for summary in page["data"].as_array().into_iter().flatten() {
             let Some(id) = summary["id"].as_str().filter(|id| !id.is_empty()) else {
                 continue;
@@ -1077,9 +1156,10 @@ async fn find_conversations(cdp: &Connection, request: &Value) -> Result<Value, 
                 10000,
             )
             .await?;
-            if result["thread"]["id"] != id
-                || !pattern.is_match(&first_user_text(&result["thread"]))
-            {
+            if result["thread"]["id"] != id || !result["thread"]["turns"].is_array() {
+                return Err(ApiError::new(502, "THREAD_LIST", "无法读取 Codex 会话消息"));
+            }
+            if !pattern.is_match(&first_user_text(&result["thread"])) {
                 continue;
             }
             matches.push(json!({"threadId":id,"name":summary["name"].as_str().unwrap_or(""),"cwd":result["thread"]["cwd"].as_str().unwrap_or(""),"createdAt":summary["createdAt"]}));
@@ -1314,140 +1394,38 @@ async fn resolve_skill_paths(skills: &mut [Value]) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn prefill(cdp: &Connection, context: i64, request: &Value) -> Result<Value, ApiError> {
-    let mut result = json!({"prefilled":true});
-    if let Some(id) = request["threadId"].as_str() {
-        let existing = rpc(
-            cdp,
-            "local",
-            "thread/read",
-            json!({"threadId":id,"includeTurns":true}),
-            3000,
-        )
-        .await?;
-        let thread = &existing["thread"];
-        let missing_turns = || {
-            ApiError::new(
-                502,
-                "THREAD_CONFIRM",
-                "Codex did not return the existing conversation's turns",
-            )
-        };
-        let turns = thread["turns"].as_array().ok_or_else(missing_turns)?;
-        if thread["id"] != id {
-            return Err(missing_turns());
-        }
-        result["previousTurnId"] = match turns.last() {
-            Some(turn) => {
-                let id = turn["id"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(missing_turns)?;
-                json!(id)
-            }
-            None => Value::Null,
-        };
-    }
-    let mut skills = request["skills"].as_array().cloned().unwrap_or_else(|| {
-        vec![json!({"name":request["skillName"],"displayName":request["skillDisplayName"],"path":request["skillPath"]})]
-    });
-    resolve_skill_paths(&mut skills).await?;
-    let values = [
-        ("instruction", request["instruction"].clone()),
-        ("resolvedSkills", json!(skills)),
-    ];
-    let initial = substitute(include_str!("assets/prefill_0.js"), &values);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut editor_ready = false;
-    while Instant::now() < deadline {
-        let editor = cdp.evaluate(&initial, Some(context)).await?;
-        if editor["ready"] == true {
-            editor_ready = true;
-            if editor["matches"] == true {
-                return Ok(result);
-            }
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(80)).await;
-    }
-    if !editor_ready {
-        return Err(ApiError::new(
-            504,
-            "COMPOSER",
-            "Codex composer did not become ready",
-        ));
-    }
-    for (index, skill) in skills.iter().enumerate() {
-        // Build 46709 virtualizes the skill list. Typing only `$` leaves a
-        // long list whose distant entries are not mounted in the DOM. Include
-        // the skill name in the query so the native list renders the target.
-        cdp.send(
-            "Input.insertText",
-            json!({"text":format!("${}", text(skill, "name")?)}),
-        )
-        .await?;
-        let source = substitute(
-            include_str!("assets/prefill_1.js"),
-            &[("skill_displayName", skill["displayName"].clone())],
-        );
-        wait_evaluation(
-            cdp,
-            context,
-            &source,
-            Duration::from_secs(8),
-            "Codex 技能菜单中未找到目标技能",
-            |value| value["found"] == true,
-        )
-        .await?;
-        let source = substitute(
-            include_str!("assets/prefill_2.js"),
-            &[
-                ("skill_name", skill["name"].clone()),
-                ("skill_path", skill["path"].clone()),
-                ("skill_resolvedPath", skill["resolvedPath"].clone()),
-            ],
-        );
-        let result = wait_evaluation(
-            cdp,
-            context,
-            &source,
-            Duration::from_secs(15),
-            "Codex 未在输入框中生成技能引用",
-            |value| value["ready"] == true,
-        )
-        .await?;
-        if result["pathMatches"] != true {
-            return Err(ApiError::new(
-                409,
-                "SKILL",
-                "Codex selected a different Skill",
-            ));
-        }
-        if index + 1 < skills.len() {
-            wait_evaluation(
-                cdp,
-                context,
-                include_str!("assets/prefill_3.js"),
-                Duration::from_secs(8),
-                "Codex 技能菜单未关闭",
-                |value| value == true,
-            )
-            .await?;
-            cdp.send("Input.insertText", json!({"text":" "})).await?;
-        }
-    }
-    cdp.send("Input.insertText", json!({"text":request["instruction"]}))
-        .await?;
-    wait_evaluation(
+// 只在继续已绑定任务时，记录草稿发送前的最后一轮。
+async fn read_task_turn(cdp: &Connection, id: &str) -> Result<Value, ApiError> {
+    let existing = rpc(
         cdp,
-        context,
-        &substitute(include_str!("assets/prefill_4.js"), &values),
-        Duration::from_secs(8),
-        "Codex 未显示完整的技能引用和草稿正文",
-        |value| value == true,
+        "local",
+        "thread/read",
+        json!({"threadId":id,"includeTurns":true}),
+        3000,
     )
     .await?;
-    Ok(result)
+    let thread = &existing["thread"];
+    let missing_turns = || {
+        ApiError::new(
+            502,
+            "THREAD_CONFIRM",
+            "Codex did not return the existing conversation's turns",
+        )
+    };
+    let turns = thread["turns"]
+        .as_array()
+        .filter(|_| thread["id"] == id)
+        .ok_or_else(missing_turns)?;
+    let previous = turns
+        .last()
+        .map(|turn| {
+            turn["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(missing_turns)
+        })
+        .transpose()?;
+    Ok(json!({"previousTurnId":previous}))
 }
 
 async fn wait_evaluation(
@@ -1611,7 +1589,6 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let workspace = fixture.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
-        let draft = json!({"threadId":"existing-thread","instruction":"Execute LOCAL-42","skills":[{"name":"manage-panel","displayName":"Manage Panel","path":fixture.path().join("SKILL.md")}]});
         let verify = json!({"threadId":"existing-thread","codexHostId":"local","identifier":"LOCAL-42","title":"LOCAL-42 · Fixture","targetRoot":workspace,"codexProjectId":"repo","executionPreparation":true,"useWorktree":false});
         let mock_workspace = workspace.clone();
         let peer = tokio::spawn(async move {
@@ -1624,7 +1601,6 @@ mod tests {
             let new_read = json!({"ok":true,"result":{"thread":new_thread}});
             let cases = [
                 ("const method = \"thread/read\"", old_read.clone()),
-                ("const skills =", json!({"ready":true,"matches":true})),
                 ("const method = \"thread/read\"", old_read),
                 ("const method = \"thread/read\"", new_read.clone()),
                 (
@@ -1651,7 +1627,7 @@ mod tests {
             }
         });
 
-        let prepared = prefill(&cdp, 1, &draft).await.unwrap();
+        let prepared = read_task_turn(&cdp, "existing-thread").await.unwrap();
         assert_eq!(prepared["previousTurnId"], "turn-before-draft");
         let mut verify = verify;
         verify["previousTurnId"] = prepared["previousTurnId"].clone();
@@ -1683,10 +1659,12 @@ mod tests {
         request["projectless"] = json!(false);
         request["instruction"] = json!("😀".repeat(2_000_001));
         assert!(validate_request(&request).is_err());
-        let mut prefill = json!({"id":"request-2","action":"prefill-task-composer","instruction":"执行","skills":[{"name":"plugin:build","displayName":"构建","path":"/tmp/SKILL.md"}]});
-        assert!(validate_request(&prefill).is_ok());
-        prefill["skills"][0]["name"] = json!("plugin:build:extra");
-        assert!(validate_request(&prefill).is_err());
+        let turn = json!({"id":"request-2","action":"read-task-turn","threadId":"existing-thread"});
+        assert!(validate_request(&turn).is_ok());
+        let mut invalid_skill = request.clone();
+        invalid_skill["instruction"] = json!("执行");
+        invalid_skill["skills"][0]["name"] = json!("plugin:build:extra");
+        assert!(validate_request(&invalid_skill).is_err());
         let mut confirm = json!({"id":"request-3","action":"confirm-task-conversation","threadId":"thread-1","codexHostId":"local","identifier":"task-1","targetRoot":"/tmp/repo","executionPreparation":true,"useWorktree":false,"codexProjectId":"project-1","previousTurnId":null});
         assert!(validate_request(&confirm).is_ok());
         confirm["codexHostId"] = json!("remote");

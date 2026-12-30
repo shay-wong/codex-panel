@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 import { JSDOM } from "jsdom";
+import { Schema } from "prosemirror-model";
+import { EditorState } from "prosemirror-state";
 
 const source = await readFile(new URL("../inject/codex-panel.user.js", import.meta.url), "utf8");
 function functionsBetween(start, end) {
@@ -15,9 +17,10 @@ function functionsBetween(start, end) {
 function composerHarness(t, {
   hiddenFirst = false, sharedPlanning = false, bound = false, localProject = false,
   projectSwitchFails = false, newConversation = false, globalPlanning = false, projects = {},
-  prepared = { previousTurnId: "previous-turn" }, onPrefill = async () => {},
+  prepared = { previousTurnId: "previous-turn" }, onPrefill = () => {}, probeResult,
 } = {}) {
-  const dom = new JSDOM(`<section data-codex-composer-root data-composer-placement="home">
+  const dom = new JSDOM(`<section data-codex-composer-root data-composer-placement="${bound ? "thread" : "home"}">
+    ${bound ? '<span data-above-composer-conversation-id="existing-thread"></span>' : ""}
     ${hiddenFirst ? '<div id="hidden" data-codex-composer="true" contenteditable="true"></div>' : ""}
     <div id="visible" data-codex-composer="true" contenteditable="true"></div>
     <button aria-label="Send">Send</button>
@@ -38,9 +41,42 @@ function composerHarness(t, {
     },
   };
   editor.parentElement.getClientRects = () => [1];
-  const controller = {
-    setPromptText() { assert.fail("probe must not write a draft"); },
-    view: { dom: editor, state: { schema: { nodes: { skillMention: {} } } } },
+  const schema = new Schema({ nodes: {
+    doc: { content: "paragraph+" }, paragraph: { content: "inline*" }, text: { group: "inline" },
+    skillMention: { inline: true, group: "inline", attrs: { name: {}, displayName: {}, path: {} } },
+  } });
+  class Composer {
+    getText() { return this.view.dom.textContent; }
+    parsePromptText(text) {
+      const doc = (...content) => schema.node("doc", null, [schema.node("paragraph", null, content)]);
+      if (!text.startsWith("[$")) return doc(schema.text(text));
+      const [, label, path, textContent] = /^\[\$manage-panel\?label=([^\]]+)\]\(([^)]+)\) (.+)$/s.exec(text);
+      const attrs = { name: "manage-panel", displayName: new URLSearchParams("label=" + label).get("label"), path };
+      return doc(schema.node("skillMention", attrs), schema.text(" " + textContent));
+    }
+    setPromptText(text) {
+      const { state } = this.view;
+      this.view.dispatch(state.tr.replaceWith(0, state.doc.content.size, this.parsePromptText(text).content));
+    }
+  }
+  const controller = new Composer();
+  controller.view = {
+    dom: editor, state: EditorState.create({ schema }),
+    dispatch(transaction) {
+      assert.deepEqual(modes, ["enable", "plan"], "select mode on the visible composer before prefilling");
+      if (!sharedPlanning) assert.equal(api.pending()?.composer, editor);
+      this.state = this.state.apply(transaction);
+      this.state.doc.descendants(({ type, attrs, textContent }) => {
+        if (type.name === "text") return editor.append(textContent);
+        if (type.name !== "skillMention") return;
+        const mention = document.createElement("span");
+        mention.setAttribute("skill-mention-name", attrs.name);
+        mention.setAttribute("skill-mention-path", attrs.path);
+        mention.textContent = attrs.displayName;
+        editor.append(mention);
+      });
+    },
+    focus() { onPrefill({ api, editor, submit }); },
   };
   editor.__reactFiber$fixture = {
     memoizedProps: { composerController: controller, selectedProject: null },
@@ -68,20 +104,21 @@ function composerHarness(t, {
     ${functionsBetween("  function taskComposerEditor(", "  async function selectNativeWorktree(")}
     ${functionsBetween("  function quickPhraseComposer(", "  function quickPhraseLabel(")}
     ${functionsBetween("  function currentComposerFiber(", "  async function requestComposerRpc(")}
-    ${functionsBetween("  function requestHostTaskComposerPrefill(", "  function requestHostTaskConversationStart(")}
+    ${functionsBetween("  async function readTaskTurn(", "  function requestHostTaskConversationStart(")}
     ${functionsBetween("  async function selectNativeCollaborationMode(", "  async function createThreadForTask(")}
     ${functionsBetween("  async function createThreadForTask(payload)", "  function buildAutomationHostPayload(payload)")}
     return {
       prepare: createThreadForTask,
       failures: taskPanelFailures,
       check: checkTaskPanel,
+      recheck: () => Boolean(taskPanelCanRecheck?.()),
       publish: publishPendingThreadAssociation,
       submitted: markPendingThreadAssociationSubmitted,
       restore: restorePendingThreadAssociation,
       pending: () => pendingThreadAssociation,
     };
   })()`, {
-    document, Error,
+    document, Error, URLSearchParams,
     Date: { now: () => now },
     window: {
       localStorage: dom.window.localStorage,
@@ -91,11 +128,21 @@ function composerHarness(t, {
     PENDING_THREAD_ASSOCIATION_KEY: "fixture-pending",
     THREAD_ASSOCIATION_TIMEOUT_MS: 60_000,
     TASK_CONVERSATION_REQUEST_TIMEOUT_MS: 60_000,
-    COMPOSER_PREFILL_REQUEST_TIMEOUT_MS: 60_000,
+    nativeDesktopServices: async () => ({ threadProjectAssignments: {
+      readMemberships: async () => ({
+        assignments: {
+          "existing-thread": { projectId: "fixture-project", projectKind: "local" },
+          remote: { projectId: "fixture-project", projectKind: "remote" },
+          removed: { projectId: "removed", projectKind: "local" },
+          ungrouped: { projectId: "fixture-project", projectKind: "local" },
+        }, projectlessThreadIds: ["ungrouped"],
+      }),
+    } }),
     waitForLiveHostBinding: async () => {},
     requestNativeFetch: async (path, body) => {
       if (path === "workspace-root-options") return {};
       assert.equal(path, "get-global-state");
+      if (body.key === "remote-projects") return { value: [] };
       assert.equal(body.key, "local-projects");
       return { value: localProject ? { "fixture-project": { rootPaths: ["/disposable/fixture"] } } : projects };
     },
@@ -113,27 +160,19 @@ function composerHarness(t, {
     selectedNativeProjectId: async () => "previous-global-project",
     openThread: async () => {},
     isTrustedPanelOrigin: () => true,
-    findThreadRow: () => null, findThreadRowInProject: () => null,
+    findThreadRow: () => null, threadRowProjectId: () => "", findThreadRowInProject: () => null,
     requestHost: async (action, payload) => {
-      if (action !== "prefill-task-composer") {
-        requests.push({ action, payload });
-        return { threadBinding: { threadId } };
+      if (action === "check-task-panel") {
+        assert.deepEqual(Object.keys(payload.assignments), localProject ? ["existing-thread"] : []);
+        return probeResult ?? { identityChecked: Boolean(payload.currentThreadId), managePanelSkillPath: "/fixture/SKILL.md" };
       }
-      const { instruction, skills } = payload;
-      editor.replaceChildren();
-      assert.deepEqual(modes, ["enable", "plan"], "select mode on the visible composer before prefilling");
-      assert.equal(plan.modeControls.isPlanMode, true);
-      if (!sharedPlanning) assert.equal(api.pending()?.composer, editor, "track submission before host prefill completes");
-      for (const skill of skills) {
-        const mention = document.createElement("span");
-        mention.setAttribute("skill-mention-name", skill.name);
-        mention.setAttribute("skill-mention-path", skill.path);
-        mention.textContent = skill.displayName;
-        editor.append(mention);
+      if (action === "read-task-turn") {
+        assert.ok(bound && !sharedPlanning);
+        assert.deepEqual({ ...payload }, { threadId: "existing-thread" });
+        return prepared;
       }
-      editor.append(instruction);
-      await onPrefill({ api, editor, submit });
-      return prepared;
+      requests.push({ action, payload });
+      return { threadBinding: { threadId } };
     },
     postToFrame: (message) => {
       messages.push(message);
@@ -143,7 +182,7 @@ function composerHarness(t, {
   document.addEventListener("keydown", api.submitted, true);
   document.addEventListener("click", api.submitted, true);
   return {
-    ...api, editor, submit, messages, requests, navigation, created: created.promise,
+    ...api, editor, submit, messages, requests, navigation, plan, created: created.promise,
     stored: () => JSON.parse(dom.window.localStorage.getItem("fixture-pending")),
     run: () => api.prepare({
       taskId: "fixture-task", identifier: "LOCAL-42", title: "Plan fixture task",
@@ -164,16 +203,36 @@ function composerHarness(t, {
   };
 }
 
-test("task panel probe checks the active composer and project catalog without navigating or writing", async t => {
-  const harness = composerHarness(t);
+test("task panel probe checks a detached draft without navigating or writing to the active composer", async t => {
+  const harness = composerHarness(t, { bound: true, localProject: true });
+  harness.editor.parentElement.hidden = true;
+  assert.match((await harness.check()).pending, /聊天输入框/);
+  harness.editor.parentElement.hidden = false;
+  assert.equal(harness.recheck(), true);
+  assert.match((await harness.check()).pending, /计划模式/);
+  assert.equal(harness.recheck(), false);
+  harness.plan.modeControls.isLoading = false;
+  assert.equal(harness.recheck(), true);
   assert.equal(await harness.check(), true);
+  assert.equal(harness.recheck(), false);
+  const native = Object.getPrototypeOf(harness.editor.__reactFiber$fixture.memoizedProps.composerController);
+  const write = native.setPromptText;
+  native.setPromptText = function () {};
+  assert.match(await harness.check(), /写入并回读/);
+  native.setPromptText = write;
+  harness.plan.modeControls.hasPlanMode = false;
+  assert.match(await harness.check(), /无法启用计划模式/);
+  harness.plan.modeControls.hasPlanMode = true;
   const fiber = harness.editor.__reactFiber$fixture;
   fiber.return.sibling = null;
   assert.match(await harness.check(), /计划模式/);
   delete fiber.memoizedProps.composerController.view.state.schema.nodes.skillMention;
   assert.match(await harness.check(), /技能引用/);
   harness.editor.parentElement.hidden = true;
-  assert.equal(await harness.check(), null, "non-chat pages wait for an active composer");
+  assert.match((await harness.check()).pending, /聊天输入框/);
+  const missing = composerHarness(t, { localProject: true, probeResult: { failure: "仓库列表不一致" } });
+  missing.editor.parentElement.hidden = true;
+  assert.equal(await missing.check(), "仓库列表不一致");
   assert.deepEqual(harness.navigation, []);
   assert.deepEqual(harness.requests, []);
   assert.equal(harness.editor.textContent, "");
@@ -209,7 +268,8 @@ test("failed project confirmation prevents filling a draft in the wrong project"
 
 test("local prefill prepares the visible composer when a hidden editor comes first", async (t) => {
   const harness = composerHarness(t, { hiddenFirst: true });
-  assert.equal(await harness.check(), true);
+  harness.plan.modeControls.isLoading = false;
+  assert.match((await harness.check()).pending, /本地项目/);
   await harness.run();
   assert.deepEqual(harness.messages.map(({ type }) => type), ["panel:thread-prepared"]);
   assert.equal(harness.pending().composer, harness.editor);
@@ -244,14 +304,14 @@ test("an existing planning draft requires evidence of its previous turn", async 
   assert.equal(empty.requests[0].payload.previousTurnId, null);
 });
 
-test("a draft sent before host prefill returns is named and confirmed even without sidebar rows", { timeout: 1_000 }, async (t) => {
+test("a draft sent during focus is named and confirmed even without sidebar rows", { timeout: 1_000 }, async (t) => {
   for (const bound of [false, true]) {
     let submitted;
-    const harness = composerHarness(t, { bound, onPrefill: async ({ api, submit }) => {
+    const harness = composerHarness(t, { bound, onPrefill: ({ api, submit }) => {
       submit();
       submitted = api.pending();
       assert.equal(submitted.submitted, true);
-      await api.publish();
+      void api.publish();
       assert.equal(harness.requests.length, 0, "do not confirm until preparation supplies previousTurnId");
     } });
     await harness.run();
@@ -315,14 +375,17 @@ test("a restored pending issue does not claim a different issue draft", async (t
   }
 });
 
-test("host prefill failure preserves the actual error and removes pending submission state", async (t) => {
+test("draft write failure preserves the actual error and removes pending submission state", async (t) => {
   for (const bound of [false, true]) {
     let failed = false;
-    const harness = composerHarness(t, { bound, onPrefill: async () => {
-      if (failed) return;
+    const harness = composerHarness(t, { bound });
+    const controller = harness.editor.__reactFiber$fixture.memoizedProps.composerController;
+    const write = controller.setPromptText;
+    controller.setPromptText = function (prompt) {
+      if (failed) return write.call(this, prompt);
       failed = true;
       throw new Error("Fixture host could not insert the selected skill");
-    } });
+    };
     await harness.run();
     assert.deepEqual(harness.messages.map(({ type }) => type), ["panel:thread-create-error"]);
     assert.equal(harness.messages[0].payload.error, "Fixture host could not insert the selected skill");

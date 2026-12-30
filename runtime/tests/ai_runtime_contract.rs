@@ -323,6 +323,79 @@ async fn device_workspaces_skip_missing_roots_and_include_project_fallback() {
 }
 
 #[tokio::test]
+async fn task_panel_check_detects_missing_project_and_unresolvable_first_binding() {
+    let fixture = Fixture::start().await;
+    let home = fixture._root.path().join("codex");
+    let root = fixture._root.path().join("workspace");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    let skill = root.join("skills/manage-panel/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(&skill, "Fixture skill").unwrap();
+    let check = |body: Value| fixture.request("POST", "/api/local/task-panel-check", Some(body));
+    let mut probe = json!({
+        "projectRoots":{"h5":[root]}, "assignments":{"chat":"h5"},
+        "current":{"id":"chat","projectId":null,"cwd":root}
+    });
+    std::fs::write(
+        home.join(".codex-global-state.json"),
+        r#"{"local-projects":{}}"#,
+    )
+    .unwrap();
+    let (status, missing) = check(probe.clone()).await;
+    assert_eq!(status, 200);
+    assert!(missing["failure"].as_str().unwrap().contains("仓库列表"));
+
+    let db = rusqlite::Connection::open(home.join(".codex-global-state.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key)) WITHOUT ROWID").unwrap();
+    let put = |key: &str, value: Value| {
+        db.execute(
+            "INSERT OR REPLACE INTO settings VALUES ('global',?1,?2)",
+            [key, &value.to_string()],
+        )
+        .unwrap();
+    };
+    put("local-projects", json!({"h5":{"rootPaths":[root]}}));
+    let (_, missing) = check(probe.clone()).await;
+    assert!(missing["failure"].as_str().unwrap().contains("会话归属"));
+    put(
+        "thread-project-assignments",
+        json!({"chat":{"projectId":"h5","projectKind":"local"}}),
+    );
+    let (_, missing) = check(probe.clone()).await;
+    assert!(missing["failure"].as_str().unwrap().contains("首次绑定"));
+    assert!(!missing.to_string().contains(root.to_str().unwrap()));
+    std::fs::write(
+        home.join("sessions/rollout-chat.jsonl"),
+        json!({"type":"session_meta","payload":{"id":"chat","cwd":root}}).to_string(),
+    )
+    .unwrap();
+    let (_, checked) = check(probe.clone()).await;
+    assert_eq!(
+        checked,
+        json!({"identityChecked":true,"managePanelSkillPath":skill})
+    );
+    let host = format!("local:{}", home.display());
+    put(
+        "app-server-project-id-by-legacy-project-id-by-host",
+        json!({host:{"h5":"native"}}),
+    );
+    probe["current"]["projectId"] = json!("native");
+    let (_, checked) = check(probe.clone()).await;
+    assert_eq!(checked["identityChecked"], true);
+    put("thread-project-assignments", json!({}));
+    probe["assignments"] = json!({});
+    let (_, native_only) = check(probe.clone()).await;
+    assert_eq!(native_only["identityChecked"], true);
+    probe["current"] = Value::Null;
+    let (_, pending) = check(probe.clone()).await;
+    assert_eq!(pending["identityChecked"], false);
+    db.execute_batch("ALTER TABLE settings RENAME TO unknown_schema")
+        .unwrap();
+    let (_, broken) = check(probe).await;
+    assert!(broken["failure"].as_str().unwrap().contains("存储"));
+}
+
+#[tokio::test]
 async fn cloud_binary_responses_stream_before_the_upstream_finishes() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -63,28 +63,51 @@ pub async fn binding(
     let global = codex_global_state(state).await?;
     let assignment = &global["thread-project-assignments"][thread];
     if task["source"] == "jira" && assignment["projectKind"] != "remote" {
-        if let Some((Value::String(project), cwd)) = read_local_thread(state, thread).await {
-            if !project.trim().is_empty() {
-                // Codex stores app-server IDs on threads, while linked repositories may still
-                // use the local project's legacy ID. Never infer the project from the cwd.
-                let mut matches = local_project_ids(state, &global)
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, id)| id.as_str() == Some(project.as_str()))
-                    .map(|(id, _)| id);
-                let project = matches.next().unwrap_or(&project);
-                if matches.next().is_some() {
-                    return Ok(None);
-                }
-                return Ok(Some(local_binding(thread, project, &cwd)));
-            }
-        }
+        let native = read_local_thread(state, thread).await;
+        return resolve_local_identity(state, &global, thread, native).await;
     }
-    let Some(project) = assignment["projectId"]
+    assigned_binding(state, thread, assignment).await
+}
+
+fn assigned_project(assignment: &Value) -> Option<&str> {
+    assignment["projectId"]
         .as_str()
         .filter(|id| assignment["projectKind"] == "local" && !id.trim().is_empty())
-    else {
+}
+
+// App Server 和仓库列表可能使用不同的项目 ID。只允许唯一反查，不能从路径猜项目。
+fn catalog_id<'a>(ids: &'a Value, native: &'a str) -> Option<&'a str> {
+    let mut matches = ids
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, id)| id.as_str() == Some(native))
+        .map(|(id, _)| id.as_str());
+    let project = matches.next().unwrap_or(native);
+    matches.next().is_none().then_some(project)
+}
+
+async fn resolve_local_identity(
+    state: &AppState,
+    global: &Value,
+    thread: &str,
+    native: Option<(Value, String)>,
+) -> Result<Option<Value>, ApiError> {
+    if let Some((Value::String(project), cwd)) = native {
+        if !project.trim().is_empty() {
+            return Ok(catalog_id(local_project_ids(state, global), &project)
+                .map(|id| local_binding(thread, id, &cwd)));
+        }
+    }
+    assigned_binding(state, thread, &global["thread-project-assignments"][thread]).await
+}
+
+async fn assigned_binding(
+    state: &AppState,
+    thread: &str,
+    assignment: &Value,
+) -> Result<Option<Value>, ApiError> {
+    let Some(project) = assigned_project(assignment) else {
         return Ok(None);
     };
     let Some(path) = find(state, thread).await? else {
@@ -118,6 +141,99 @@ async fn codex_global_state(state: &AppState) -> Result<Value, ApiError> {
         ],
     )
     .await
+}
+
+// 同一次快照核对仓库和归属。只访问本机存储中的目录，不能用 Panel 自建项目补齐漏读的仓库。
+pub(super) async fn check_task_panel(
+    state: &AppState,
+    probe: &Value,
+) -> Result<bool, &'static str> {
+    let global = store::codex_global_state(
+        &state.config.codex_home,
+        &[
+            "local-projects",
+            "thread-project-assignments",
+            "app-server-project-id-by-legacy-project-id-by-host",
+        ],
+    )
+    .await
+    .map_err(|_| "无法读取 Codex 项目与会话存储，请检查全局状态表和数据格式")?;
+    let projects = &global["local-projects"];
+    let assignments = &global["thread-project-assignments"];
+    let mappings = "app-server-project-id-by-legacy-project-id-by-host";
+    let ids = local_project_ids(state, &global);
+    if !global.is_object() || global.get("local-projects").is_some_and(|v| !v.is_object()) {
+        return Err("无法识别 Codex 本地项目存储格式");
+    }
+    if global
+        .get("thread-project-assignments")
+        .is_some_and(|v| !v.is_object())
+    {
+        return Err("无法识别 Codex 会话归属存储格式");
+    }
+    if global.get(mappings).is_some_and(|v| !v.is_object()) || !(ids.is_null() || ids.is_object()) {
+        return Err("无法识别 Codex 本机项目 ID 映射格式");
+    }
+
+    for (id, roots) in probe["projectRoots"].as_object().unwrap() {
+        if projects[id]["rootPaths"] != *roots {
+            return Err("Panel 读取的仓库列表或项目根目录与 Codex 不一致");
+        }
+    }
+    let workspaces = super::routes::codex_workspaces(projects).await;
+    for id in workspaces.as_object().unwrap().keys() {
+        if probe["projectRoots"].get(id).is_none() {
+            return Err("Panel 读取的仓库列表或项目根目录与 Codex 不一致");
+        }
+        if let Some(native) = ids.get(id) {
+            let native = native
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("无法识别 Codex 本机项目 ID 映射格式")?;
+            if catalog_id(ids, native) != Some(id) {
+                return Err("Codex 本机项目 ID 映射不唯一，无法确定会话所属仓库");
+            }
+        }
+    }
+    let expected = &probe["assignments"];
+    for (thread, project) in expected.as_object().unwrap() {
+        let project = project.as_str().ok_or("无法识别 Codex 会话归属格式")?;
+        if workspaces.get(project).is_some()
+            && assigned_project(&assignments[thread]) != Some(project)
+        {
+            return Err("Panel 读取的本地会话归属与 Codex 不一致");
+        }
+    }
+
+    // 只验证当前明确属于本机项目的会话，不扫描所有历史会话的日志。
+    let current = &probe["current"];
+    let Some(thread) = current["id"].as_str() else {
+        return Ok(false);
+    };
+    let project = expected[thread].as_str();
+    let native = native_thread_identity(current, thread);
+    if let Some(id) = project {
+        if workspaces.get(id).is_none() {
+            return Ok(false);
+        }
+    } else {
+        // 未写入归属表的新会话，必须由原生项目 ID 唯一对应到仍有效的本地仓库。
+        let catalog = current["projectId"]
+            .as_str()
+            .and_then(|id| catalog_id(ids, id));
+        if !catalog.is_some_and(|id| workspaces.get(id).is_some()) {
+            return Ok(false);
+        }
+    }
+    let identity = resolve_local_identity(state, &global, thread, native)
+        .await
+        .ok()
+        .flatten()
+        .ok_or("无法解析当前本地会话的项目和工作目录，首次绑定可能失败")?;
+    if project.is_some_and(|id| identity["codexProjectId"] != id) {
+        return Err("当前会话的项目 ID 与 Codex 仓库归属不一致");
+    }
+    Ok(true)
 }
 
 fn published_planning_origin(
@@ -167,7 +283,10 @@ async fn read_local_thread(state: &AppState, thread: &str) -> Option<(Value, Str
         json!({"hostId":"local","method":"thread/read","params":{"threadId":thread,"includeTurns":false},"timeoutMs":3000}),
     )
     .await.ok()?;
-    let native = &result["thread"];
+    native_thread_identity(&result["thread"], thread)
+}
+
+fn native_thread_identity(native: &Value, thread: &str) -> Option<(Value, String)> {
     let cwd = native["cwd"].as_str().filter(|cwd| {
         native["id"] == thread && Path::new(cwd).is_absolute() && !cwd.contains('\0')
     })?;

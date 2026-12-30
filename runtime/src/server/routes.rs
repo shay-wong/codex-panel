@@ -187,6 +187,32 @@ pub(super) async fn dispatch(
                 json!({"projectId":id,"workspacePath":path}),
             ))
         }
+        ["api", "local", "task-panel-check"] => {
+            if m != "POST" {
+                return Ok(methods(&["POST"]));
+            }
+            no_query(raw)?;
+            let body = json_body(headers, bytes)?;
+            v::allowed(&body, &["projectRoots", "assignments", "current"])?;
+            v::object(&body["projectRoots"])?;
+            v::object(&body["assignments"])?;
+            if !body["current"].is_null() {
+                v::allowed(&body["current"], &["id", "projectId", "cwd"])?;
+                v::required_string(body["current"].get("id"), "id", 256)?;
+            }
+            let result = match super::session::check_task_panel(state, &body).await {
+                Ok(checked) => {
+                    let path = state.config.native_manage_panel_skill_path();
+                    if path.is_file() {
+                        json!({"identityChecked":checked, "managePanelSkillPath":path})
+                    } else {
+                        json!({"failure":"未找到 AI 规划所需的 Manage Panel 技能文件"})
+                    }
+                }
+                Err(message) => json!({"failure":message}),
+            };
+            Ok(json_response(200, result))
+        }
         ["api", "local", "host-runtime"] => host_runtime(state, m, headers, bytes),
         ["api", "local", "codex-thread-progress"] => {
             if m != "GET" {
@@ -2351,22 +2377,18 @@ fn host_runtime(
     Ok(json_response(200, json!({"runtime":runtime})))
 }
 
-pub(super) async fn device_workspaces(state: &AppState) -> Result<Value, ApiError> {
-    let value = store::codex_global_state(&state.config.codex_home, &["local-projects"]).await?;
-    let mut workspaces = json!({});
-    async fn existing_directory(value: &Value) -> Option<std::path::PathBuf> {
-        let path = Path::new(value.as_str()?.trim());
-        if !path.is_absolute() {
-            return None;
-        }
-        let path = tokio::fs::canonicalize(path).await.ok()?;
-        if path.is_dir() {
-            Some(path)
-        } else {
-            None
-        }
+async fn existing_directory(value: &Value) -> Option<std::path::PathBuf> {
+    let path = Path::new(value.as_str()?.trim());
+    if !path.is_absolute() {
+        return None;
     }
-    if let Some(projects) = value["local-projects"].as_object() {
+    let path = tokio::fs::canonicalize(path).await.ok()?;
+    path.is_dir().then_some(path)
+}
+
+pub(super) async fn codex_workspaces(projects: &Value) -> Value {
+    let mut workspaces = json!({});
+    if let Some(projects) = projects.as_object() {
         for (id, project) in projects {
             // Codex 可能保留失效的旧路径，应继续查找同项目下仍存在的目录。
             for root in project["rootPaths"].as_array().into_iter().flatten() {
@@ -2377,6 +2399,12 @@ pub(super) async fn device_workspaces(state: &AppState) -> Result<Value, ApiErro
             }
         }
     }
+    workspaces
+}
+
+pub(super) async fn device_workspaces(state: &AppState) -> Result<Value, ApiError> {
+    let value = store::codex_global_state(&state.config.codex_home, &["local-projects"]).await?;
+    let mut workspaces = codex_workspaces(&value["local-projects"]).await;
     for project in state
         .db("listProjects", &[])?
         .as_array()

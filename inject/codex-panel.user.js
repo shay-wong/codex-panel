@@ -32,7 +32,6 @@
   const REATTACH_DELAY_MS = 160;
   const FRAME_READY_TIMEOUT_MS = 12_000;
   const HOST_REQUEST_TIMEOUT_MS = 12_000;
-  const COMPOSER_PREFILL_REQUEST_TIMEOUT_MS = 60_000;
   const TASK_CONVERSATION_REQUEST_TIMEOUT_MS = 75_000;
   const HOST_HEARTBEAT_MAX_AGE_MS = 8_000;
   const HOST_BINDING_READY_TIMEOUT_MS = 4_000;
@@ -1668,23 +1667,16 @@
     if (typeof threadId !== "string" || !threadId.trim()) return;
     const normalizedThreadId = normalizeThreadId(threadId);
     if (payload?.codexProjectKind === "remote") {
-      try {
-        const projectId = typeof payload?.codexProjectId === "string" ? payload.codexProjectId.trim() : "";
-        const hostId = typeof payload?.codexHostId === "string" ? payload.codexHostId.trim() : "";
-        const workspacePath = typeof payload?.workspacePath === "string" ? payload.workspacePath.trim() : "";
-        await confirmRemoteProject(projectId, hostId, workspacePath);
-        const row = await waitForRemoteThreadRow(normalizedThreadId, projectId, hostId);
-        if (!row?.isConnected) throw new Error("目标 SSH 远程项目中找不到该对话");
-        lastNativeProjectId = projectId;
-        lastNativeThreadId = normalizedThreadId;
-        closePanel(false);
-        row.click?.();
-      } catch (error) {
-        postToFrame({
-          type: "panel:thread-open-error",
-          payload: { error: error instanceof Error ? error.message : "无法打开 Codex 对话" },
-        });
-      }
+      const projectId = typeof payload?.codexProjectId === "string" ? payload.codexProjectId.trim() : "";
+      const hostId = typeof payload?.codexHostId === "string" ? payload.codexHostId.trim() : "";
+      const workspacePath = typeof payload?.workspacePath === "string" ? payload.workspacePath.trim() : "";
+      await confirmRemoteProject(projectId, hostId, workspacePath);
+      const row = await waitForRemoteThreadRow(normalizedThreadId, projectId, hostId);
+      if (!row?.isConnected) throw new Error("目标 SSH 远程项目中找不到该对话");
+      lastNativeProjectId = projectId;
+      lastNativeThreadId = normalizedThreadId;
+      closePanel(false);
+      row.click?.();
       return;
     }
     lastNativeThreadId = normalizedThreadId;
@@ -1696,12 +1688,10 @@
       return;
     }
 
-    try {
-      await dispatchHostMessage({
-        type: "navigate-to-route",
-        path: routeForThread(normalizedThreadId),
-      });
-    } catch (_) {}
+    await dispatchHostMessage({
+      type: "navigate-to-route",
+      path: routeForThread(normalizedThreadId),
+    });
   }
 
   function projectRowById(projectId) {
@@ -1785,7 +1775,8 @@
   async function waitForPreparedComposer(identifier = "", home = false) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline) {
-      const editor = taskComposerEditor(home);
+      // 切换到已有会话时，路由可能先于输入框更新，等目标会话的编辑器挂载。
+      const editor = home ? taskComposerEditor(true) : activeTaskEditor("thread");
       if (editor && (!identifier || normalizedLabel(editor.textContent).includes(normalizedLabel(identifier)))) return editor;
       await new Promise((resolve) => window.setTimeout(resolve, 80));
     }
@@ -1994,30 +1985,198 @@
     }
   }
 
-  function activeTaskEditor() {
-    const root = quickPhraseComposer();
+  function activeTaskEditor(placement) {
+    const root = quickPhraseComposer(placement);
     return root && taskComposerEditor(false, root);
   }
 
-  let waitingForTaskComposer = false;
+  function taskDraft(controller, skills, instruction) {
+    // 与快捷短语使用同一种原生技能链接。先在内存里解析，避免把未识别的链接写进草稿。
+    const links = skills.map(skill => {
+      const label = new URLSearchParams({ label: skill.displayName });
+      const path = skill.path.replace(/[\\()]/g, "\\$&");
+      return `[$${skill.name}?${label}](${path})`;
+    });
+    const prompt = [...links, instruction].join(" ");
+    // Markdown 模式会把列表、链接等转换为文档节点，正文也按同一模式解析。
+    const body = controller.parsePromptText(instruction).textContent.trim();
+    verifyTaskDraft(controller.parsePromptText(prompt), skills, body);
+    return { prompt, body };
+  }
+
+  function verifyTaskDraft(doc, skills, body) {
+    const mentions = [];
+    let text = "";
+    doc.descendants(node => {
+      // Codex 的 skillMention.leafText 会返回技能标签，不能把它算进正文。
+      if (node.type.name === "skillMention") mentions.push(node.attrs);
+      else if (node.isLeaf) text += node.textContent;
+    });
+    if (mentions.length !== skills.length || skills.some((skill, i) =>
+      mentions[i].name !== skill.name || mentions[i].path !== skill.path)) {
+      throw new Error("Codex 未正确解析任务技能和路径");
+    }
+    if (!body || text.trim() !== body) throw new Error("Codex 未完整保留任务草稿正文");
+  }
+
+  function writeTaskDraft(controller, skills, instruction) {
+    const { prompt, body } = taskDraft(controller, skills, instruction);
+    controller.setPromptText(prompt);
+    verifyTaskDraft(controller.view.state.doc, skills, body);
+    return body;
+  }
+
+  function checkTaskDraft(controller, path) {
+    // 只调用原型上的原生方法，绑定到真实输入框的实例函数不能用于检查。
+    const prototype = Object.getPrototypeOf(controller);
+    if (prototype.setPromptText !== controller.setPromptText || prototype.parsePromptText !== controller.parsePromptText) {
+      return false;
+    }
+    const state = controller.view.state;
+    const probe = Object.assign(Object.create(prototype), {
+      markdownEditor: controller.markdownEditor,
+      plainTextMode: controller.plainTextMode,
+      restoreMarkdownLinksAsTextLinks: controller.restoreMarkdownLinksAsTextLinks,
+      restorePathLinksAsFileMentions: controller.restorePathLinksAsFileMentions,
+      inputTiming: { reset() {} },
+      view: {
+        state: state.constructor.create({ schema: state.schema }),
+        dispatch(transaction) { this.state = this.state.apply(transaction); },
+      },
+    });
+    const sample = "Panel 规划检查";
+    return writeTaskDraft(probe, [{ name: "manage-panel", displayName: "Manage Panel", path }], sample) === sample;
+  }
+
+  async function fillTaskDraft(controller, skills, instruction) {
+    if (!controller) throw new Error("当前任务输入框尚未就绪");
+    const root = controller.view.dom.closest("[data-codex-composer-root]");
+    if (controller.getText().trim() || root.querySelector("[data-composer-attachment-pill]")) {
+      throw Object.assign(new Error("输入框已有草稿或附件，请先发送或清空"), { code: "DRAFT_OCCUPIED" });
+    }
+    writeTaskDraft(controller, skills, instruction);
+    controller.view.focus();
+  }
+
+  async function checkTaskPanelData({ threadId, hostId }) {
+    const record = value => value && typeof value === "object" && !Array.isArray(value);
+    const projects = await requestNativeFetch("get-global-state", { key: "local-projects" }).catch(() => null);
+    if (!record(projects?.value)) return "无法读取 Codex 项目目录";
+    const projectRoots = Object.create(null);
+    for (const [id, project] of Object.entries(projects.value)) {
+      if (!id.trim() || !Array.isArray(project?.rootPaths)
+          || !project.rootPaths.every(root => typeof root === "string" && root.trim())) {
+        return "无法识别 Codex 本地项目根目录格式";
+      }
+      projectRoots[id] = project.rootPaths;
+    }
+
+    const services = await nativeDesktopServices();
+    const service = services?.threadProjectAssignments;
+    let memberships;
+    try {
+      if (service?.readMemberships) {
+        memberships = await service.readMemberships();
+      } else if (!services) {
+        const [assigned, ungrouped] = await Promise.all(["thread-project-assignments", "projectless-thread-ids"]
+          .map(key => requestNativeFetch("get-global-state", { key })));
+        memberships = { assignments: assigned?.value, projectlessThreadIds: ungrouped?.value ?? [] };
+      } else {
+        return "Codex 原生会话归属接口不可用";
+      }
+    } catch {
+      return "无法读取 Codex 原生会话归属";
+    }
+    if (!record(memberships?.assignments) || !Array.isArray(memberships.projectlessThreadIds)) {
+      return "无法识别 Codex 原生会话归属格式";
+    }
+    const projectless = new Set(memberships.projectlessThreadIds);
+    const assignments = Object.create(null);
+    for (const [id, assignment] of Object.entries(memberships.assignments)) {
+      if (projectless.has(id) || assignment?.projectKind === "remote") continue;
+      if (assignment?.projectKind !== "local" || typeof assignment.projectId !== "string" || !assignment.projectId.trim()) {
+        return "无法识别 Codex 原生会话归属格式";
+      }
+      if (projectRoots[assignment.projectId]) assignments[id] = assignment.projectId;
+    }
+
+    // 新项目会话可能只有 App Server 的 projectId，尚未写入旧归属表。
+    const local = threadId && !threadId.startsWith("client-new-thread:") && !projectless.has(threadId)
+      && (!hostId || hostId === "local")
+      && (assignments[threadId] || (!memberships.assignments[threadId] && hostId === "local"));
+    const result = await requestHost("check-task-panel", {
+      projectRoots, assignments, currentThreadId: local ? threadId : null,
+    }).catch(() => null);
+    if (result?.failure) return result.failure;
+    if (typeof result?.identityChecked !== "boolean" || !result.managePanelSkillPath) return "无法完成 Panel 本机仓库与会话归属检查";
+    const remote = await requestNativeFetch("get-global-state", { key: "remote-projects" }).catch(() => null);
+    if (!Array.isArray(remote?.value) || remote.value.some(project =>
+      ![project?.id, project?.hostId, project?.remotePath].every(value => typeof value === "string" && value.trim()))) {
+      return "无法读取 Codex SSH 项目的主机和工作目录";
+    }
+    return { identityChecked: result.identityChecked, skillPath: result.managePanelSkillPath };
+  }
+
+  function taskThreadContext() {
+    const threadId = threadIdFromLocation();
+    if (!threadId) return { threadId };
+    const row = findThreadRow(threadId);
+    const hostId = Array.from(quickPhraseComposerProps(quickPhraseComposer("thread")))
+      .map(props => props?.hostId ?? props?.input?.hostId).find(Boolean)
+      ?? row?.getAttribute("data-app-action-sidebar-thread-host-id");
+    return { threadId, hostId, projectId: threadRowProjectId(row) };
+  }
+
+  let taskPanelCanRecheck = null;
   async function checkTaskPanel() {
-    waitingForTaskComposer = false;
+    taskPanelCanRecheck = null;
     await waitForLiveHostBinding();
     if (typeof window.electronBridge?.sendMessageFromView !== "function") return "原生对话导航不可用";
-    const projects = await requestNativeFetch("get-global-state", { key: "local-projects" });
-    if (!projects?.value || typeof projects.value !== "object" || Array.isArray(projects.value)) {
-      return "无法读取 Codex 项目目录";
+    const context = taskThreadContext();
+    const data = await checkTaskPanelData(context);
+    if (threadIdFromLocation() !== context.threadId) {
+      taskPanelCanRecheck = () => true;
+      return { pending: "会话已切换，等待核对当前会话" };
     }
+    if (typeof data === "string") return data;
     // 设置或任务页没有可见输入框，等用户返回聊天后再检查，不切页或写草稿。
-    const editor = activeTaskEditor();
+    const placement = data.identityChecked ? "thread" : undefined;
+    const editor = activeTaskEditor(placement);
     if (!editor) {
-      waitingForTaskComposer = true;
-      return null;
+      taskPanelCanRecheck = () => threadIdFromLocation() !== context.threadId
+        || Boolean(activeTaskEditor(placement));
+      return { pending: "等待聊天输入框加载后检查计划模式和草稿接口" };
     }
     const root = editor.closest("[data-codex-composer-root]");
     const controller = quickPhraseController(root, editor);
     if (!controller?.view.state?.schema?.nodes?.skillMention) return "原生草稿编辑器或技能引用不可用";
-    if (!nativePlanCommand(controller.view.dom, root)) return "未找到当前输入框的计划模式控制器";
+    if (typeof controller.getText !== "function" || typeof controller.view.focus !== "function") return "任务草稿读取或聚焦接口不可用";
+    try {
+      if (!checkTaskDraft(controller, data.skillPath)) return "无法独立验证 Codex 草稿写入接口";
+    } catch {
+      return "Codex 未能完整写入并回读 Manage Panel 技能和正文";
+    }
+    const command = nativePlanCommand(controller.view.dom, root);
+    if (!command) return "未找到当前输入框的计划模式控制器";
+    if (command.modeControls.isLoading) {
+      taskPanelCanRecheck = () => {
+        if (threadIdFromLocation() !== context.threadId) return true;
+        const current = activeTaskEditor(placement);
+        return current && (current !== editor || !nativePlanCommand(current, root)?.modeControls.isLoading);
+      };
+      return { pending: "等待计划模式加载完成" };
+    }
+    if (!command.modeControls.isPlanMode && (!command.modeControls.hasPlanMode || command.providePlanCommand === false)) {
+      return "当前输入框无法启用计划模式";
+    }
+    if (!data.identityChecked) {
+      taskPanelCanRecheck = () => {
+        const next = taskThreadContext();
+        return next.threadId && (next.threadId !== context.threadId
+          || next.hostId !== context.hostId || next.projectId !== context.projectId);
+      };
+      return { pending: "等待打开归属于本地项目的会话，核实首次绑定所需的身份" };
+    }
     return true;
   }
 
@@ -2028,8 +2187,9 @@
       taskPanelFailures.delete(step);
       return result;
     } catch (error) {
-      // 读取已有会话或请求参数出错时，预填还没有开始。
-      if (!["THREAD_CONFIRM", "HOST_RPC", "HOST_REQUEST"].includes(error?.code)) taskPanelFailures.add(step);
+      if (!["THREAD_BUSY", "DRAFT_OCCUPIED", "CLAIM_RESERVATION_EXPIRED"].includes(error?.code)) {
+        taskPanelFailures.add(step);
+      }
       throw error;
     }
   }
@@ -2106,32 +2266,21 @@
       if (payload.existingPlanningThreadId && !autoSubmit) {
         const threadId = normalizeThreadId(payload.existingPlanningThreadId);
         if (!threadId) throw new Error("规划会话标识无效");
-        await openThread({ threadId, legacyLocal: true });
-        const deadline = Date.now() + 8_000;
-        while (normalizeThreadId(threadIdFromLocation()) !== threadId && Date.now() < deadline) {
-          await new Promise((resolve) => window.setTimeout(resolve, 40));
-        }
-        if (normalizeThreadId(threadIdFromLocation()) !== threadId) throw new Error("Codex 未确认已切换到规划对话");
-        await prepareTaskComposer(payload.collaborationMode === "plan" ? "plan" : "default");
+        await openTaskThread({ threadId, legacyLocal: true });
+        const composer = await prepareTaskComposer(payload.collaborationMode === "plan" ? "plan" : "default");
         // 已明确绑定已有规划会话，只填草稿；不重命名、不重复绑定、不自动发送。
-        await requestHostTaskComposerPrefill({ instruction, skills: skillReferences, threadId });
+        await prefillTaskComposer({ composer, instruction, skills: skillReferences, threadId });
         postToFrame({ type: "panel:thread-prepared", payload: { taskId } });
         return;
       }
       if (!payload.newConversation && !autoSubmit && payload.executionPreparation && payload.threadBinding) {
         const binding = payload.threadBinding;
-        await openThread(binding);
-        const deadline = Date.now() + 8_000;
-        while (normalizeThreadId(threadIdFromLocation()) !== binding.threadId && Date.now() < deadline) {
-          await new Promise((resolve) => window.setTimeout(resolve, 40));
-        }
-        if (normalizeThreadId(threadIdFromLocation()) !== binding.threadId) {
-          throw new Error("Codex 未确认已切换到绑定对话");
-        }
+        await openTaskThread(binding);
         const composer = await prepareTaskComposer(payload.collaborationMode === "plan" ? "plan" : "default");
+        const previousTurnId = await taskPanelStep("读取任务会话上一轮", readTaskTurn(binding.threadId));
         setPendingThreadAssociation({
           taskId, identifier, title, composer, existingThreadIds: nativeThreadIds(),
-          threadId: binding.threadId,
+          threadId: binding.threadId, previousTurnId,
           developmentContext: payload.developmentContext,
           executionPreparation: true, useWorktree: false,
           planningPreparation: payload.planningPreparation === true,
@@ -2139,17 +2288,9 @@
           workspacePath: binding.workspacePath, submitted: false, confirming: false,
           expiresAt: Date.now() + THREAD_ASSOCIATION_TIMEOUT_MS,
         });
-        const prepared = await requestHostTaskComposerPrefill({
-          instruction, skills: skillReferences, threadId: binding.threadId,
+        await prefillTaskComposer({
+          composer, instruction, skills: skillReferences, threadId: binding.threadId,
         });
-        if (prepared?.previousTurnId !== null && !prepared?.previousTurnId) {
-          throw new Error(hostText(
-            "Codex 未确认上一轮消息，请重新准备草稿",
-            "Codex could not confirm the previous turn. Prepare the draft again.",
-          ));
-        }
-        pendingThreadAssociation.previousTurnId = prepared.previousTurnId;
-        persistPendingThreadAssociation();
         postToFrame({ type: "panel:thread-prepared", payload: { taskId } });
         return;
       }
@@ -2176,17 +2317,17 @@
           threadBinding: started.threadBinding,
           developmentContext: payload.developmentContext,
         });
-        await openThread(started.threadBinding);
+        await openTaskThread(started.threadBinding);
         return;
       }
       if (!payload.newConversation && payload?.recoverExisting === true && !autoSubmit) {
         const codexHostId = typeof payload?.codexHostId === "string"
           ? payload.codexHostId.trim() || "local"
           : "local";
-        const recovery = await requestHost("find-task-conversations", {
+        const recovery = await taskPanelStep("搜索已有会话", requestHost("find-task-conversations", {
           codexHostId,
           identifier,
-        }, TASK_CONVERSATION_REQUEST_TIMEOUT_MS);
+        }, TASK_CONVERSATION_REQUEST_TIMEOUT_MS));
         const matches = Array.isArray(recovery?.matches) ? recovery.matches : [];
         const currentThreadId = normalizeThreadId(threadIdFromLocation() || lastNativeThreadId);
         const recovered = matches.find((match) => (
@@ -2219,7 +2360,7 @@
         const targetRoot = typeof payload?.codexProjectWorkspacePath === "string"
           ? payload.codexProjectWorkspacePath.trim()
           : "";
-        await confirmRemoteProject(requestedProjectId, codexHostId, targetRoot);
+        await taskPanelStep("核对 SSH 远程项目", confirmRemoteProject(requestedProjectId, codexHostId, targetRoot));
         const controller = await taskPanelStep("切换 SSH 远程项目", waitForRemoteProject(requestedProjectId, codexHostId));
         closePanel(false);
         const existingThreadIds = nativeThreadIds();
@@ -2279,7 +2420,7 @@
         await taskPanelStep("选择工作位置", selectNativeWorktree(payload.useWorktree !== false));
       }
       const composer = await prepareTaskComposer(autoSubmit ? "default" : payload.collaborationMode, true);
-      // 预填充由 Launcher 校验；先记录发送，避免成功提交清空草稿后再校验而误报。
+      // 预填前先登记，确保用户在输入框获得焦点后立即发送也能关联。
       if (!autoSubmit) setPendingThreadAssociation({
         taskId,
         identifier,
@@ -2296,11 +2437,9 @@
         confirming: false,
         expiresAt: Date.now() + THREAD_ASSOCIATION_TIMEOUT_MS,
       });
-      await requestHostTaskComposerPrefill({
+      await prefillTaskComposer({
+        composer,
         instruction,
-        skillDisplayName,
-        skillName,
-        skillPath,
         skills: skillReferences,
       });
       if (autoSubmit) {
@@ -2359,6 +2498,22 @@
     } finally {
       pendingThreadCreation = null;
       void publishPendingThreadAssociation();
+    }
+  }
+
+  async function openTaskThread(binding) {
+    return taskPanelStep("切换任务会话", confirmTaskThread(binding));
+  }
+
+  async function confirmTaskThread(binding) {
+    await openThread(binding);
+    const threadId = normalizeThreadId(binding.threadId);
+    const deadline = Date.now() + 8_000;
+    while (normalizeThreadId(threadIdFromLocation()) !== threadId) {
+      if (Date.now() >= deadline) {
+        throw new Error("Codex 未确认已切换到绑定对话");
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 40));
     }
   }
 
@@ -2556,7 +2711,10 @@
     }
     if (!isTrustedPanelOrigin()) return;
     if (message.type === "panel:open-thread" || message.type === "taskboard:open-thread") {
-      void openThread(message.payload);
+      if (!message.payload?.threadId) return;
+      void openTaskThread(message.payload).catch(error => {
+        postToFrame({ type: "panel:thread-open-error", payload: { error: error.message || "无法打开 Codex 对话" } });
+      });
       return;
     }
     if (message.type === "panel:expand-sidebar") {
@@ -2658,6 +2816,7 @@
 
   function showFrame() {
     if (accountNeedsConfirmation) return;
+    taskPanelFailures.delete("加载任务面板");
     if (status) status.hidden = true;
     if (frame) {
       frame.hidden = false;
@@ -2666,6 +2825,7 @@
   }
 
   function showLoadError(message) {
+    taskPanelFailures.add("加载任务面板");
     if (!status) return;
     const content = document.createElement("div");
     const text = document.createElement("div");
@@ -2808,7 +2968,7 @@
   async function requestHost(action, payload = {}, timeoutMs = HOST_REQUEST_TIMEOUT_MS) {
     await waitForLiveHostBinding();
     const id = `${Date.now().toString(36)}-${(++hostRequestSequence).toString(36)}`;
-    return new Promise((resolve, reject) => {
+    const operation = new Promise((resolve, reject) => {
       const timeout = timeoutMs === null
         ? null
         : window.setTimeout(() => {
@@ -2830,6 +2990,13 @@
         reject(error);
       }
     });
+    const step = {
+      "confirm-task-conversation": "确认并命名任务会话",
+      "start-task-conversation": "启动任务会话",
+      "bind-native-claim": "关联任务会话",
+      "next-native-claim": "读取待执行任务",
+    }[action];
+    return step ? taskPanelStep(step, operation) : operation;
   }
 
   function requestHostEnsure(panelUrl) {
@@ -2843,15 +3010,22 @@
     return requestHost("load-frame", { frameName, frameCapability: capability });
   }
 
-  function requestHostTaskComposerPrefill({ instruction, skillDisplayName, skillName, skillPath, skills, threadId }) {
-    return taskPanelStep("填入技能和草稿", requestHost("prefill-task-composer", {
-      instruction,
-      skillDisplayName,
-      skillName,
-      skillPath,
-      skills,
-      ...(threadId ? { threadId } : {}),
-    }, COMPOSER_PREFILL_REQUEST_TIMEOUT_MS));
+  async function readTaskTurn(threadId) {
+    const prepared = await requestHost("read-task-turn", { threadId });
+    if (prepared?.previousTurnId !== null && !prepared?.previousTurnId) {
+      throw new Error(hostText("Codex 未确认上一轮消息，请重新准备草稿",
+        "Codex could not confirm the previous turn. Prepare the draft again."));
+    }
+    return prepared.previousTurnId;
+  }
+
+  function prefillTaskComposer({ composer, instruction, skills, threadId }) {
+    if (activeTaskEditor(threadId ? "thread" : "home") !== composer
+      || (threadId && normalizeThreadId(threadIdFromLocation()) !== normalizeThreadId(threadId))) {
+      throw new Error("当前会话或输入框已切换，请重新准备草稿");
+    }
+    const controller = quickPhraseController(composer.closest("[data-codex-composer-root]"), composer);
+    return taskPanelStep("填入技能和草稿", fillTaskDraft(controller, skills, instruction));
   }
 
   function requestHostTaskConversationStart({
@@ -3516,10 +3690,11 @@
     return row;
   }
 
-  function quickPhraseComposer() {
+  function quickPhraseComposer(placement) {
     const threadId = threadIdFromLocation();
     return Array.from(document.querySelectorAll('[data-codex-composer-root][data-composer-placement="home"], [data-codex-composer-root][data-composer-placement="thread"]'))
-      .find(root => root.getClientRects().length > 0
+      .find(root => (!placement || root.getAttribute("data-composer-placement") === placement)
+        && root.getClientRects().length > 0
         && !root.closest('[data-app-shell-active-page="false"], [inert], [hidden]')
         && (root.getAttribute('data-composer-placement') === "home"
           || normalizeThreadId(root.querySelector('[data-above-composer-conversation-id]')
@@ -5203,7 +5378,7 @@
       return taskPanelFailures.size ? [...taskPanelFailures].join("、") + "失败" : null;
     },
     get taskPanelComposerAvailable() {
-      return waitingForTaskComposer && Boolean(activeTaskEditor());
+      return Boolean(taskPanelCanRecheck?.());
     },
     get startupToken() {
       return window[HOST_STARTUP_TOKEN_NAME] ?? null;

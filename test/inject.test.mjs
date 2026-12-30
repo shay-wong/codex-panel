@@ -36,7 +36,7 @@ function hostRequestHarness({ heartbeatDelayMs, bindingWaitTimeoutMs = 100 }) {
       if (heartbeatDelayMs !== null) {
         window.setTimeout(() => { hostHeartbeatAt = Date.now(); }, heartbeatDelayMs);
       }
-      const response = requestHost("prefill-task-composer", { instruction: "Plan" }, 100);
+      const response = requestHost("read-task-turn", { threadId: "existing-thread" }, 100);
       const responder = window.setInterval(() => {
         const pending = hostRequests.entries().next().value;
         if (!pending) return;
@@ -542,13 +542,13 @@ test("issues open an unsent native Codex composer in the exact workspace with a 
   assert.match(source, /data-codex-composer/);
   assert.doesNotMatch(createThreadSource, /electron-add-new-workspace-root-option/);
   assert.doesNotMatch(source, /prefillPrompt: prompt/);
-  assert.match(source, /requestHostTaskComposerPrefill\(\{/);
-  assert.match(source, /requestHost\("prefill-task-composer"/);
+  assert.match(source, /prefillTaskComposer\(\{/);
+  assert.match(source, /controller\.setPromptText\(prompt\)/);
   assert.match(source, /function waitForPreparedComposer\(identifier = "", home = false\)/);
   assert.match(createThreadSource, /waitForNativeProject\(target\.targetRoot, target\.projectId\)[\s\S]*?lastNativeProjectId = selectedProjectId/);
   assert.match(
     createThreadSource,
-    /await prepareTaskComposer\(autoSubmit \? "default" : payload.collaborationMode, true\)[\s\S]*?await requestHostTaskComposerPrefill\(/,
+    /await prepareTaskComposer\(autoSubmit \? "default" : payload.collaborationMode, true\)[\s\S]*?await prefillTaskComposer\(/,
   );
   assert.doesNotMatch(source, /submit\.click\(\)/);
   assert.match(source, /type: "panel:thread-prepared"/);
@@ -702,7 +702,7 @@ test("execution prepares location before prefill and submits only automatic clai
         calls.push(["location", value]);
         if (mode === "location-failure") throw new Error("menu did not open");
       },
-      requestHostTaskComposerPrefill: async () => { calls.push(["prefill"]); },
+      prefillTaskComposer: async () => { calls.push(["prefill"]); },
       waitForPreparedComposer: async () => ({}),
       selectNativeCollaborationMode: async () => {},
       selectedNativeProjectId: async () => "project",
@@ -771,7 +771,7 @@ test("explicit new conversation waits for its composer and never recovers the ol
         calls.push("navigate-new");
       },
       nativeThreadIds: () => new Set(["old-thread"]),
-      requestHostTaskComposerPrefill: async (request) => {
+      prefillTaskComposer: async (request) => {
         assert.ok(polls >= 2);
         assert.equal(request.threadId, undefined);
         calls.push("prefill-new");
@@ -823,7 +823,8 @@ test("planning and execution prefill the same bound conversation in the requeste
     savePending: (value) => { pending = value; },
     persistPendingThreadAssociation() {}, publishPendingThreadAssociation() {},
     openThread: async (binding) => { assert.equal(binding.threadId, "planning-thread"); },
-    requestHostTaskComposerPrefill: async (draft) => { drafts.push(draft); return { previousTurnId: "previous" }; },
+    readTaskTurn: async () => "previous",
+    prefillTaskComposer: async (draft) => { drafts.push(draft); },
     waitForPreparedComposer: async () => ({}),
     selectNativeCollaborationMode: async (mode) => { modes.push(mode); },
     nativeThreadIds: () => new Set(["planning-thread"]),
@@ -916,6 +917,7 @@ test('shared native execution resumes and binds without opening a new composer',
       calls.push([action, payload]);
       return { threadBinding: binding };
     },
+    normalizeThreadId: id => id, threadIdFromLocation: () => binding.threadId,
     openThread: async (payload) => calls.push(['open', payload]),
     postToFrame: () => assert.fail('unexpected error'),
   });
@@ -1671,6 +1673,7 @@ test("Panel immediately reuses a ready frame and rechecks on a native account no
   let frameLoad = Promise.resolve();
   const publications = [];
   const api = vm.runInNewContext(`(() => {
+    const taskPanelFailures = new Set();
     let active = true, destroyed = false, openGeneration = 1, frameReady = false;
     let frame = null, framePanelUrl = "", frameCapability = "", frameChallenge = "";
     let panelOrigin = "", frameOrigin = "";
