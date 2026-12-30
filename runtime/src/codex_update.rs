@@ -219,6 +219,7 @@ fn version_row(release: &str, build: &str, arch: &str, downgrade: bool, can_down
                     | ("26.1215.41732", "45005")
                     | ("26.1215.61830", "46709")
                     | ("26.1218.51550", "48034")
+                    | ("26.1218.102019", "49173")
             ));
     let mut row = json!({
         "version": release, "build": build, "verified": verified, "canDownload": can_download,

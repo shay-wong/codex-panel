@@ -8,6 +8,12 @@ Build 40556 会把全局 CLI 路径写入浏览器的 MCP 配置，并校验连�
 
 [启动器](launcher/src/App.tsx)的重启提示由 `ultrafast_restart_matches_only_the_connected_core_launch` 和 [App 组件测试](launcher/src/App.spec.tsx) 覆盖。速度选择和发送见 [RPC 测试](test/injector.test.mjs)及 [原生请求测试](runtime/src/injector/features.rs)。用 `git log -S'has_bundled_cua' -- runtime/src/injector/config.rs` 定位。合并时保留原生进程链和签名校验，待上游提供等价接入后移除差异。离线测试 `bundled_cua_starts_without_proxy_and_reads_an_offline_tab` 使用模拟浏览器，真实宿主重启后另跑[浏览器验收](runtime/tests/iab-smoke.mjs)。[使用限制](docs/fork-capabilities.md#custom-provider-ultrafast) · [更新日志](CHANGELOG.md#未发布)
 
+### Codex 26.1218.102019 适配（Build 49173，等待上游吸收）
+
+macOS arm64 的 Build 49173 通过[实包检查](runtime/README.md#检查新版-codex-适配)。29,120 个模块均可读取，18 项准备完成。隔离回放覆盖 35 个补丁模块的 47 个变体、会话行初始化、侧栏切换和普通编辑模式下的技能草稿回读。未在真实会话中发送消息或绑定 Jira。
+
+[版本列表](runtime/src/codex_update.rs)和安装提醒共用这条记录。合并时仅匹配上述架构、版本和构建号，保留原有 `verified` 选包顺序。[启动器](launcher/src/App.tsx)优先显示当前版本的待验证、部分适配和失败状态。用 `git log -S'26.1218.102019' -- runtime/src/codex_update.rs` 定位，复核[目标版本下拉框](launcher/src/App.spec.tsx)。上游提供等价记录后可移除。[英文说明](README.md) · [中文说明](README.zh-CN.md) · [更新卡片](docs/fork-capabilities.md#codex-updates-through-panel) · [更新日志](CHANGELOG.md#未发布)
+
 ### Codex 26.1218.51550 启动与侧边栏（Build 48034，等待上游吸收）
 
 [图标栏](inject/codex-panel.user.js)在工作区内匹配嵌套的背景层，保留原生描边和圆角。[皮肤](inject/dream-skin/dream-skin.css)与[标题栏识别](inject/dream-skin/renderer-inject.js)覆盖独立的原生标题栏。合并时保留[皮肤修订号](runtime/src/injector/dream_skin.rs)，核对收起及调整侧栏宽度时两侧边缘对齐，普通和宽幅背景沿用各自透明度。上游支持同一结构后可移除。用 `git log -S'data-app-shell-titlebar' -- inject/dream-skin` 定位。
