@@ -1346,7 +1346,6 @@ pub fn browser_source(
         ("ProviderQuota", "customProviderQuotaFix"),
         ("ProviderUltrafast", "customProviderUltrafast"),
         ("DotEntry", "showCustomProviderDot"),
-        ("ProjectlessChat", "defaultProjectlessChat"),
         ("ForceReloadSkills", "showForceReloadSkills"),
     ] {
         let enabled = preferences[preference] == true;
@@ -1379,10 +1378,13 @@ pub fn browser_source(
     let settings = preferences["nativeSettingsMode"].as_str().unwrap_or("system");
     let sidebar = preferences["nativeSidebarLayout"].as_str().unwrap_or("system");
     let summary = preferences["nativeSummaryLayout"].as_str().unwrap_or("system");
+    let project = preferences["newChatProjectMode"].as_str().unwrap_or("system");
     source.push_str(&format!(
-        "(globalThis.__codexPanelSettingsPresentationV1__??=createLayoutPreference({settings})).setMode({settings});\
+        "(globalThis.__codexPanelNewChatProjectV1__??=createLayoutPreference({project},[\"current\",\"projectless\"])).setMode({project});\
+         (globalThis.__codexPanelSettingsPresentationV1__??=createLayoutPreference({settings})).setMode({settings});\
          (globalThis.__codexPanelSidebarLayoutV1__??=createLayoutPreference({sidebar},[\"legacy\",\"rail\"])).setMode({sidebar});\
          (globalThis.__codexPanelSummaryLayoutV1__??=createLayoutPreference({summary},[\"floating\"])).setMode({summary});",
+        project = json!(project),
         settings = json!(settings),
         summary = json!(summary),
         sidebar = json!(sidebar)

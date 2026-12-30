@@ -238,6 +238,11 @@ impl Environment {
         // Store keeps the packaged CLI. The menu can still use the service tiers
         // returned by model/list without activating the proxy or rewriting a catalog.
         if let Some(values) = preferences.as_object_mut() {
+            if !values.contains_key("newChatProjectMode")
+                && values.get("defaultProjectlessChat") == Some(&Value::Bool(true))
+            {
+                values.insert("newChatProjectMode".into(), "projectless".into());
+            }
             values.insert(
                 "storeCatalogOnly".into(),
                 Value::Bool(!self.ultrafast_supported),

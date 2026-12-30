@@ -3116,7 +3116,7 @@
       window.__codexPanelProviderQuotaV1__?.setEnabled(message.customProviderQuotaFix === true);
       window.__codexPanelProviderUltrafastV1__?.setEnabled(message.customProviderUltrafast === true);
       window.__codexPanelDotEntryV1__?.setEnabled(message.showCustomProviderDot === true);
-      window.__codexPanelProjectlessChatV1__?.setEnabled(message.defaultProjectlessChat === true);
+      window.__codexPanelNewChatProjectV1__?.setMode(message.newChatProjectMode);
       window.__codexPanelForceReloadSkillsV1__?.setEnabled(message.showForceReloadSkills === true);
       window.__codexPanelSettingsPresentationV1__?.setMode(message.nativeSettingsMode);
       window.__codexPanelSidebarLayoutV1__?.setMode(message.nativeSidebarLayout);

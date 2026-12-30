@@ -53,11 +53,12 @@ export type LauncherSnapshot = {
   codexUpdateStagedBuild?: string | null;
   appPath: string | null;
 };
+export type NewChatProjectMode = "system" | "current" | "projectless";
 export type NativeSettingsMode = "system" | "dialog" | "page";
 export type NativeSidebarLayout = "system" | "legacy" | "rail";
 export type NativeSummaryLayout = "system" | "floating";
 export type TerminalLayout = "system" | "bottom" | "right";
-export type LauncherPreferences = { defaultProjectlessChat: boolean; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; nativeSidebarLayout: NativeSidebarLayout; nativeSummaryLayout: NativeSummaryLayout; terminalLayout: TerminalLayout };
+export type LauncherPreferences = { newChatProjectMode: NewChatProjectMode; showForceReloadSkills: boolean; sharedSessionBackend: boolean; autoConnectCodex: boolean; autoOpenPanel: boolean; autoDownloadUpdates: boolean; hideUsageBanner: boolean; showThreadUsage: boolean; threadUsageAboveComposer: boolean; usageDotMatrix: boolean; usageAnimationMode: "smooth" | "morph"; usageAnimationMinSpeed: number; usageAnimationMaxSpeed: number; customProviderQuotaFix: boolean; customProviderUltrafast: boolean; showCustomProviderDot: boolean; disableCodexAutoUpdate: boolean; disableCodexAutoUpdateCheck: boolean; petSounds: boolean; nativeSettingsMode: NativeSettingsMode; nativeSidebarLayout: NativeSidebarLayout; nativeSummaryLayout: NativeSummaryLayout; terminalLayout: TerminalLayout };
 export type LauncherState = {
   snapshot: LauncherSnapshot;
   preferences: LauncherPreferences;
@@ -388,11 +389,11 @@ export function App() {
     } catch (cause) { setError(String(cause)); }
   }
 
-  async function saveNativeSettingsMode(mode: NativeSettingsMode) {
+  async function saveMode(command: "set_native_settings_mode" | "set_new_chat_project_mode", mode: NativeSettingsMode | NewChatProjectMode) {
     setError("");
     setSavingPreference(true);
     try {
-      const next = await window.__TAURI__.core.invoke<LauncherPreferences>("set_native_settings_mode", { mode });
+      const next = await window.__TAURI__.core.invoke<LauncherPreferences>(command, { mode });
       setState(current => current && ({ ...current, preferences: next }));
     } catch (cause) { setError(String(cause)); }
     finally { setSavingPreference(false); }
@@ -706,7 +707,7 @@ export function App() {
                     <Separator size="4" />
                     <Flex className="preference-row" align="center" justify="between" gap="4">
                       <Box><Text as="div" size="2" weight="medium">Codex 设置界面</Text><Text as="p" size="1" color="gray" mt="1" id="nativeSettingsModeDetail">选择 Codex 设置的打开方式；重新打开设置后生效。</Text></Box>
-                      <Select.Root value={preferences?.nativeSettingsMode ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveNativeSettingsMode(value as NativeSettingsMode)}>
+                      <Select.Root value={preferences?.nativeSettingsMode ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveMode("set_native_settings_mode", value as NativeSettingsMode)}>
                         <Select.Trigger id="nativeSettingsMode" aria-label="Codex 设置界面" aria-describedby="nativeSettingsModeDetail" />
                         <Select.Content><Select.Item value="system">跟随 Codex</Select.Item><Select.Item value="dialog">弹窗</Select.Item><Select.Item value="page">整页</Select.Item></Select.Content>
                       </Select.Root>
@@ -748,7 +749,17 @@ export function App() {
                 </Tabs.Content>
                 <Tabs.Content value="chat">
                   <div className="preference-rows">
-                    <Setting id="defaultProjectlessChat" title="新聊天默认不带项目" detail="普通新建和“最近”中新建的聊天不关联项目；从具体项目内新建时保留项目。" checked={preferences?.defaultProjectlessChat ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("defaultProjectlessChat", enabled)} />
+                    <Flex className="preference-row" align="center" justify="between" gap="4">
+                      <Box><Text as="div" size="2" weight="medium">新聊天默认项目</Text><Text as="p" size="1" color="gray" mt="1" id="newChatProjectModeDetail">适用于普通新聊天和“最近”中的新聊天。从具体项目新建时始终使用该项目。</Text></Box>
+                      <Select.Root value={preferences?.newChatProjectMode ?? "system"} disabled={!state || savingPreference} onValueChange={value => void saveMode("set_new_chat_project_mode", value as NewChatProjectMode)}>
+                        <Select.Trigger id="newChatProjectMode" aria-label="新聊天默认项目" aria-describedby="newChatProjectModeDetail" />
+                        <Select.Content>
+                          <Select.Item value="system">沿用上次项目</Select.Item>
+                          <Select.Item value="current">当前会话的项目</Select.Item>
+                          <Select.Item value="projectless">不带项目</Select.Item>
+                        </Select.Content>
+                      </Select.Root>
+                    </Flex>
                     <Separator size="4" />
                     <Setting id="showForceReloadSkills" title="在本地聊天中显示技能重载命令" detail="从 Codex 的“操作”菜单选择“强制重新加载技能”，重新读取当前工作目录的技能。" checked={preferences?.showForceReloadSkills ?? false} disabled={!state || savingPreference} onChange={enabled => void savePreference("showForceReloadSkills", enabled)} />
                     <Separator size="4" />

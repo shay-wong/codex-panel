@@ -751,12 +751,92 @@ pub fn settings_presentation(source: &str) -> Result<Option<String>, ApiError> {
     )?))
 }
 
+// 新版 Codex 会在未指定目标时提前返回，跳过下方的当前会话项目选择器。
+// 只改这个分支的条件，让原生代码继续处理本地、远程项目和无项目会话。
+fn current_chat_project(ast: &Ast, mode: &str) -> Result<Edit, ApiError> {
+    let selector = unique(
+        ast.all(ast.root, |id| {
+            ast.kind(id) == "ObjectExpression"
+                && [
+                    "canStartProjectlessChat",
+                    "currentThreadKey",
+                    "localProjectActionsEnabled",
+                ]
+                .iter()
+                .all(|name| ast.property(id, name).is_some())
+        }),
+        "Unsupported current thread project selector",
+    )?;
+    let target = ast
+        .parent(selector)
+        .filter(|id| ast.kind(*id) == "CallExpression")
+        .and_then(|id| ast.parent(id))
+        .filter(|id| ast.field(*id, "operator") == "??")
+        .and_then(|choice| ast.child(choice, "left"))
+        .ok_or_else(|| ApiError::new(422, "NATIVE_CONTRACT", "Missing new-chat target"))?;
+    let owner = ast.enclosing(target, |id| ast.is_function(id)).unwrap();
+    let branch = unique(
+        ast.all(owner, |id| {
+            if ast.kind(id) != "IfStatement"
+                || ast.start(id) >= ast.start(target)
+                || ast.enclosing(id, |id| ast.is_function(id)) != Some(owner)
+            {
+                return false;
+            }
+            let test = ast.unwrap(ast.child(id, "test").unwrap());
+            let body = ast.child(id, "consequent").unwrap();
+            ast.field(test, "operator") == "&&"
+                && !ast
+                    .all(test, |id| ast.field(id, "value") == "codex")
+                    .is_empty()
+                && !ast.all(test, |id| ast.same_binding(id, target)).is_empty()
+                && ast.text(body).contains("onNavigate")
+                && ast.text(body).contains("startNewConversation")
+        }),
+        "Unsupported new-chat project selection",
+    )?;
+    let test = ast.unwrap(ast.child(branch, "test").unwrap());
+    let body = ast.child(branch, "consequent").unwrap();
+    let options = ast
+        .child(body, "argument")
+        .map(|id| ast.unwrap(id))
+        .filter(|call| {
+            ast.kind(*call) == "CallExpression"
+                && ast.child(*call, "callee").is_some_and(|callee| {
+                    ast.name(ast.unwrap(callee)).as_deref() == Some("startNewConversation")
+                })
+        })
+        .and_then(|call| ast.array(call, "arguments").get(1).copied())
+        .filter(|id| ast.kind(*id) == "Identifier")
+        .ok_or_else(|| ApiError::new(422, "NATIVE_CONTRACT", "Missing new-chat options"))?;
+    Ok(Edit {
+        start: ast.start(test),
+        end: ast.end(test),
+        text: format!(
+            r#"({})&&({mode}!=="current"||{}.sidebarProjectChat)"#,
+            ast.text(test),
+            ast.text(options)
+        ),
+    })
+}
+
 pub fn projectless_chat(source: &str) -> Result<Option<String>, ApiError> {
     if !source.contains("canStartProjectlessChat") && !source.contains("startNewConversation") {
         return Ok(None);
     }
     let ast = Ast::parse(source, true)?;
-    let enabled = "globalThis.__codexPanelProjectlessChatV1__?.getSnapshot()===true";
+    let mode = "globalThis.__codexPanelNewChatProjectV1__?.getSnapshot()";
+    if source.contains("canStartProjectlessChat")
+        && source.contains("startNewConversation")
+        && source.contains("sidebarProjectChat")
+        && source.contains("onNavigate")
+    {
+        return Ok(Some(edits(
+            source,
+            vec![current_chat_project(&ast, mode)?],
+        )?));
+    }
+    let enabled = format!("{mode}===\"projectless\"");
     let selectors = ast.all(ast.root, |id| {
         ast.kind(id) == "ObjectPattern" && ast.property(id, "canStartProjectlessChat").is_some()
     });
@@ -791,9 +871,10 @@ pub fn projectless_chat(source: &str) -> Result<Option<String>, ApiError> {
                 return false;
             };
             ast.kind(value) == "ObjectExpression"
-                && ast
-                    .property_value(value, "assignment")
-                    .is_some_and(|id| ast.field(ast.unwrap(id), "value").is_null())
+                && ast.property_value(value, "assignment").is_some_and(|id| {
+                    let id = ast.unwrap(id);
+                    ast.kind(id) == "Literal" && ast.field(id, "value").is_null()
+                })
                 && ast
                     .property_value(value, "kind")
                     .is_some_and(|id| ast.field(ast.unwrap(id), "value") == "projectless")

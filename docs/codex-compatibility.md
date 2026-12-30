@@ -1,12 +1,18 @@
 # Codex compatibility, 2026-09-30
 
-## New chats outside projects
+## Default project for new chats
 
-The optional **Preferences → Chat → 新聊天默认不带项目** setting is off by default. Enable it to make ordinary **New chat** actions, including those in **Recent**, start without inheriting the current project's association. Use the new-chat action inside a specific project when the new chat should belong to that project. Turning the switch off restores Codex's native selection behavior. Existing chats and their project assignments are not changed.
+In **Preferences → Chat → 新聊天默认项目**, choose how ordinary **New chat** actions and the new-chat shortcut select a project. If you last selected project A, then opened a conversation in B, the next chat starts as follows.
 
-The adapter covers the native default-target selector and the common new-chat action. Explicit project targets stay on the native project-creation path. Panel can load the cached adapter on Codex startup. Once loaded, switching this preference applies immediately to the next new chat. Keep Panel connected for preference synchronization.
+| Setting | Project in the new chat |
+| --- | --- |
+| 沿用上次项目 (default) | A, following the current Codex default |
+| 当前会话的项目 | B, using the native project lookup for the active conversation |
+| 不带项目 | No project |
 
-Verification covers native action fixtures for the switch on and off, explicit local/remote project targets, retained navigation parameters, launcher controls and persisted preferences. The current native build (26.1111.21308 / 27194) prepares both target modules successfully. An isolated App with temporary data remains on the startup loader, so the complete click-and-create flow is still unverified; fixture execution is not installed-App acceptance. See the [capability index](fork-capabilities.md#new-chats-outside-projects).
+The **+** next to a project always uses that project. Existing chats keep their assignments. The second option lets Codex handle local and remote projects and conversations without a project. When there is no current thread to inspect, it uses the native selection. The old switch maps to **不带项目** when enabled and **沿用上次项目** otherwise. Keep Panel connected while changing the setting. After synchronization, your selection applies to the next new chat.
+
+On Codex 26.1218.102019 (build 49173), global new-chat actions normally skip the current-thread lookup. The second option lets the native action reach that lookup. Isolated replay used the packaged dispatcher, selector and creation actions with simulated projects. It did not create a conversation in the installed app. See the [capability index](fork-capabilities.md#default-project-for-new-chats).
 
 ## Release baseline
 

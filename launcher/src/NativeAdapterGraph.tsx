@@ -16,7 +16,7 @@ export type NativeAdapterGraphProps = {
 
 const featureLabels: Record<string, string> = {
   quota: "API 发送限制", ultrafast: "Ultrafast", dot: "Dot 入口", tabs: "会话菜单",
-  queue: "排队消息", pets: "宠物", projectlessChat: "无项目聊天",
+  queue: "排队消息", pets: "宠物", projectlessChat: "新聊天默认项目",
   repositoryBranchPrefix: "仓库分支前缀", nativeUpdate: "Codex 更新", nativeServices: "原生服务",
   settingsPresentation: "设置界面", sidebarLayout: "侧边栏布局", summaryLayout: "摘要布局", sidebarEntry: "任务面板入口", recommendedModelTiers: "推荐档位",
   taskPanel: "任务面板功能", terminal: "底部终端", forceReloadSkills: "技能重载命令",

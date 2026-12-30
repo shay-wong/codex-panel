@@ -787,7 +787,7 @@ fn adapter_label(feature: &str) -> &str {
         "tabs" => "会话菜单",
         "queue" => "排队消息",
         "pets" => "宠物动画",
-        "projectlessChat" => "无项目聊天",
+        "projectlessChat" => "新聊天默认项目",
         "repositoryBranchPrefix" => "仓库分支前缀",
         "settingsPresentation" => "设置界面",
         "sidebarLayout" => "侧边栏布局",

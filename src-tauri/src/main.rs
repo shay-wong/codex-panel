@@ -272,6 +272,15 @@ enum UsageAnimationMode {
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+enum NewChatProjectMode {
+    #[default]
+    System,
+    Current,
+    Projectless,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 enum NativeSettingsMode {
     #[default]
     System,
@@ -359,7 +368,7 @@ struct LauncherPreferences {
     #[serde(default)]
     shared_session_backend: bool,
     #[serde(default)]
-    default_projectless_chat: bool,
+    new_chat_project_mode: NewChatProjectMode,
     #[serde(default)]
     show_force_reload_skills: bool,
     #[serde(default)]
@@ -408,7 +417,7 @@ impl Default for LauncherPreferences {
             #[cfg(target_os = "macos")]
             codex_automatic_checks_before_block: None,
             shared_session_backend: false,
-            default_projectless_chat: false,
+            new_chat_project_mode: NewChatProjectMode::System,
             show_force_reload_skills: false,
             native_settings_mode: NativeSettingsMode::System,
             native_sidebar_layout: NativeSidebarLayout::System,
@@ -726,7 +735,13 @@ impl LauncherState {
 
 fn read_preferences(path: &Path) -> Result<LauncherPreferences, String> {
     match fs::read(path) {
-        Ok(content) => serde_json::from_slice(&content).map_err(|error| error.to_string()),
+        Ok(content) => {
+            let mut saved: serde_json::Value = serde_json::from_slice(&content).map_err(|error| error.to_string())?;
+            if saved.get("newChatProjectMode").is_none() && saved["defaultProjectlessChat"] == true {
+                saved["newChatProjectMode"] = "projectless".into();
+            }
+            serde_json::from_value(saved).map_err(|error| error.to_string())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(LauncherPreferences::default())
         }
@@ -3746,7 +3761,7 @@ async fn set_launcher_preference(
     enabled: bool,
     update_model_discovery: Option<bool>,
 ) -> Result<LauncherPreferences, String> {
-    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "defaultProjectlessChat" | "showForceReloadSkills" | "petSounds") {
+    if !matches!(key.as_str(), "autoConnectCodex" | "autoOpenPanel" | "autoDownloadUpdates" | "hideUsageBanner" | "showThreadUsage" | "threadUsageAboveComposer" | "usageDotMatrix" | "customProviderQuotaFix" | "customProviderUltrafast" | "showCustomProviderDot" | "disableCodexAutoUpdate" | "disableCodexAutoUpdateCheck" | "sharedSessionBackend" | "showForceReloadSkills" | "petSounds") {
         return Err("未知的偏好设置".to_string());
     }
     #[cfg(target_os = "windows")]
@@ -3801,7 +3816,6 @@ async fn set_launcher_preference(
         "disableCodexAutoUpdate" => preferences.disable_codex_auto_update = enabled,
         "disableCodexAutoUpdateCheck" => preferences.disable_codex_auto_update_check = enabled,
         "sharedSessionBackend" => preferences.shared_session_backend = enabled,
-        "defaultProjectlessChat" => preferences.default_projectless_chat = enabled,
         "showForceReloadSkills" => preferences.show_force_reload_skills = enabled,
         "petSounds" => preferences.pet_sounds = enabled,
         _ => unreachable!(),
@@ -3843,6 +3857,14 @@ fn set_usage_animation_mode(
     update_preferences(&state, |preferences| {
         preferences.usage_animation_mode = mode;
     })
+}
+
+#[tauri::command]
+fn set_new_chat_project_mode(
+    state: State<'_, Arc<LauncherState>>,
+    mode: NewChatProjectMode,
+) -> Result<LauncherPreferences, String> {
+    update_preferences(&state, |preferences| preferences.new_chat_project_mode = mode)
 }
 
 #[tauri::command]
@@ -4465,6 +4487,7 @@ fn main() {
             copy_shared_cli_command,
             set_usage_animation_speeds,
             set_usage_animation_mode,
+            set_new_chat_project_mode,
             set_native_settings_mode,
             set_native_sidebar_layout,
             set_native_summary_layout,
@@ -5087,7 +5110,7 @@ mod tests {
             cfg!(any(target_os = "macos", target_os = "windows"))
         );
         assert!(!preferences.shared_session_backend);
-        assert!(!preferences.default_projectless_chat);
+        assert!(matches!(preferences.new_chat_project_mode, super::NewChatProjectMode::System));
         assert!(matches!(preferences.native_settings_mode, super::NativeSettingsMode::System));
         assert!(preferences.pet_sounds);
         let logical = tauri::PhysicalSize::new(1920, 1440).to_logical::<f64>(2.0);
@@ -5096,7 +5119,7 @@ mod tests {
         preferences.auto_download_updates = false;
         preferences.disable_codex_auto_update = false;
         preferences.shared_session_backend = true;
-        preferences.default_projectless_chat = true;
+        preferences.new_chat_project_mode = super::NewChatProjectMode::Current;
         preferences.native_settings_mode = super::NativeSettingsMode::Dialog;
         preferences.pet_sounds = false;
         super::write_preferences(&path, &preferences).unwrap();
@@ -5108,7 +5131,7 @@ mod tests {
         assert!(!restored.auto_download_updates);
         assert!(!restored.disable_codex_auto_update);
         assert!(restored.shared_session_backend);
-        assert!(restored.default_projectless_chat);
+        assert!(matches!(restored.new_chat_project_mode, super::NewChatProjectMode::Current));
         assert!(matches!(restored.native_settings_mode, super::NativeSettingsMode::Dialog));
         assert!(!restored.pet_sounds);
         assert!(!super::LauncherWindowSize { width: 0.0, height: 0.0 }.valid());

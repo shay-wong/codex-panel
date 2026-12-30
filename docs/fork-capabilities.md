@@ -12,9 +12,11 @@ Official macOS and Windows packages use the GitHub Actions release run number. A
 
 macOS 和 Windows 正式包使用 GitHub Actions 的发布运行编号，同一次运行重试共用该编号。本地包和正式包均在「关于」及启动日志显示构建号，macOS 同时写入 `CFBundleVersion`。正式版本与更新排序使用发布标签。
 
-## New chats outside projects
+## Default project for new chats
 
-**Preferences → Chat → 新聊天默认不带项目** is off by default. When enabled, ordinary new-chat actions and creation from **Recent** start without a project. Creating a chat inside a specific project still keeps that project. It does not change existing chats or explicit project choices. Panel can load the cached adapter on Codex startup. Once loaded, switch changes affect the next new chat immediately. See [configuration and verification](codex-compatibility.md#new-chats-outside-projects).
+Open **Preferences → Chat → 新聊天默认项目**. Choose **沿用上次项目** to keep the last project you selected (default), **当前会话的项目** to use the project of the chat you are viewing, or **不带项目** to start without one. After Panel syncs this preference, it applies to the next ordinary new chat, including the new-chat shortcut. A project’s **+** always opens a chat in that project. Existing chats are unchanged. If you enabled the old switch, Panel keeps **不带项目** selected. [Selection example and verification](codex-compatibility.md#default-project-for-new-chats)
+
+打开 **偏好设置 → 聊天 → 新聊天默认项目**。默认「沿用上次项目」，旧开关开启时保留「不带项目」。如果上次选了 A，之后打开 B 的会话，选择「当前会话的项目」会让下一次新聊天使用 B。没有当前会话可供判断时，沿用 Codex 的原生选择。保持 Panel 连接，设置同步后适用于普通新聊天及其快捷键。从项目旁的「＋」新建时始终使用该项目，已有聊天的归属不变。
 
 ## Reload skills in local chats
 

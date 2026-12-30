@@ -113,7 +113,7 @@ it("keeps launcher feedback, live status and global preferences working through 
       updateMessage: "尚未检查更新。", updateNotes: null, updateAvailable: false, updateReady: false, codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false,
       appPath: "/disposable/Codex.app",
     },
-    preferences: { defaultProjectlessChat: false, showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" },
+    preferences: { newChatProjectMode: "system", showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" },
     autostart: true, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log",
   };
   let statusListener!: (event: { payload: LauncherSnapshot }) => void;
@@ -160,6 +160,10 @@ it("keeps launcher feedback, live status and global preferences working through 
         if (args.enabled) current.snapshot.codexUpdateMessage = "自动检查已关闭，可手动检查更新。";
       }
       return { ...current.preferences };
+    }
+    if (command === "set_new_chat_project_mode") {
+      current.preferences = { ...current.preferences, newChatProjectMode: args?.mode as LauncherPreferences["newChatProjectMode"] };
+      return current.preferences;
     }
     if (command === "set_usage_animation_mode") {
       current.preferences = { ...current.preferences, usageAnimationMode: args?.mode as "smooth" | "morph" };
@@ -584,13 +588,18 @@ it("keeps launcher feedback, live status and global preferences working through 
   await click(screen.getByRole("switch", { name: "启动时连接 Codex" }));
   expect(reopenedAutoOpen.disabled).toBe(false);
   selectTab("聊天");
-  const projectless = screen.getByRole("switch", { name: "新聊天默认不带项目" });
-  expect(projectless.getAttribute("aria-checked")).toBe("false");
-  await click(projectless);
-  expect(invoke).toHaveBeenCalledWith("set_launcher_preference", { key: "defaultProjectlessChat", enabled: true });
-  expect(projectless.getAttribute("aria-checked")).toBe("true");
-  await click(projectless);
-  expect(projectless.getAttribute("aria-checked")).toBe("false");
+  const projectMode = screen.getByRole("combobox", { name: "新聊天默认项目" });
+  expect(projectMode.textContent).toBe("沿用上次项目");
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => {};
+  try {
+    for (const [mode, label] of [["current", "当前会话的项目"], ["projectless", "不带项目"], ["system", "沿用上次项目"]]) {
+      fireEvent.keyDown(projectMode, { key: "Enter" });
+      await click(screen.getByRole("option", { name: label }));
+      expect(invoke).toHaveBeenCalledWith("set_new_chat_project_mode", { mode });
+      expect(projectMode.textContent).toBe(label);
+    }
+  } finally { HTMLElement.prototype.scrollIntoView = scrollIntoView; }
   selectTab("模型与高级");
   const sharedSession = screen.getByRole("switch", { name: "App 与 CLI 共享会话" });
   expect(sharedSession.getAttribute("aria-checked")).toBe("false");
@@ -606,7 +615,7 @@ it("keeps launcher feedback, live status and global preferences working through 
   expect(button("copySharedCliCommand")).toBeNull();
   selectTab("聊天");
   await click(screen.getByRole("switch", { name: "隐藏额度耗尽提示" }));
-  expect(current.preferences).toEqual({ defaultProjectlessChat: false, showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: true, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" });
+  expect(current.preferences).toEqual({ newChatProjectMode: "system", showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: true, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" });
   selectTab("模型与高级");
   const quotaFix = screen.getByRole("switch", { name: "移除账号额度不足时 API 发送限制" });
   const restartCount = invoke.mock.calls.filter(([command]) => command === "reconnect_codex").length;
@@ -789,7 +798,7 @@ it("opens pets from its own navigation page and refreshes the real selection whe
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const state: LauncherState = {
     snapshot: { phase: "running", version: "test", message: "Ready", childPid: 1, embeddedVisible: true, threadTabsPhase: "ready", threadTabsMessage: "", nativeAdaptersPhase: "ready", nativeAdaptersMessage: "", nativeAdaptersFeatures: [], openRequestPending: false, updateMessage: "", updateNotes: null, updateAvailable: false, updateReady: false, codexUpdateReady: false, codexUpdateAvailable: false, codexUpdateDownloading: false, codexUpdatePhase: "", codexUpdateMessage: "", codexUpdateChecking: false, appPath: "/disposable/Codex.app" },
-    preferences: { defaultProjectlessChat: false, showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" },
+    preferences: { newChatProjectMode: "system", showForceReloadSkills: false, sharedSessionBackend: false, autoConnectCodex: true, autoOpenPanel: true, autoDownloadUpdates: true, hideUsageBanner: false, showThreadUsage: true, threadUsageAboveComposer: false, usageDotMatrix: true, usageAnimationMode: "smooth", usageAnimationMinSpeed: 5, usageAnimationMaxSpeed: 40, customProviderQuotaFix: false, customProviderUltrafast: false, showCustomProviderDot: false, disableCodexAutoUpdate: false, disableCodexAutoUpdateCheck: false, petSounds: true, nativeSettingsMode: "system", nativeSidebarLayout: "system", nativeSummaryLayout: "system", terminalLayout: "bottom" },
     autostart: false, dataDirectory: "/disposable/panel-data", logPath: "/disposable/panel.log",
   };
   let selected: string | null = "panel-lumi";

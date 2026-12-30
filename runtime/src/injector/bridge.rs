@@ -230,7 +230,8 @@ pub async fn post_heartbeat(
         "usageAnimationMinSpeed":preferences.get("usageAnimationMinSpeed").cloned().unwrap_or(json!(5)),
         "usageAnimationMaxSpeed":preferences.get("usageAnimationMaxSpeed").cloned().unwrap_or(json!(40)),
         "customProviderQuotaFix":preferences["customProviderQuotaFix"]==true,"customProviderUltrafast":preferences["customProviderUltrafast"]==true,
-        "showCustomProviderDot":preferences["showCustomProviderDot"]==true,"defaultProjectlessChat":preferences["defaultProjectlessChat"]==true,
+        "showCustomProviderDot":preferences["showCustomProviderDot"]==true,
+        "newChatProjectMode":preferences["newChatProjectMode"].as_str().unwrap_or("system"),
         "showForceReloadSkills":preferences["showForceReloadSkills"]==true,
         "nativeSettingsMode":"system","nativeSidebarLayout":"system","terminalLayout":"bottom",
         "nativeSummaryLayout":if preferences["nativeSummaryLayout"]=="floating" {"floating"} else {"system"}});

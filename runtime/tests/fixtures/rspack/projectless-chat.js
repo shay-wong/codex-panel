@@ -10,7 +10,7 @@ function execute(source, modules, enabled) {
     Object.assign(target, values);
   };
   vm.runInNewContext(`(${source})`, {
-    __codexPanelProjectlessChatV1__: { getSnapshot: () => enabled.value },
+    __codexPanelNewChatProjectV1__: { getSnapshot: () => enabled.value ? 'projectless' : 'system' },
   })({}, exports, load);
   return exports;
 }
