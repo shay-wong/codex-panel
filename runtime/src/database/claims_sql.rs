@@ -29,7 +29,7 @@ pub(super) const ENQUEUE_AUTHORIZED_JIRA_CLAIMS: &[&str] = &[
       WHERE jira.status = 'in_progress' AND jira.archived_at IS NULL
     "###,
     r###"
-      SELECT linked.task_id
+      SELECT linked.task_id, linked.jira_task_id
       FROM jira_task_links AS linked
       JOIN tasks AS issues ON issues.id = linked.task_id
       JOIN tasks AS jira ON jira.id = linked.jira_task_id

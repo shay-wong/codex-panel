@@ -90,7 +90,32 @@ fn prompt(context: &Value, review: bool, workflow: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    [if review{"Jira 内容或关联仓库已经变化，请重新复核规划。"}else{"请规划下面这个 Jira 需求。"}.to_owned(),String::new(),format!("Jira: {}",jira["externalKey"].as_str().or_else(||jira["identifier"].as_str()).unwrap_or("")),format!("标题: {}",jira["title"].as_str().unwrap_or("")),format!("优先级: {}",jira["priority"].as_str().unwrap_or("")),"描述与需求链接:".into(),jira["description"].as_str().filter(|s|!s.is_empty()).unwrap_or("（无描述）").into(),String::new(),"关联仓库:".into(),repositories,"仓库自动关联：通过 panelctl jira repositories list 查询候选；阅读最新 Jira 描述、评论、附件和已有规划，并结合候选项目 README、相关仓库文档或代码判断，可关联多个仓库。证据明确时按 Manage Panel 的仓库自动关联步骤保存并说明理由，有歧义才询问具体分歧；保留已有手动关联，不依据当前目录或名称猜测。原生 Plan 模式先形成判断，退出只读模式后保存。关联不启动执行、不发布 tickets。".into(),String::new(),"必须保留并纳入新计划约束的已开始成果:".into(),if preserved.is_empty(){"- 无".into()}else{preserved},String::new(),workflow["prompt"].as_str().unwrap_or("").into(),notice(workflow),"Panel 固定规则：".into(),workflow["rules"].as_str().unwrap_or("").into(),format!("Jira planning 命令使用的 Jira 标识固定为 {}。",jira["id"].as_str().unwrap_or(""))].join("\n")
+    let instruction = if context["plan"]["needsReview"] == true {
+        let changes = values(&context["plan"]["changedFields"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|field| match field {
+                "title" => "标题",
+                "description" => "描述（含需求链接）",
+                "priority" => "优先级",
+                "labels" => "标签",
+                "projectIds" => "关联仓库",
+                _ => field,
+            })
+            .collect::<Vec<_>>()
+            .join("、");
+        let interrupted = if context["plan"]["status"] == "publishing" {
+            "上次发布未完成。只有原 Spec 和原执行单清单仍适用时才能确认，续发时必须沿用原清单。"
+        } else {
+            ""
+        };
+        format!("Jira 的{changes}已变化。请用 panelctl jira planning get 读取最新需求和已有 Spec，核对变更对规划和执行单的影响。{interrupted}用户确认后，退出只读模式，用 jira planning save 的 --if-version 指定规划版本，并用 --reviewed-jira-version 指定已复核的 Jira 版本。若版本又有变化，先重新核对。发布执行单仍需单独确认。")
+    } else if review {
+        "请根据最新 Jira 需求和已有成果重新规划。".to_owned()
+    } else {
+        "请规划下面这个 Jira 需求。".to_owned()
+    };
+    [instruction,String::new(),format!("Jira: {}",jira["externalKey"].as_str().or_else(||jira["identifier"].as_str()).unwrap_or("")),format!("标题: {}",jira["title"].as_str().unwrap_or("")),format!("优先级: {}",jira["priority"].as_str().unwrap_or("")),"描述与需求链接:".into(),jira["description"].as_str().filter(|s|!s.is_empty()).unwrap_or("（无描述）").into(),String::new(),"关联仓库:".into(),repositories,"仓库自动关联：通过 panelctl jira repositories list 查询候选；阅读最新 Jira 描述、评论、附件和已有规划，并结合候选项目 README、相关仓库文档或代码判断，可关联多个仓库。证据明确时按 Manage Panel 的仓库自动关联步骤保存并说明理由，有歧义才询问具体分歧；保留已有手动关联，不依据当前目录或名称猜测。原生 Plan 模式先形成判断，退出只读模式后保存。关联不启动执行、不发布 tickets。".into(),String::new(),"必须保留并纳入新计划约束的已开始成果:".into(),if preserved.is_empty(){"- 无".into()}else{preserved},String::new(),workflow["prompt"].as_str().unwrap_or("").into(),notice(workflow),"Panel 固定规则：".into(),workflow["rules"].as_str().unwrap_or("").into(),format!("Jira planning 命令使用的 Jira 标识固定为 {}。",jira["id"].as_str().unwrap_or(""))].join("\n")
 }
 fn notice(workflow: &Value) -> String {
     let missing = values(&workflow["missing"]);
@@ -162,7 +187,7 @@ pub async fn start(
         planning_project(&context, selected)?
     };
     assert_thread_reuse(state, &context, &thread, thread_id, &target, reuse)?;
-    let shared = if reuse {
+    let composer_workflow = if reuse {
         Some(routes::workflow(state, &target, "planning").await?)
     } else {
         None
@@ -184,8 +209,12 @@ pub async fn start(
         state.db("markJiraPlanPrompted", &[json!(id)])?;
     }
     let mut result = json!({"context":state.db("getJiraContext",&[json!(id)])?});
-    if let Some(workflow) = shared {
-        result["composerText"]=json!(format!("{}\n\n这是共享规划会话。分别使用每个 Jira ID 保存 Spec 和发布 tickets，不要把当前 Jira 的结果写入其他 Jira。",prompt(&context,!context["plan"].is_null(),&workflow)));
+    if let Some(workflow) = composer_workflow {
+        let mut draft = prompt(&result["context"], !context["plan"].is_null(), &workflow);
+        if result["context"]["sharedPlanningJira"].as_array().is_some_and(|group| group.len() > 1) {
+            draft.push_str("\n\n这是共享规划会话。分别使用每个 Jira ID 保存 Spec 和发布 tickets，不要把当前 Jira 的结果写入其他 Jira。");
+        }
+        result["composerText"] = json!(draft);
         result["skills"] = workflow["skills"].clone();
         result["collaborationMode"] = json!(if workflow["mode"] == "default" {
             "plan"
@@ -224,6 +253,16 @@ fn assert_thread_reuse(
         ));
     }
     Ok(())
+}
+
+pub(super) fn emit_plan_update(state: &AppState, context: &Value) {
+    let jira = &context["jira"];
+    let linked: Vec<_> = context["issues"].as_array().into_iter().flatten()
+        .map(|issue| &issue["id"]).collect();
+    state.emit(
+        "task.jira.updated",
+        json!({"taskId":jira["id"], "task":jira, "linkedIssueIds":linked}),
+    );
 }
 
 pub fn publish(
@@ -342,11 +381,9 @@ pub fn publish(
         ],
     )?;
     let plan = state.db("finishJiraPlanPublish", &[json!(id), json!(publication)])?;
-    state.emit(
-        "task.jira.updated",
-        json!({"taskId":id,"task":state.db("getTask",&[json!(id)])?}),
-    );
-    Ok(json!({"context":state.db("getJiraContext",&[json!(id)])?,"plan":plan}))
+    let context = state.db("getJiraContext", &[json!(id)])?;
+    emit_plan_update(state, &context);
+    Ok(json!({"context":context,"plan":plan}))
 }
 
 pub fn validate_manifest(manifest: &Value) -> Result<(), ApiError> {

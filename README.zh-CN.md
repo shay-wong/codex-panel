@@ -139,6 +139,8 @@ Jira 会话绑定、规划初始化和聊天模型选择统一使用分页模型
 
 显式绑定 Jira 会话时会补建缺失的规划记录，让同一会话可以继续保存 Spec 和发布 tickets；已有规划保持不变。参见 [Jira 规划](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues)。
 
+Jira 需求或关联仓库变化后，可在 **管理 Jira 关联 → 规划 → Spec** 查看变更字段。如果原方案仍适用，点击 **确认当前 Spec 仍适用**。也可用 `panelctl jira planning save` 确认复核。发布执行单需要另行确认。
+
 [English](README.md) | [Fork 能力（英文）](docs/fork-capabilities.md) | [更新日志](CHANGELOG.md)
 
 一个本地优先的 Issue 看板，可在浏览器中运行，也可以通过独立 CDP 启动器或注入脚本嵌入 Codex。React UI 与随附 Codex Skill 使用的 `panelctl` CLI 共用同一套 HTTP API。

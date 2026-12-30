@@ -155,6 +155,13 @@ impl Database {
     fn ready_claims(&self, at: &Value) -> Result<Value, ApiError> {
         let mut values = Vec::new();
         for row in self.all(sql::LIST_READY_CLAIMS[0], &[at.clone()])? {
+            // 需求可能在排队后变更。暂停的执行单留在原队列中，不交给 Codex 自动发送。
+            if let Err(error) = self.assert_issue_execution_allowed(&row["task_id"]) {
+                if error.status == 409 && error.code.starts_with("JIRA_") {
+                    continue;
+                }
+                return Err(error);
+            }
             let task = self.get_task(&row["task_id"])?;
             let claim = self.claim_item(&row["task_id"])?;
             if matches!(text(&claim["source"]), "scan" | "jira")
@@ -167,16 +174,21 @@ impl Database {
         Ok(json!(values))
     }
     fn enqueue_authorized_jira_claims(&self) -> Result<Value, ApiError> {
+        let mut authorized = HashSet::new();
         for row in self.all(sql::ENQUEUE_AUTHORIZED_JIRA_CLAIMS[0], &[])? {
             let jira = &row["jira_task_id"];
             if self.jira_lifecycle(jira)?["pending"].is_null()
-                && !truth(&self.jira_plan(jira)?["needsReview"])
+                && !truth(&self.jira_plan_status(jira)?["executionPaused"])
             {
                 self.release_jira_frontier(jira, &json!([]), &now())?;
+                authorized.insert(text(jira).to_owned());
             }
         }
         let mut queued = Vec::new();
         for row in self.all(sql::ENQUEUE_AUTHORIZED_JIRA_CLAIMS[1], &[])? {
+            if !authorized.contains(text(&row["jira_task_id"])) {
+                continue;
+            }
             let task = self.get_task(&row["task_id"])?;
             if blocks_automatic_claim(&task["labels"]) {
                 continue;

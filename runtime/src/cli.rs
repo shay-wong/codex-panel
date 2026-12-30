@@ -1074,6 +1074,9 @@ async fn execute(p: &Parsed, api: &Api) -> Result<Value> {
             let action = p.operand(0)?;
             let id = p.operand(1)?;
             let jira = p.resource == "jira";
+            if p.has("reviewed-jira-version") && action != "save" {
+                return Err(usage("--reviewed-jira-version is only valid for jira planning save"));
+            }
             if action == "get" {
                 if p.has("spec-file") || p.has("tickets-file") || p.has("if-version") {
                     return Err(usage("planning get does not accept write options"));
@@ -1096,6 +1099,11 @@ async fn execute(p: &Parsed, api: &Api) -> Result<Value> {
                     if p.has("tickets-file") {
                         return Err(usage("planning save does not accept --tickets-file"));
                     }
+                    let mut body = json!({"version":v,"spec":file_text(p.require("spec-file")?)?});
+                    if let Some(reviewed) = p.get("reviewed-jira-version") {
+                        body["reviewedJiraVersion"] = json!(version(reviewed, false)
+                            .map_err(|_| usage("--reviewed-jira-version must be a positive integer"))?);
+                    }
                     api.request(
                         "PUT",
                         &format!(
@@ -1103,7 +1111,7 @@ async fn execute(p: &Parsed, api: &Api) -> Result<Value> {
                             task(id),
                             if jira { "jira-planning" } else { "planning" }
                         ),
-                        Some(json!({"version":v,"spec":file_text(p.require("spec-file")?)?})),
+                        Some(body),
                     )
                     .await
                 }

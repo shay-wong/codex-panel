@@ -610,6 +610,8 @@ export interface JiraPlan {
   status: "planning" | "review" | "publishing" | "published";
   spec: string;
   needsReview: boolean;
+  changedFields: Array<"title" | "description" | "priority" | "labels" | "projectIds">;
+  executionPaused: boolean;
   promptedAt: string | null;
   publication: number;
   version: number;

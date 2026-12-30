@@ -48,6 +48,18 @@ impl Database {
         )
     }
 
+    fn jira_plan_changed_fields(&self, plan: &Value, task: &Value) -> Result<Vec<String>, ApiError> {
+        let previous: Value = serde_json::from_str(text(&plan["source_snapshot"]))?;
+        let current = self.jira_source_snapshot(task)?;
+        Ok(current
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|key| previous.get(*key) != current.get(*key))
+            .cloned()
+            .collect())
+    }
+
     fn jira_plan_items(&self, id: &Value, publication: &Value) -> Result<Value, ApiError> {
         if !truth(publication) {
             return Ok(json!([]));
@@ -74,19 +86,28 @@ impl Database {
         Ok(json!(items))
     }
 
-    pub(super) fn jira_plan(&self, id: &Value) -> Result<Value, ApiError> {
+    pub(super) fn jira_plan_status(&self, id: &Value) -> Result<Value, ApiError> {
         let row = self.get(q::GET_JIRA_PLAN[0], &[id.clone()])?;
         if row.is_null() {
             return Ok(Value::Null);
         }
-        let task = self.require_task(id)?;
+        let task = self.require_task_record(id)?;
         let mut result=fields(&row,"thread_id status spec prompted_at publication version published_at created_at updated_at");
-        let snapshot: Value = serde_json::from_str(text(&row["source_snapshot"]))?;
-        result["needsReview"] = json!(
-            snapshot != self.jira_source_snapshot(&task)?
+        let changed = self.jira_plan_changed_fields(&row, &task)?;
+        result["needsReview"] = json!(!changed.is_empty());
+        result["changedFields"] = json!(changed);
+        result["executionPaused"] = json!(
+            !changed.is_empty()
                 || (row["publication"].as_i64().unwrap_or(0) > 0 && row["status"] != "published")
         );
-        result["items"] = self.jira_plan_items(id, &row["publication"])?;
+        Ok(result)
+    }
+
+    pub(super) fn jira_plan(&self, id: &Value) -> Result<Value, ApiError> {
+        let mut result = self.jira_plan_status(id)?;
+        if !result.is_null() {
+            result["items"] = self.jira_plan_items(id, &result["publication"])?;
+        }
         Ok(result)
     }
 
@@ -277,7 +298,7 @@ impl Database {
         Ok(())
     }
 
-    fn assert_issue_execution_allowed(&self, id: &Value) -> Result<(), ApiError> {
+    pub(super) fn assert_issue_execution_allowed(&self, id: &Value) -> Result<(), ApiError> {
         if !truth(id) {
             return Ok(());
         }
@@ -298,6 +319,21 @@ impl Database {
                 "Return the linked Jira issue to in progress before continuing this issue",
             ));
         }
+        if matches!(text(&link["status"]), "todo" | "backlog") {
+            let plan = self.jira_plan_status(&link["jira_task_id"])?;
+            if truth(&plan["needsReview"]) {
+                return Err(conflict(
+                    "JIRA_PLAN_REVIEW_REQUIRED",
+                    "Review the changed Jira plan before starting this issue",
+                ).with_details(json!({"changedFields":plan["changedFields"]})));
+            }
+            if truth(&plan["executionPaused"]) {
+                return Err(conflict(
+                    "JIRA_PLAN_PUBLICATION_REQUIRED",
+                    "Finish publishing the revised Jira plan before starting this issue",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -306,17 +342,8 @@ impl Database {
         task: &Value,
         status: &Value,
     ) -> Result<(), ApiError> {
-        if status != "in_progress" {
-            return Ok(());
-        }
-        let id = record_id(task);
-        self.assert_issue_execution_allowed(&id)?;
-        let link = self.get(q::ASSERT_ISSUE_EXECUTION_ALLOWED[0], &[id])?;
-        if !link.is_null() && truth(&self.jira_plan(&link["jira_task_id"])?["needsReview"]) {
-            return Err(conflict(
-                "JIRA_PLAN_REVIEW_REQUIRED",
-                "Review the changed Jira plan before starting this issue",
-            ));
+        if status == "in_progress" {
+            self.assert_issue_execution_allowed(&record_id(task))?;
         }
         Ok(())
     }
@@ -421,7 +448,7 @@ impl Database {
             if truth(&lifecycle["reopened"]) {
                 return Ok(());
             }
-            let remaining = if truth(&self.jira_plan(id)?["needsReview"]) {
+            let remaining = if truth(&self.jira_plan_status(id)?["executionPaused"]) {
                 lifecycle["pausedIssueIds"].clone()
             } else {
                 self.release_jira_frontier(id, &lifecycle["pausedIssueIds"], timestamp)?
@@ -491,7 +518,6 @@ impl Database {
             ));
         }
         let row = self.get(q::BEGIN_JIRA_PLANNING[0], &[id.clone()])?;
-        let snapshot = self.jira_source_snapshot(&task)?;
         let timestamp = now();
         if row.is_null() {
             if !truth(thread) {
@@ -506,7 +532,7 @@ impl Database {
                     &[
                         id.clone(),
                         thread.clone(),
-                        json_text(&snapshot),
+                        json_text(&self.jira_source_snapshot(&task)?),
                         timestamp.clone(),
                         timestamp.clone(),
                     ],
@@ -526,16 +552,14 @@ impl Database {
                 "Planning requires an AI conversation",
             ));
         }
-        let existing: Value = serde_json::from_str(text(&row["source_snapshot"]))?;
-        let refresh = existing != snapshot || row["thread_id"] != thread;
-        if refresh {
+        // 打开或更换规划会话不表示用户已复核新版需求。
+        let changed_thread = row["thread_id"] != thread;
+        if changed_thread {
             self.transaction(|| {
                 self.run(
                     q::BEGIN_JIRA_PLANNING[3],
                     &[
                         thread.clone(),
-                        thread.clone(),
-                        json_text(&snapshot),
                         timestamp.clone(),
                         id.clone(),
                     ],
@@ -548,7 +572,7 @@ impl Database {
             })?;
         }
         let plan = self.jira_plan(id)?;
-        Ok(json!({"shouldPrompt":refresh||plan["promptedAt"].is_null(),"plan":plan}))
+        Ok(json!({"shouldPrompt":changed_thread,"plan":plan}))
     }
 
     pub(super) fn call_jira(
@@ -628,7 +652,7 @@ impl Database {
                     self.run(q::MARK_JIRA_PLAN_PROMPTED[0], &[t.clone(), t, a.clone()])?;
                     self.jira_plan(&a)
                 }
-                "saveJiraPlanSpec" => {
+                "saveJiraPlanSpec" => self.transaction(|| {
                     self.assert_jira_mutation_unlocked(&a, None, None)?;
                     let plan = self.get(q::SAVE_JIRA_PLAN_SPEC[0], &[a.clone()])?;
                     if plan.is_null() {
@@ -644,15 +668,24 @@ impl Database {
                             "Jira plan changed since it was read",
                         ));
                     }
-                    if plan["status"] == "publishing" {
+                    let reviewed = arg(args, 3);
+                    // 发布中断时只能复核原 Spec，保留当前发布批次和预留的执行单。
+                    if plan["status"] == "publishing" && (reviewed.is_null() || c != plan["spec"]) {
                         return Err(conflict(
                             "JIRA_PLAN_PUBLISHING",
                             "Finish the current publication before editing the spec",
                         ));
                     }
-                    self.run(q::SAVE_JIRA_PLAN_SPEC[1], &[c, now(), a.clone(), b])?;
+                    let snapshot = if reviewed.is_null() {
+                        plan["source_snapshot"].clone()
+                    } else {
+                        let task = self.require_task(&a)?;
+                        version(&task, &reviewed, "Jira issue")?;
+                        json_text(&self.jira_source_snapshot(&task)?)
+                    };
+                    self.run(q::SAVE_JIRA_PLAN_SPEC[1], &[c, snapshot, now(), a.clone(), b])?;
                     self.jira_plan(&a)
-                }
+                }),
                 "getTaskPlan" | "saveTaskPlanSpec" => {
                     let task = self.require_task(&a)?;
                     if task["source"] == "jira" {

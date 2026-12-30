@@ -39,18 +39,17 @@ impl Database {
                 "Save the Jira planning spec before publishing tickets",
             ));
         }
+        let changed = self.jira_plan_changed_fields(&plan, &task)?;
+        if !changed.is_empty() {
+            return Err(conflict(
+                "JIRA_PLAN_REVIEW_REQUIRED",
+                "Review the latest Jira changes before publishing. After approval, save the Spec with --reviewed-jira-version.",
+            ).with_details(json!({"changedFields":changed,"jiraVersion":task["version"],"planVersion":plan["version"]})));
+        }
         if !["review", "publishing"].contains(&text(&plan["status"])) {
             return Err(conflict(
                 "JIRA_PLAN_REVIEW_REQUIRED",
                 "Save the reviewed Jira spec before publishing tickets",
-            ));
-        }
-        if serde_json::from_str::<Value>(text(&plan["source_snapshot"]))?
-            != self.jira_source_snapshot(&task)?
-        {
-            return Err(conflict(
-                "JIRA_PLAN_REVIEW_REQUIRED",
-                "Jira content or linked repositories changed; review the plan again",
             ));
         }
         let projects = self

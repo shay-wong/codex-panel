@@ -741,6 +741,8 @@ npm run package -- "$release_tag" --upload-only /path/to/package-directory --pub
 
 ### Jira 外部需求与仓库执行 Issue 关联
 
+- [复核流程](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues)（等待上游吸收）。[数据库](runtime/src/database/jira.rs)按标题、描述、优先级、标签及关联仓库计算 `changedFields`。只有来源变化才标记 `needsReview`。打开会话和普通保存不推进复核基准。[详情](web/src/components/TaskDetail.tsx)和 [panelctl](runtime/src/cli.rs)通过同一 [Spec 接口](runtime/src/server/routes.rs)核对规划版本与已复核的 Jira 版本。确认不会发布执行单。此前已发布的规划改动后，`executionPaused` 在重新发布前仍阻止新开工和自动认领，[已排队的执行单](runtime/src/database/claims.rs)保留在原队列。发布中断后仅能复核原 Spec，使用原清单和预留的执行单 ID 续发。使用隔离的需求链接变更核对普通保存、双版本冲突、复核和独立发布。本次改动可用 `git log -S'reviewedJiraVersion' -- runtime/src/server/routes.rs` 定位。上游具备同等复核和执行约束后评估移除。
+
 - [立即开始](runtime/src/server/planning.rs)仅对写入前的只读仓库识别设 120 秒上限。超时应终止该进程并释放同一 Jira 的锁，允许重试或手动关联。单仓库直启不受影响。[详情](web/src/components/TaskDetail.tsx)对启动前读取和失败后补查各等待最多 15 秒，启动请求最多等待 210 秒。未收到结果时提示核对状态，不自动重发。保留补充回答和每个执行仓库的 `jira_simple_start_items.scope`。
 - [仓库列表](runtime/src/cli.rs)和 Jira AI 规划均使用 `/api/projects` 与 [设备工作区](runtime/src/server/routes.rs)。[App.tsx](web/src/App.tsx) 在两个关联入口打开时刷新工作区，优先使用当前设备路径。合并时保留 [Manage Panel](skills/manage-panel/SKILL.md) 的证据判断、已有手动关联和只读模式边界。
 

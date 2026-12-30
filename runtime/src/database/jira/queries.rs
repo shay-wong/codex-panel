@@ -107,8 +107,9 @@ pub const JIRA_PLAN_SOURCE_SNAPSHOT: &[&str] = &[r###"SELECT project_id
       FROM jira_task_projects
       WHERE jira_task_id = ?
       ORDER BY project_id"###];
-pub const ASSERT_ISSUE_EXECUTION_ALLOWED: &[&str] =
-    &[r###"SELECT jira_task_id FROM jira_task_links WHERE task_id = ?"###];
+pub const ASSERT_ISSUE_EXECUTION_ALLOWED: &[&str] = &[r###"SELECT links.jira_task_id, tasks.status
+      FROM jira_task_links AS links JOIN tasks ON tasks.id = links.task_id
+      WHERE links.task_id = ?"###];
 pub const ASSERT_JIRA_MUTATION_UNLOCKED: &[&str] = &[
     r###"SELECT 1 FROM jira_task_links WHERE jira_task_id = ? AND task_id = ?"###,
     r###"SELECT 1 FROM jira_task_links WHERE jira_task_id = ? AND task_id = ?"###,
@@ -180,8 +181,8 @@ pub const BEGIN_JIRA_PLANNING: &[&str] = &[
     r###"INSERT OR IGNORE INTO jira_plan_threads (jira_task_id, thread_id, created_at)
         VALUES (?, ?, ?)"###,
     r###"UPDATE jira_plans
-        SET shared_execution = CASE WHEN thread_id = ? THEN shared_execution ELSE 0 END,
-            thread_id = ?, status = 'planning', source_snapshot = ?, prompted_at = NULL,
+        SET shared_execution = 0, thread_id = ?, prompted_at = NULL,
+            status = CASE WHEN status = 'publishing' THEN status ELSE 'planning' END,
             version = version + 1, updated_at = ?
         WHERE jira_task_id = ?"###,
     r###"INSERT OR IGNORE INTO jira_plan_threads (jira_task_id, thread_id, created_at)
@@ -193,7 +194,8 @@ pub const MARK_JIRA_PLAN_PROMPTED: &[&str] = &[r###"UPDATE jira_plans
 pub const SAVE_JIRA_PLAN_SPEC: &[&str] = &[
     r###"SELECT * FROM jira_plans WHERE jira_task_id = ?"###,
     r###"UPDATE jira_plans
-      SET spec = ?, status = 'review', version = version + 1, updated_at = ?
+      SET spec = ?, source_snapshot = ?, version = version + 1, updated_at = ?,
+          status = CASE WHEN status = 'publishing' THEN status ELSE 'review' END
       WHERE jira_task_id = ? AND version = ?"###,
 ];
 pub const SAVE_TASK_PLAN_SPEC: &[&str] = &[

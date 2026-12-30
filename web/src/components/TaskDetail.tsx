@@ -15,6 +15,7 @@ import {
   addJiraTaskLink,
   archiveJiraConversations,
   attachmentDownloadUrl,
+  confirmJiraPlanSpec,
   createComment,
   deleteComment,
   getJiraTaskContext,
@@ -693,7 +694,7 @@ export function TaskDetail({
     void getJiraTaskContext(task.id, controller.signal).then(
       (context) => {
         setJiraContext(context);
-        setJiraProjectIds(context.projects.map((project) => project.id));
+        if (!jiraManagerOpen || !jiraProjectsChanged) setJiraProjectIds(context.projects.map((project) => project.id));
         setJiraContextLoading(false);
       },
       (error) => {
@@ -932,6 +933,7 @@ export function TaskDetail({
 
   function openJiraManager() {
     setJiraProjectSearch("");
+    setSpecError(null);
     setJiraManagerOpen(true);
     void onRefreshJiraRepositories?.();
   }
@@ -1058,6 +1060,33 @@ export function TaskDetail({
     }
   }
 
+  async function confirmCurrentJiraSpec() {
+    if (savingSpec || !jiraContext?.jira || !jiraContext.plan?.needsReview) return;
+    setSavingSpec(true);
+    setSpecError(null);
+    try {
+      const context = await confirmJiraPlanSpec(jiraContext.jira, jiraContext.plan);
+      setJiraContext(context);
+      if (context.jira) setCurrentTask(context.jira);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "VERSION_CONFLICT") {
+        setSpecError([
+          "Jira 或规划已更新。请重新核对最新需求和 Spec 后再确认。",
+          "Jira or the plan changed. Review the latest requirement and Spec before confirming again.",
+        ]);
+        const latest = await getJiraTaskContext(currentTask.id).catch(() => null);
+        if (latest) {
+          setJiraContext(latest);
+          setJiraProjectIds(latest.projects.map((project) => project.id));
+        }
+      } else {
+        setSpecError(messageFor(error));
+      }
+    } finally {
+      setSavingSpec(false);
+    }
+  }
+
   function openExistingJiraPlanning(): boolean {
     const threadId = jiraContext?.plan?.threadId;
     if (!threadId) return false;
@@ -1080,7 +1109,7 @@ export function TaskDetail({
 
   function requestJiraPlanning() {
     if (jiraPlanningSaving || openingThread) return;
-    if (jiraContext?.plan && !jiraContext.plan.needsReview && openExistingJiraPlanning()) return;
+    if (jiraContext?.plan && !jiraReviewRequired && openExistingJiraPlanning()) return;
     const existingPlanningThread = jiraContext?.planningThreads?.find(thread => thread.id === jiraContext.plan?.threadId);
     if (existingPlanningThread) {
       void joinJiraPlanning(existingPlanningThread);
@@ -1768,14 +1797,28 @@ export function TaskDetail({
             : (jiraContext?.projects.length ?? 0) === 0
               ? text("识别仓库并开始", "Identify repositories and start")
               : text("创建并开始", "Create and start");
+  const jiraReviewRequired = jiraContext?.plan?.needsReview;
+  const jiraFieldLabels = {
+    title: text("标题", "title"),
+    description: text("描述（含需求链接）", "description (including requirement links)"),
+    priority: text("优先级", "priority"),
+    labels: text("标签", "labels"),
+    projectIds: text("关联仓库", "linked repositories"),
+  };
+  const jiraChangedFields = jiraContext?.plan?.needsReview
+    ? jiraContext.plan.changedFields.map((field) => jiraFieldLabels[field]).join(text("、", ", "))
+    : "";
+  const jiraChangeNotice = jiraChangedFields && text(`${jiraChangedFields}已变更。`, `Changes to ${jiraChangedFields}.`);
   const jiraPlanStatusLabel = !jiraContext?.plan
     ? text("尚未规划", "Not planned")
-    : jiraContext.plan.needsReview
+    : jiraReviewRequired
       ? text("需要复核", "Review required")
       : jiraContext.plan.status === "planning"
         ? text("规划中", "Planning")
         : jiraContext.plan.status === "review"
-          ? text("待确认发布", "Awaiting publication")
+          ? jiraContext.plan.publication > 0
+            ? text("待重新发布", "Awaiting republication")
+            : text("待确认发布", "Awaiting publication")
           : jiraContext.plan.status === "publishing"
             ? text("发布未完成", "Publication interrupted")
             : text(
@@ -1784,7 +1827,7 @@ export function TaskDetail({
             );
   const jiraPlanningLabel = jiraPlanningSaving || openingThread
     ? text("正在打开…", "Opening…")
-    : jiraContext?.plan?.needsReview
+    : jiraReviewRequired
       ? text("重新复核", "Review again")
       : jiraContext?.plan
         ? text("继续规划", "Continue planning")
@@ -1816,7 +1859,8 @@ export function TaskDetail({
   const claimState = currentTask.claim?.state;
   const claimActive = claimState === "queued" || claimState === "retry_wait" || claimState === "running";
   const jiraExecutionPaused = Boolean(
-    jiraContext?.lifecycle?.pausedIssueIds.includes(currentTask.id),
+    jiraContext?.lifecycle?.pausedIssueIds.includes(currentTask.id)
+    || (jiraContext?.plan?.executionPaused && ["backlog", "todo"].includes(currentTask.status)),
   );
   const jiraPausePending = jiraContext?.lifecycle?.pending?.suggestedAction === "pause";
   const claimWaitingForInput = claimState === "blocked" && currentTask.claim?.lastError === null;
@@ -2550,10 +2594,11 @@ export function TaskDetail({
               {currentTask.source === "jira" && (
                 <>
                   <button
-                    className={`detail-open-thread-action${jiraContext?.plan?.needsReview ? " needs-review" : ""}`}
+                    className={`detail-open-thread-action${jiraReviewRequired ? " needs-review" : ""}`}
                     type="button"
                     disabled={
                       jiraContextLoading
+                      || savingSpec
                       || jiraPlanningSaving
                       || openingThread
                       || jiraSimpleStartSaving
@@ -2935,6 +2980,7 @@ export function TaskDetail({
                     )}</small>
                   </span>
                 </button>
+                {jiraChangeNotice && <p className="jira-project-diff">{jiraChangeNotice}</p>}
                 {jiraLifecyclePending && (
                   <div className="jira-lifecycle-alert" role="alert">
                     <p>{jiraLifecyclePending.kind === "waiting"
@@ -3133,14 +3179,15 @@ export function TaskDetail({
                   <b>{jiraContext.jira.externalStatus ?? taskStatusLabel(language, jiraContext.jira.status)}</b>
                   <LinearIcon name="chevronRight" />
                 </a>
-                {jiraContext.plan?.needsReview && <p className="jira-project-diff">{text(
-                  ["in_progress", "in_review", "blocked", "done"].includes(currentTask.status)
-                    ? "Jira 规划需要复核；此 Issue 已开始，不会自动取消。"
-                    : "Jira 规划需要复核；此 Issue 已暂停进入执行。",
-                  ["in_progress", "in_review", "blocked", "done"].includes(currentTask.status)
-                    ? "The Jira plan requires review. This started issue will not be canceled automatically."
-                    : "The Jira plan requires review. This issue is paused from execution.",
-                )}</p>}
+                {jiraContext.plan?.executionPaused && currentTask.status !== "canceled" && (
+                  <p className="jira-project-diff">
+                    {text(`Jira 规划${jiraPlanStatusLabel}。`, `Jira plan · ${jiraPlanStatusLabel}. `)}
+                    {jiraChangeNotice}{" "}
+                    {["backlog", "todo"].includes(currentTask.status)
+                      ? text("此 Issue 暂时不能开始。", "This issue cannot start yet.")
+                      : text("已开始的工作会保留。", "Work already started is preserved.")}
+                  </p>
+                )}
                 <button
                   type="button"
                   disabled={jiraLinkSavingId !== null}
@@ -3337,7 +3384,7 @@ export function TaskDetail({
                     <div>
                       <span>{text("规划", "Planning")}</span>
                       <strong>{jiraPlanStatusLabel}</strong>
-                      <button type="button" onClick={requestJiraPlanning}>
+                      <button type="button" disabled={!jiraContext.plan.threadId || openingThread || jiraPlanningSaving} onClick={openExistingJiraPlanning}>
                         {text("打开对话", "Open conversation")}
                       </button>
                     </div>
@@ -3352,12 +3399,16 @@ export function TaskDetail({
                           {jiraSharedExecutionSaving ? text("设置中…", "Saving…") : text("同仓库一起实现", "Implement together in each repository")}
                         </button>}
                     </>}
-                    {jiraContext.plan.needsReview && <p>{text(
-                      "Jira 内容或关联仓库已变化；未开始 Issue 已暂停进入执行，已开始成果只告警且不会自动取消。",
-                      "Jira content or linked repositories changed. Unstarted issues are paused; started work is warned and will not be canceled automatically.",
-                    )}</p>}
+                    {jiraChangeNotice && <p>{jiraChangeNotice}</p>}
+                    {jiraContext.plan.executionPaused && jiraContext.issues.some((issue) => ["backlog", "todo"].includes(issue.status)) && (
+                      <p>{text("未开始的 Issue 暂时不能执行。", "Unstarted issues are paused.")}</p>
+                    )}
+                    {jiraContext.plan.executionPaused && jiraContext.issues.some((issue) => ["in_progress", "in_review", "blocked", "done"].includes(issue.status)) && (
+                      <p>{text("已开始的工作会保留。", "Work already started is preserved.")}</p>
+                    )}
+                    {specError && <p className="comments-error" role="alert">{typeof specError === "string" ? specError : text(specError[0], specError[1])}</p>}
                     {jiraContext.plan.spec && (
-                      <details>
+                      <details key={`${jiraContext.jira?.version}-${jiraContext.plan.version}`}>
                         <summary>Spec</summary>
                         <div className="jira-plan-spec">
                           <DescriptionDocument
@@ -3366,6 +3417,25 @@ export function TaskDetail({
                             onOpenTask={onOpenTask}
                           />
                         </div>
+                        {jiraReviewRequired && <>
+                          {jiraContext.plan.status === "publishing" && (
+                            <p>{text(
+                              "上次发布未完成。请核对原 Spec 和执行单，确认后仍需用原清单继续发布。",
+                              "Publication was interrupted. Check the original Spec and issues, then resume with the same manifest after confirmation.",
+                            )}</p>
+                          )}
+                          <p>{text("确认只记录本次复核，不会发布 Issue。", "Confirmation records this review without publishing issues.")}</p>
+                          <button
+                            type="button"
+                            className="button secondary"
+                            disabled={savingSpec || jiraContextLoading || jiraProjectsChanged || savingProperty === "jiraProjects"
+                              || jiraPlanningSaving || openingThread || Boolean(jiraLifecyclePending) || Boolean(jiraContext.lifecycle?.duplicateOf)}
+                            aria-busy={savingSpec}
+                            onClick={() => void confirmCurrentJiraSpec()}
+                          >
+                            {savingSpec ? text("确认中…", "Confirming…") : text("确认当前 Spec 仍适用", "Confirm this Spec still applies")}
+                          </button>
+                        </>}
                       </details>
                     )}
                   </div>

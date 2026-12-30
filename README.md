@@ -136,6 +136,8 @@ Related Jira requirements can explicitly **Join existing planning conversation**
 
 When you first bind a local conversation to Jira, Panel can read its project and working directory directly from Codex. If the live query returns no project, Panel can use the saved project assignment and the working directory recorded for that same conversation, even with its window closed. Explicit Jira conversation binding initializes a missing planning record so the same conversation can save its Spec and publish tickets. Existing plans are preserved. See [Jira planning](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues).
 
+When Jira requirements or linked repositories change, inspect the changed fields under **Manage Jira links → Planning → Spec**. Choose **Confirm this Spec still applies** if the plan is still correct. You can also record the review with `panelctl jira planning save`. Publishing issues requires separate approval. [Jira planning](docs/fork-capabilities.md#link-jira-requirements-to-repository-issues)
+
 When you start a published issue in the local planning conversation's own repository, Panel confirms the conversation's project and working directory directly with Codex. [Starting implementation in the planning conversation](docs/fork-capabilities.md#configurable-ai-workflows)
 
 [简体中文](README.zh-CN.md) | [Fork capabilities](docs/fork-capabilities.md) | [Changelog (Chinese)](CHANGELOG.md)

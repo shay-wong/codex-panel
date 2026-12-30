@@ -587,14 +587,9 @@ function LocalRealtimeSync({
 
     const handleEvent = (event: Event) => {
       const message = event as MessageEvent<string>;
-      let payload: { projectId?: string; taskId?: string; project?: Project; key?: string } = {};
+      let payload: { projectId?: string; taskId?: string; linkedIssueIds?: string[]; project?: Project; key?: string } = {};
       try {
-        payload = JSON.parse(message.data) as {
-          projectId?: string;
-          taskId?: string;
-          project?: Project;
-          key?: string;
-        };
+        payload = JSON.parse(message.data) as typeof payload;
       } catch {
         // A malformed event should not interrupt later updates.
       }
@@ -627,6 +622,11 @@ function LocalRealtimeSync({
           setCommentsRevision((current) => current + 1);
         }
         return;
+      }
+      // 保存 Jira 规划只更新规划版本，已打开的需求和关联 Issue 仍需重读规划。
+      if (event.type === "task.jira.updated" && detailTaskId
+        && (payload.taskId === detailTaskId || payload.linkedIssueIds?.includes(detailTaskId))) {
+        setCommentsRevision((current) => current + 1);
       }
       if (event.type.startsWith("task.")) {
         setAiThreadsRevision((current) => current + 1);

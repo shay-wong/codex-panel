@@ -1301,20 +1301,25 @@ pub(super) async fn dispatch(
                 return Ok(methods(&["PUT"]));
             }
             let body = json_body(headers, bytes)?;
-            v::allowed(&body, &["version", "spec"])?;
+            v::allowed(&body, &["version", "spec", "reviewedJiraVersion"])?;
+            let reviewed = body
+                .get("reviewedJiraVersion")
+                .map(|value| v::version(Some(value)).map_err(|_| {
+                    v::invalid("'reviewedJiraVersion' must be a positive integer")
+                }))
+                .transpose()?;
+            let task = task(state, id)?;
             let plan = state.db(
                 "saveJiraPlanSpec",
                 &[
-                    json!(id),
+                    task["id"].clone(),
                     v::version(body.get("version"))?,
                     json!(v::required_string(body.get("spec"), "spec", 200_000)?),
+                    reviewed.unwrap_or(Value::Null),
                 ],
             )?;
-            let context = state.db("getJiraContext", &[json!(id)])?;
-            state.emit(
-                "task.jira.updated",
-                json!({"taskId":id,"task":state.db("getTask",&[json!(id)])?}),
-            );
+            let context = state.db("getJiraContext", &[task["id"].clone()])?;
+            super::planning::emit_plan_update(state, &context);
             Ok(json_response(200, json!({"context":context,"plan":plan})))
         }
         ["api", "tasks", id, "jira-planning"] => {
@@ -1388,11 +1393,12 @@ pub(super) async fn dispatch(
             }
             let body = json_body(headers, bytes)?;
             v::allowed(&body, &["version", "items"])?;
+            let task = task(state, id)?;
             Ok(json_response(
                 200,
                 super::planning::publish(
                     state,
-                    id,
+                    task["id"].as_str().unwrap_or(id),
                     v::version(body.get("version"))?,
                     body["items"].clone(),
                     v::actor(headers)?,

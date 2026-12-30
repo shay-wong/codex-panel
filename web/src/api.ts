@@ -22,6 +22,7 @@ import type {
   IssueRelationOrigin,
   IssueRelationType,
   JiraConnection,
+  JiraPlan,
   JiraTaskContext,
   Project,
   ProjectAutomationOptions,
@@ -737,6 +738,20 @@ export async function saveJiraTaskProjects(
     },
   );
   return data.context;
+}
+
+export async function confirmJiraPlanSpec(
+  jira: Pick<Task, "id" | "version">,
+  plan: Pick<JiraPlan, "version" | "spec">,
+): Promise<JiraTaskContext> {
+  const { context } = await request<{ context: JiraTaskContext }>(
+    `/api/tasks/${encodeURIComponent(jira.id)}/jira-planning/spec`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ version: plan.version, spec: plan.spec, reviewedJiraVersion: jira.version }),
+    },
+  );
+  return context;
 }
 
 export async function resolveJiraLifecycle(
