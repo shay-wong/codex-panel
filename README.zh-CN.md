@@ -40,7 +40,7 @@ macOS 上，可在「Codex 更新」卡片选择目标版本。没有待安装�
 
 macOS 上，Panel 连接 Codex 后通过桌面 App Server 读取账号套餐，支持 Build 36969 和 40556。账号读取失败、响应缺少套餐或返回 `unknown` 时，Panel 使用公开的 `free` 更新分流，避免临时账号读取异常隐藏可用版本。Panel 会在私有数据目录保存一个更新安装 ID，让官方灰度分流在多次检查之间保持稳定。[通过 Panel 完成 Codex 更新](docs/fork-capabilities.md#codex-updates-through-panel)
 
-新版更新包验签后，Panel 会提前准备适配。每次启动、重连或手动重试，Panel 都会在适配准备完成后立即刷新一次 Codex 界面。刷新可能影响未发送的草稿、附件和正在提交的消息。
+Panel 在验签后检查下载的 Codex 更新包，恢复已下载的包时也会重新检查。扫描报错或必需功能适配失败、适配不完整时会阻止安装。版本未收录或无法提前扫描时，安装确认框会提示风险。启动、重连或手动重试时，适配准备完成后会立即刷新一次 Codex 界面，这可能影响未发送的草稿、附件和正在提交的消息。
 
 如果通过旧版 Panel 启动 Codex 26.1218.51550 时进入错误页，可先退出 Panel，直接打开 Codex。使用包含[侧边栏修复](docs/fork-capabilities.md#native-sidebar-layout)的 Panel 连接时，相关适配会自动更新。图标栏模式下，主内容区的描边与侧栏右边缘对齐，标题栏继续使用皮肤样式。
 

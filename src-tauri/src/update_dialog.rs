@@ -250,7 +250,13 @@ impl UpdateDialog {
 
 impl UpdateDialog {
     #[cfg(target_os = "macos")]
-    pub(super) fn confirm_codex_update(app: &AppHandle, target_version: Option<&str>, downgrade: bool, running: bool) -> bool {
+    pub(super) fn confirm_codex_update(
+        app: &AppHandle,
+        target_version: Option<&str>,
+        downgrade: bool,
+        running: bool,
+        adapter_warning: Option<&str>,
+    ) -> bool {
         let update = match target_version {
             Some(version) => format!("版本 {version}"),
             None => "已下载的更新".into(),
@@ -260,11 +266,17 @@ impl UpdateDialog {
         } else {
             ("安装 Codex 更新并重启", "安装", "安装并重启")
         };
-        let message = if running {
+        let mut message = if running {
             format!("Codex 将退出并{action}{update}，正在运行的任务会中断。完成后由 Panel 启动并连接。")
         } else {
             format!("将{action}{update}，完成后由 Panel 启动 Codex 并连接。")
         };
+        if target_version.is_none() {
+            message.push_str("\n\n这是 Codex 自带更新。Panel 无法提前检查目标版本的兼容性，安装后部分功能可能不可用。");
+        } else if let Some(warning) = adapter_warning {
+            message.push_str("\n\n");
+            message.push_str(warning);
+        }
         let Some(dialog) = Self::prompt_message(app, title, message, confirm) else { return false; };
         dialog.close();
         true

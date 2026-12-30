@@ -40,7 +40,7 @@ On macOS, choose a target in the **Codex 更新** card. When no upgrade or downl
 
 When connected on macOS, Panel reads the account plan through the desktop App Server on Codex Builds 36969 and 40556. If account reading fails, or the response has no plan or reports `unknown`, Panel uses the public `free` rollout so a temporary account-read gap does not hide available versions. Panel keeps one update installation ID in its private data directory so official rollout assignment stays stable across checks. [Codex updates through Panel](docs/fork-capabilities.md#codex-updates-through-panel)
 
-Panel prepares adapters after verifying the downloaded Codex update. When Panel finishes preparing adapters on startup, reconnect or manual retry, it immediately refreshes the Codex window once. This can interrupt unsent drafts, attachments and pending sends.
+Panel checks Codex adapters after verifying a download and again when restoring a staged package. Scan errors and failed or incomplete required adapters block installation. The confirmation warns if the version lacks a verification record or Panel cannot scan it. On startup, reconnect or manual retry, Panel refreshes the Codex window once after preparing adapters. This can interrupt unsent drafts, attachments and pending sends.
 
 If Codex 26.1218.51550 opens an error page through an older Panel, quit Panel and open Codex directly. A Panel version with the [sidebar fix](docs/fork-capabilities.md#native-sidebar-layout) automatically refreshes the affected adapters on connection. The fix also aligns the main content border with the sidebar and restores the skin on the title bar.
 

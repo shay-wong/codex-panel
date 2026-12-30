@@ -1862,6 +1862,7 @@ where
         "codexUpdatePhase": status["phase"].as_str().unwrap_or_default(),
         "codexUpdateMessage": status["message"].as_str().unwrap_or_default(),
         "codexUpdateChecking": status["checking"] == true,
+        "codexUpdateAdapterWarning": status["adapterWarning"],
         "codexUpdateVersions": versions,
         "codexUpdateStagedBuild": status["stagedBuild"],
     }))

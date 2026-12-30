@@ -102,13 +102,17 @@ fn cache_valid(plan: &Value, pets_only: bool) -> bool {
     let layout_unavailable = !pets_only && sidebar_layout_unavailable(plan);
     selected_features(pets_only)
         .iter()
-        .all(|name| plan["prepared"][*name] == true
-            || (*name == "sidebarLayout" && layout_unavailable)
-            || optional_feature_unavailable(name, plan))
+        .all(|name| feature_prepared(plan, name))
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
         && cache_plan_shape_valid(plan)
+}
+
+fn feature_prepared(plan: &Value, feature: &str) -> bool {
+    plan["prepared"][feature] == true
+        || (feature == "sidebarLayout" && sidebar_layout_unavailable(plan))
+        || optional_feature_unavailable(feature, plan)
 }
 
 fn sidebar_layout_unavailable(plan: &Value) -> bool {
@@ -391,8 +395,7 @@ fn failed_plan(feature: &str, message: &str) -> Value {
 
 fn feature_plan_valid(plan: &Value, feature: &str) -> bool {
     let layout_unavailable = feature == "sidebarLayout" && sidebar_layout_unavailable(plan);
-    (plan["prepared"][feature] == true || layout_unavailable
-        || optional_feature_unavailable(feature, plan))
+    feature_prepared(plan, feature)
         && plan["errors"]
             .as_object()
             .is_some_and(|errors| errors.len() == usize::from(layout_unavailable))
@@ -1542,9 +1545,41 @@ pub async fn startup_entry(
     }))
 }
 
-pub(crate) async fn prepare_update_cache(app: &Path, data_dir: &Path) -> Result<(), ApiError> {
-    prepare_archive(app, data_dir, false, Arc::new(|_| {})).await?;
-    Ok(())
+// 非 Rspack 版本没有可用的静态扫描入口，安装前另行提示。
+pub(crate) async fn prepare_update_cache(app: &Path, data_dir: &Path) -> Result<bool, ApiError> {
+    let Some((catalog, plan)) = prepare_archive(app, data_dir, false, Arc::new(|_| {})).await? else {
+        return Ok(false);
+    };
+    if let Some(chunk) = catalog.unreadable.first() {
+        return Err(ApiError::new(
+            422,
+            "NATIVE_ADAPTER",
+            format!(
+                "{} 个界面资源解析失败，首个文件为 {}（{}）",
+                catalog.unreadable.len(),
+                chunk["name"].as_str().unwrap_or_default(),
+                chunk["message"].as_str().unwrap_or_default(),
+            ),
+        ));
+    }
+    validate_update_plan(&plan)?;
+    Ok(true)
+}
+
+fn validate_update_plan(plan: &Value) -> Result<(), ApiError> {
+    if cache_valid(plan, false) {
+        return Ok(());
+    }
+    let failed = selected_features(false)
+        .into_iter()
+        .filter(|feature| !feature_prepared(plan, feature))
+        .collect::<Vec<_>>();
+    let detail = if failed.is_empty() {
+        "适配计划不完整".to_owned()
+    } else {
+        format!("适配失败的功能包括 {}", failed.join("、"))
+    };
+    Err(ApiError::new(422, "NATIVE_ADAPTER", detail))
 }
 
 async fn prepare_archive(
@@ -1845,6 +1880,24 @@ mod tests {
         (progress, events)
     }
 
+    fn seed_cached_features(
+        path: &Path,
+        caches: &Path,
+        revisions: &super::super::revisions::Revisions,
+    ) {
+        let cache = cache::Cache::new(caches, &identity(path).unwrap(), &revisions.catalog);
+        for feature in selected_features(false)
+            .into_iter()
+            .filter(|feature| !matches!(*feature, "settingsPresentation" | "sidebarLayout"))
+        {
+            let mut plan = empty_plan();
+            plan["prepared"][feature] = json!(true);
+            cache
+                .save_feature(feature, &revisions.features[feature], &plan)
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn prepared_update_cache_is_reused_after_installation() {
         let directory = tempfile::tempdir().unwrap();
@@ -1852,9 +1905,14 @@ mod tests {
         let resources = staged.join("Contents/Resources");
         let data = directory.path().join("data");
         std::fs::create_dir_all(&resources).unwrap();
-        fixture_archive(&resources);
+        let path = fixture_archive(&resources);
+        seed_cached_features(
+            &path,
+            &data.join("codex-adapters"),
+            &super::super::revisions::revisions(),
+        );
 
-        prepare_update_cache(&staged, &data).await.unwrap();
+        assert!(prepare_update_cache(&staged, &data).await.unwrap());
         let installed = directory.path().join("Installed.app");
         std::fs::rename(staged, &installed).unwrap();
         let (catalog, plan) = read_cached_startup_plan(
@@ -1946,17 +2004,7 @@ mod tests {
         let path = fixture_archive(directory.path());
         let caches = directory.path().join("cache");
         let mut revisions = super::super::revisions::revisions();
-        let cache = cache::Cache::new(&caches, &identity(&path).unwrap(), &revisions.catalog);
-        for feature in selected_features(false)
-            .into_iter()
-            .filter(|feature| !matches!(*feature, "settingsPresentation" | "sidebarLayout"))
-        {
-            let mut plan = empty_plan();
-            plan["prepared"][feature] = json!(true);
-            cache
-                .save_feature(feature, &revisions.features[feature], &plan)
-                .unwrap();
-        }
+        seed_cached_features(&path, &caches, &revisions);
         let (progress, events) = recorded_progress();
         let (_, first) = cached_plan_revisions(&path, &caches, false, &progress, &revisions)
             .unwrap()

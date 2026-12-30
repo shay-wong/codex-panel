@@ -817,7 +817,9 @@ On macOS, the Codex update card stays visible with the installed version and the
 
 **Download update** downloads the selected package directly through macOS URLSession whether Codex is running or closed. Pause keeps the downloaded bytes. Resume uses HTTP Range and starts again if the server cannot resume. Cancel aborts and removes the unfinished download and is also available while preparing and verifying. After a network interruption or timeout, retrying the same version in the current Panel run resumes a valid partial download. Changing versions, cancellation, invalid ranges, signature failures, or restarting Panel clear that download progress.
 
-Panel verifies the archive's length and official update signature. It applies a delta with Sparkle BinaryDelta or extracts the full ZIP in a separate staging directory. It checks the resulting app's version, build, architecture, and official App and CLI signatures before staging it in Panel's data directory. Select that version in **Overview → Features & maintenance → Codex 更新** to install it. The confirmation names the target version and identifies a rollback. Download or verification failures can be retried.
+Panel checks the archive length and official update signature, then applies a Sparkle BinaryDelta or extracts a full ZIP in a separate directory. After checking the app version, build, architecture and official App and CLI signatures, it checks the native adapters. Restoring an existing download repeats the check with the current adapter rules. A scan error or a failed or incomplete required adapter blocks that package. A failed download leaves any previously valid package available.
+
+In **Overview → Features & maintenance → Codex 更新**, select the target to install or roll back. Before Codex quits, the confirmation warns if this version, build and architecture have no verification record, even when the scan succeeded. It also warns if Panel cannot scan the package or the update comes from the native Codex updater. Passing the scan does not add a verification record.
 
 Installation requires write access to the application directory. If Codex is running and Panel cannot determine the built-in updater’s state, quit Codex and retry installation without reconnecting. If the built-in updater is downloading an update or has one ready, Panel leaves Codex running so you can resolve the conflict before installing a Panel package.
 
@@ -829,7 +831,9 @@ macOS 上，「Codex 更新」卡片常驻，原生频道可用时按当前稳�
 
 「下载更新」通过 macOS URLSession 直接下载所选更新包，下载期间可打开或关闭 Codex。暂停会保留下载进度，继续时通过 HTTP Range 续传，服务器不支持续传时从头下载。取消会中止并清理未完成的包，准备和验证期间也可取消。网络中断或超时后，在本次 Panel 运行期间重试相同版本可接着下载。切换版本、取消、续传范围错误、验签失败或重启 Panel 会清除相应的下载进度。
 
-Panel 核对更新包的长度和官方更新签名，在独立暂存目录中用 Sparkle BinaryDelta 合成目标版本或解压完整 ZIP。核对应用的版本、构建号、架构及 App 和 CLI 的官方签名后，才将应用暂存在 Panel 数据目录。在 **运行概览 → 功能与维护 → Codex 更新** 选中该版本即可安装并重启。确认框会显示目标版本，回退时也会明确标出。下载或验证失败后可重试。
+Panel 核对更新包长度和官方更新签名，在独立目录中应用 Sparkle 增量包或解压完整 ZIP。核对版本、构建号、架构及 App 和 CLI 的官方签名后，Panel 检查原生适配。恢复已下载的包时也会按当前规则重新检查。扫描报错或必需功能适配失败、适配不完整时，该包不能安装。新包失败时仍可选择之前已通过检查的包。
+
+在 **运行概览 → 功能与维护 → Codex 更新** 选择目标版本安装或回退。即使扫描通过，只要版本、构建号和架构没有对应的验证记录，安装确认框就会在退出 Codex 前提示风险。无法扫描或使用 Codex 自带更新时也会提示。扫描通过不会自动写入适配清单。
 
 安装需要应用所在目录的写入权限。若 Codex 仍在运行且 Panel 无法确认其内置更新状态，先退出 Codex，再重试安装，无需重新连接。若内置更新器正在下载或已下载更新，Panel 会保留 Codex 运行，提示先处理冲突。
 

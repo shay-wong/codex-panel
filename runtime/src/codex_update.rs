@@ -194,7 +194,7 @@ fn read_full_archive(item: roxmltree::Node<'_, '_>) -> Option<Result<Archive, Ap
 }
 
 fn version_row(release: &str, build: &str, arch: &str, downgrade: bool, can_download: bool) -> Value {
-    // verified 也用于旧版默认下载优先级，新增的适配记录只影响展示。
+    // verified 保留旧版默认下载优先级，适配标记和安装提醒使用完整的实包验证记录。
     let verified = arch == "arm64"
         && matches!(
             (release, build),
@@ -541,6 +541,7 @@ struct StagedUpdate {
     downgrade: bool,
     package_size: Option<u64>,
     full: bool,
+    adapter_scanned: bool,
 }
 impl StagedUpdate {
     fn ready_status(&self, notice: &str) -> Value {
@@ -555,6 +556,16 @@ impl StagedUpdate {
             "ready",
             format!("{notice}Codex {} 已下载，可安装并重新连接", self.release),
         );
+        // 静态扫描通过和版本实包验证是两件事，后者与版本列表使用同一条记录。
+        if !self.adapter_scanned {
+            ready["adapterWarning"] = json!(
+                "Panel 未找到可扫描的界面入口，无法确认此版本的兼容性。安装后部分功能可能不可用。"
+            );
+        } else if row["adaptation"] != "verified" {
+            ready["adapterWarning"] = json!(
+                "安装前扫描未发现问题，但 Panel 尚未验证此版本的实际运行效果。安装后部分功能可能不可用。"
+            );
+        }
         ready["stagedBuild"] = json!(self.build);
         ready["versions"] = json!([row]);
         ready
@@ -651,6 +662,17 @@ impl UpdateManager {
         *cached = Some((modified, row.clone()));
         Some(row)
     }
+    async fn scan_adapters(&self, app: &Path, release: &str) -> Result<bool, ApiError> {
+        crate::injector::prepare_update_cache(app, &self.data_dir)
+            .await
+            .map_err(|failure| {
+                ApiError::new(
+                    422,
+                    "NATIVE_ADAPTER",
+                    format!("Codex {release} 未通过适配检查，不能安装。{}", failure.message),
+                )
+            })
+    }
     pub async fn restore(&self) -> Result<(), ApiError> {
         if !cfg!(target_os = "macos") {
             return Ok(());
@@ -686,13 +708,23 @@ impl UpdateManager {
             tokio::fs::remove_dir_all(&staged).await?;
             return Ok(());
         }
-        verify_app(&staged.join("ChatGPT.app"), release, build).await?;
+        let app = staged.join("ChatGPT.app");
+        verify_app(&app, release, build).await?;
+        // 已下载的包可能来自旧版 Panel，用当前适配规则和资源缓存重新确认。
+        let adapter_scanned = match self.scan_adapters(&app, release).await {
+            Ok(scanned) => scanned,
+            Err(failure) => {
+                self.inner.lock().await.status = Some(status("failed", &failure.message));
+                return Err(failure);
+            }
+        };
         let recovered = StagedUpdate {
             release: release.to_owned(),
             build: build.to_owned(),
             downgrade,
             package_size: metadata["packageSize"].as_u64(),
             full: metadata["packageKind"] == "full",
+            adapter_scanned,
         };
         let mut inner = self.inner.lock().await;
         inner.status = Some(recovered.ready_status(""));
@@ -710,6 +742,7 @@ impl UpdateManager {
             downgrade,
             package_size: None,
             full: downgrade,
+            adapter_scanned: true,
         };
         let mut inner = self.inner.lock().await;
         inner.status = Some(staged.ready_status(""));
@@ -1025,9 +1058,16 @@ impl UpdateManager {
                 && inner.session.as_ref().is_some_and(|s| s.id == session.id)
             {
                 inner.session = Some(session);
+                let message = if failure.code == "NATIVE_ADAPTER" {
+                    failure.message
+                } else if inner.staged.is_some() {
+                    format!("下载所选版本失败：{failure}")
+                } else {
+                    format!("Codex 更新下载失败：{failure}")
+                };
                 inner.status = Some(match &inner.staged {
-                    Some(staged) => staged.ready_status("下载所选版本失败。"),
-                    None => status("failed", format!("Codex 更新下载失败：{failure}")),
+                    Some(staged) => staged.ready_status(&format!("{message}。已保留原下载包。")),
+                    None => status("failed", message),
                 });
             }
         }
@@ -1163,18 +1203,15 @@ impl UpdateManager {
         verify_app_cancel(&destination, &release, &build, Some(&session.cancel)).await?;
         if !self.set_status(
             &session.id,
-            status("verifying", "更新包已验证，正在准备新版 Codex 适配…"),
+            status("verifying", "更新包已验证，正在检查 Codex 适配情况…"),
         ).await {
             return Err(error("下载已取消"));
         }
-        let preparation = tokio::select! {
+        let adapter_scanned = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => return Err(error("下载已取消")),
-            result = crate::injector::prepare_update_cache(&destination, &self.data_dir) => result,
+            result = self.scan_adapters(&destination, &release) => result?,
         };
-        if let Err(failure) = preparation {
-            eprintln!("Panel update adapter cache: {}", failure.message);
-        }
         let installed = session.installed.as_ref().unwrap();
         let metadata = json!({
             "version": 1, "availableVersion": release, "availableBuildVersion": build,
@@ -1190,13 +1227,14 @@ impl UpdateManager {
         .await?;
         tokio::fs::remove_file(&path).await?;
         tokio::fs::remove_file(session.temporary.join("appcast.xml")).await?;
-        self.publish_staged_update(session, release, build).await
+        self.publish_staged_update(session, release, build, adapter_scanned).await
     }
     async fn publish_staged_update(
         &self,
         session: &Session,
         release: String,
         build: String,
+        adapter_scanned: bool,
     ) -> Result<(), ApiError> {
         // 发布暂存目录与取消互斥，取消后的旧任务不能重新出现“可安装”状态。
         let mut inner = self.inner.lock().await;
@@ -1218,6 +1256,7 @@ impl UpdateManager {
             downgrade: session.offer["downgrade"] == true,
             package_size: session.archive.as_ref().map(|archive| archive.length),
             full: session.archive.as_ref().is_some_and(|archive| matches!(archive.kind, ArchiveKind::Full)),
+            adapter_scanned,
         };
         inner.status = Some(published.ready_status(""));
         inner.staged = Some(published);
@@ -1705,6 +1744,7 @@ mod tests {
                 downgrade: false,
                 package_size: None,
                 full: false,
+                adapter_scanned: true,
             };
             let ready = old_update.ready_status("");
             let mut inner = manager.inner.lock().await;
@@ -1774,7 +1814,7 @@ mod tests {
             .unwrap();
         manager.inner.lock().await.session = Some(session.clone());
         manager
-            .publish_staged_update(&session, "26.1126.1".into(), "30000".into())
+            .publish_staged_update(&session, "26.1126.1".into(), "30000".into(), true)
             .await
             .unwrap();
 

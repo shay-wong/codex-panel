@@ -216,6 +216,8 @@ struct CodexUpdateStatus {
     codex_update_native_ready: bool,
     #[serde(skip_serializing)]
     codex_update_native_downloading: bool,
+    #[serde(skip_serializing)]
+    codex_update_adapter_warning: Option<String>,
     codex_update_ready: bool,
     codex_update_available: bool,
     codex_update_downloading: bool,
@@ -3078,7 +3080,7 @@ fn restart_launcher(
         let current_pid = || codex_process(&codex_app, &state.data_directory.join("codex-profile"), true);
         let codex_pid = if target == RestartTarget::Service { None } else { current_pid()? };
         #[cfg(target_os = "macos")]
-        let update_info = if let RestartTarget::CodexUpdate(target_build) = target {
+        let (update_info, adapter_warning) = if let RestartTarget::CodexUpdate(target_build) = target {
             let status = codex_update_service::request(app, state, "codex-update-status", None)?;
             check_codex_install_source(&status, target_build, codex_pid.is_some())?;
             let staged = if let Some(build) = target_build {
@@ -3091,8 +3093,9 @@ fn restart_launcher(
             } else {
                 None
             };
-            Some((fs::read(codex_app.join("Contents/Info.plist")).map_err(|error| error.to_string())?, staged))
-        } else { None };
+            let original_info = fs::read(codex_app.join("Contents/Info.plist")).map_err(|error| error.to_string())?;
+            (Some((original_info, staged)), status.codex_update_adapter_warning)
+        } else { (None, None) };
         let should_open = {
             let snapshot = state.snapshot.lock().unwrap();
             snapshot.phase == "restart_required" || snapshot.open_request_pending
@@ -3107,6 +3110,7 @@ fn restart_launcher(
                         staged.map(|update| update.version()),
                         staged.is_some_and(|update| update.is_downgrade()),
                         codex_pid.is_some(),
+                        adapter_warning.as_deref(),
                     )
                 }
                 #[cfg(not(target_os = "macos"))]
